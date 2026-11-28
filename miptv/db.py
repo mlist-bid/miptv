@@ -175,6 +175,16 @@ MIGRATIONS = (
     CREATE TABLE app_versions(channel TEXT NOT NULL, version TEXT NOT NULL, date TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
                               tv TEXT, phone TEXT, seen REAL NOT NULL, PRIMARY KEY(channel, version))
     """,
+    # 1.83: сообщения от абонентов
+    """
+    CREATE TABLE feedback(
+        id INTEGER PRIMARY KEY, at REAL NOT NULL, subscriber_id TEXT NOT NULL, login TEXT NOT NULL,
+        kind TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '',
+        ip TEXT NOT NULL DEFAULT '', device TEXT NOT NULL DEFAULT '', version TEXT NOT NULL DEFAULT '',
+        lang TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'new' CHECK(status IN ('new','done'))
+    );
+    CREATE INDEX feedback_status ON feedback(status,id);
+    """,
 )
 
 

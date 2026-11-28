@@ -472,3 +472,25 @@ def test_app_news_keeps_every_version(authorized, monkeypatch):
     current["release"] = {"version": "1.0.1", "date": "2026-11-29", "notes": "Исправлено", "tv": "t", "phone": "p"}
     second = admin.get("/api/admin/app-news").json()
     assert {r["version"] for r in second["history"]} == {"1.0", "1.0.1"}
+
+
+def test_feedback_from_app_reaches_admin(authorized, services):
+    from fastapi.testclient import TestClient
+    from miptv.server import create_app
+    admin, csrf = authorized
+    made = admin.post("/api/admin/subscribers", headers=csrf, json={"login": "f1", "access": "playlist", "active": True}).json()
+    app = TestClient(create_app(services=services))
+    token = app.post("/api/app/login", json={"login": "f1", "password": made["password"], "device": "TV box"}).json()["token"]
+    auth = {"Authorization": "Bearer " + token}
+    assert app.post("/api/app/feedback", headers=auth, json={"kind": "bogus", "text": "x"}).status_code == 422
+    assert app.post("/api/app/feedback", headers=auth, json={"kind": "channel"}).status_code == 422
+    sent = app.post("/api/app/feedback", headers=auth, json={"kind": "channel", "target": "Первый", "text": "нет звука", "version": "1.0.3"})
+    assert sent.status_code == 201, sent.text
+    assert app.post("/api/app/feedback", json={"kind": "other", "text": "x"}).status_code == 401
+    data = admin.get("/api/admin/feedback").json()
+    assert data["new"] == 1 and data["items"][0]["login"] == "f1" and data["items"][0]["kind_name"] == "Не работает канал"
+    assert data["items"][0]["device"] == "TV box"
+    row = data["items"][0]["id"]
+    assert admin.post(f"/api/admin/feedback/{row}/status", headers=csrf, json={"status": "done"}).status_code == 200
+    assert admin.get("/api/admin/feedback?status=new").json()["items"] == []
+    assert admin.delete(f"/api/admin/feedback/{row}", headers=csrf).status_code == 204

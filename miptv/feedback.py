@@ -1,0 +1,66 @@
+"""Сообщения абонентов оператору из приложения: проблема с каналом или фильмом, пожелания (новые каналы, фильмы)."""
+from time import time
+
+from pydantic import BaseModel, Field
+
+KINDS = {
+    "channel": "Не работает канал",
+    "slow": "Тормозит / плохо работает",
+    "movie": "Не работает фильм или сериал",
+    "wish_channels": "Пожелание: добавить каналы",
+    "wish_movies": "Пожелание: добавить фильмы или сериалы",
+    "other": "Другое",
+}
+DAILY_LIMIT = 20
+
+
+class FeedbackInput(BaseModel):
+    kind: str = Field(max_length=30)
+    target: str = Field(default="", max_length=200)  # канал, фильм или сериал
+    text: str = Field(default="", max_length=1500)
+    version: str = Field(default="", max_length=40)
+    lang: str = Field(default="", max_length=10)
+
+
+def create(db, subscriber, body, ip, device):
+    """Сохраняет сообщение. LookupError — неизвестный тип, OverflowError — слишком много за сутки."""
+    if body.kind not in KINDS:
+        raise LookupError("Неизвестный тип сообщения")
+    if not (body.target.strip() or body.text.strip()):
+        raise LookupError("Напишите, что случилось")
+    with db.write() as conn:
+        since = time() - 86400
+        if conn.execute("SELECT count(*) FROM feedback WHERE subscriber_id=? AND at>?", (subscriber["id"], since)).fetchone()[0] >= DAILY_LIMIT:
+            raise OverflowError("Сегодня уже отправлено много сообщений, попробуйте завтра")
+        return conn.execute(
+            """INSERT INTO feedback(at,subscriber_id,login,kind,target,text,ip,device,version,lang)
+               VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            (time(), subscriber["id"], subscriber["login"], body.kind, body.target.strip(), body.text.strip(),
+             ip[:64], (device or "")[:80], body.version.strip(), body.lang.strip())).lastrowid
+
+
+def listing(db, subscribers, status=None):
+    where, args = ("WHERE status=?", (status,)) if status in ("new", "done") else ("", ())
+    rows = db.all(f"SELECT * FROM feedback {where} ORDER BY id DESC LIMIT 300", args)
+    people = {r["id"]: r for r in db.all("SELECT * FROM subscribers")}
+    for row in rows:
+        row["kind_name"] = KINDS.get(row["kind"], row["kind"])
+        person = people.get(row["subscriber_id"])
+        row["mac"] = subscribers.identity(person)["mac"] if person else ""
+    return rows
+
+
+def new_count(db):
+    return db.one("SELECT count(*) AS n FROM feedback WHERE status='new'")["n"]
+
+
+def set_status(db, feedback_id, status):
+    if status not in ("new", "done"):
+        raise LookupError("Неверный статус")
+    with db.write() as conn:
+        conn.execute("UPDATE feedback SET status=? WHERE id=?", (status, feedback_id))
+
+
+def delete(db, feedback_id):
+    with db.write() as conn:
+        conn.execute("DELETE FROM feedback WHERE id=?", (feedback_id,))

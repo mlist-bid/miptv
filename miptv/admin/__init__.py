@@ -27,7 +27,7 @@ from ..epg import next_weekly_slot
 from ..naming import epg_name, public, resolve
 from ..viewers import base_url, playlist as build_playlist
 from ..schedule import QueueError, Schedule, reflow
-from .. import notices
+from .. import feedback, notices
 from ..system import app_release, record_app_versions, server_info
 from ..subscribers import MAC, SubscriberInput, derive_identity, mac_for_login
 
@@ -1197,6 +1197,23 @@ def admin_routes(services):
     def notice_revoke(notice_id: int):
         with db.write() as conn:
             conn.execute("UPDATE notices SET revoked=1 WHERE id=?", (notice_id,))
+        return Response(status_code=204)
+
+    @api.get("/feedback")
+    def feedback_list(status: str | None = None):
+        return {"items": feedback.listing(db, services.subscribers, status), "new": feedback.new_count(db)}
+
+    @api.post("/feedback/{feedback_id}/status")
+    def feedback_status(feedback_id: int, body: dict):
+        try:
+            feedback.set_status(db, feedback_id, str(body.get("status", "")))
+        except LookupError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return {"ok": True}
+
+    @api.delete("/feedback/{feedback_id}", status_code=204)
+    def feedback_delete(feedback_id: int):
+        feedback.delete(db, feedback_id)
         return Response(status_code=204)
 
     @api.get("/system")

@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, Request, Response
 
-from . import notices
+from . import feedback, notices
 from .auth import Login, login_key, peer, verify_password
 
 
@@ -47,6 +47,20 @@ def app_router(services):
     def read_notice(notice_id: int, request: Request):
         notices.mark_read(db, session(request)["owner"], notice_id)
         return Response(status_code=204)
+
+    @router.post("/feedback", status_code=201)
+    def send_feedback(body: feedback.FeedbackInput, request: Request):
+        """Сообщение оператору из приложения (проблема с каналом/фильмом, пожелание)."""
+        auth = session(request)
+        row = db.one("SELECT * FROM subscribers WHERE id=?", (auth["owner"],))
+        if not row:
+            raise HTTPException(401, "Войдите заново")
+        try:
+            return {"id": feedback.create(db, row, body, peer(request), auth.get("device") or "")}
+        except LookupError as exc:
+            raise HTTPException(422, str(exc)) from None
+        except OverflowError as exc:
+            raise HTTPException(429, str(exc)) from None
 
     @router.post("/logout", status_code=204)
     def logout(request: Request):

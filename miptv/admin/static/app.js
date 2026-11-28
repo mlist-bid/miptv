@@ -799,6 +799,29 @@ async function noticesView() {
     card(el('h2', {}, 'Отправленные'), history))};
 }
 
+async function feedbackView() {
+  const list = el('div', {});
+  let status = 'new';
+  const refresh = async () => {
+    const data = await api('/feedback' + (status ? '?status=' + status : ''));
+    list.replaceChildren(data.items.length ? table(['Время', 'Абонент', 'Что', 'Подробности', 'Устройство', 'Действия'], data.items.map(row => [
+      displayTime(row.at),
+      row.login + (row.mac ? ' · ' + row.mac : ''),
+      row.kind_name + (row.target ? ': ' + row.target : ''),
+      row.text || '—',
+      (row.device || '—') + ' · IP ' + (row.ip || '—') + (row.version ? ' · v' + row.version : ''),
+      bar(row.status === 'new' ? action('Готово', async () => { await api('/feedback/' + row.id + '/status', 'POST', {status: 'done'}); await refresh(); }, true)
+        : action('Вернуть', async () => { await api('/feedback/' + row.id + '/status', 'POST', {status: 'new'}); await refresh(); }),
+        action('Удалить', async () => { await api('/feedback/' + row.id, 'DELETE'); await refresh(); }))]))
+      : el('p', {className: 'muted'}, 'Сообщений нет'));
+  };
+  await refresh();
+  const tabs = bar(...[['new', 'Новые'], ['done', 'Готовые'], ['', 'Все']].map(([value, label]) =>
+    action(label, async () => { status = value; await refresh(); })));
+  return {node: el('div', {className: 'stack'}, heading('Сообщения от абонентов'),
+    card(el('p', {className: 'muted'}, 'Сюда приходят сообщения из приложения: какой канал или фильм не работает, пожелания по каналам, фильмам и сериалам. Адрес (IP) показывает примерное расположение абонента.'), tabs, list))};
+}
+
 async function serverView() {
   const info = await api('/system');
   const used = info.disk.percent;
@@ -874,6 +897,7 @@ async function render() {
     else if (page === 'server') view = await serverView();
     else if (page === 'notices') view = await noticesView();
     else if (page === 'appnews') view = await appNewsView();
+    else if (page === 'feedback') view = await feedbackView();
     else view = await channelView();
     if (marker !== generation) {
       view.dispose?.();
