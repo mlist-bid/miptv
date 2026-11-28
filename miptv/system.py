@@ -180,6 +180,7 @@ def server_info(root, site_dir):
 
 OLD_APP_REPO = "mlist-bid/miptv-app"
 APP_TAGS = {"release": "mip-release", "beta": "mip-beta"}
+APP_FILES = {"release": ("miptv-TV.apk", "miptv-Mobile.apk"), "beta": ("miptv-TV-beta.apk", "miptv-Mobile-beta.apk")}
 
 
 def app_release(repo):
@@ -188,7 +189,11 @@ def app_release(repo):
     if not repo or not str(repo).startswith("mlist-bid/") or repo == OLD_APP_REPO:
         repo = "mlist-bid/miptv"
 
-    def one(tag):
+    def one(kind):
+        tag = APP_TAGS[kind]
+        # Постоянные адреса: работают, как только релиз с этой меткой опубликован, независимо от ответа API
+        base = f"https://github.com/{repo}/releases/download/{tag}/"
+        fixed_tv, fixed_phone = (base + name for name in APP_FILES[kind])
         request = Request(f"https://api.github.com/repos/{repo}/releases/tags/{tag}",
                           headers={"Accept": "application/vnd.github+json", "User-Agent": "miptv-admin"})
         try:
@@ -196,17 +201,16 @@ def app_release(repo):
                 item = json.load(response)
         except Exception as error:  # noqa: BLE001
             if getattr(error, "code", None) == 404:
-                return None
+                return {"version": None, "date": "", "tv": fixed_tv, "phone": fixed_phone, "apk": fixed_tv,
+                        "notes": "", "published": False}
             raise
-        apks = {a["name"]: a["browser_download_url"] for a in item.get("assets", []) if a["name"].lower().endswith(".apk")}
-        tv = next((u for n, u in apks.items() if "-tv" in n.lower()), None)
-        phone = next((u for n, u in apks.items() if "mobile" in n.lower()), None)
         return {"version": item.get("name") or tag, "date": (item.get("published_at") or "")[:10],
-                "tv": tv, "phone": phone, "apk": tv or phone, "notes": (item.get("body") or "")[:4000]}
+                "tv": fixed_tv, "phone": fixed_phone, "apk": fixed_tv, "notes": (item.get("body") or "")[:4000],
+                "published": True}
 
     def fetch():
         try:
-            return {"repo": repo, "release": one(APP_TAGS["release"]), "beta": one(APP_TAGS["beta"])}
+            return {"repo": repo, "release": one("release"), "beta": one("beta")}
         except Exception as error:  # noqa: BLE001 — сеть или лимит GitHub
             return {"repo": repo, "error": "GitHub недоступен (" + type(error).__name__ + "), попробуйте позже"}
     return cached("release:" + repo, 600, fetch)

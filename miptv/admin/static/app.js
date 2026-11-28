@@ -730,9 +730,10 @@ async function appNewsView() {
     item.tv ? action('Копировать ссылку ТВ', () => copy(item.tv)) : null,
     item.phone ? action('Копировать ссылку телефона', () => copy(item.phone)) : null);
   const now = (title, item, hint) => card(el('h2', {}, title),
-    item ? [el('p', {}, el('strong', {}, 'Версия ' + item.version), item.date ? ' · ' + date(item.date) : ''),
+    item ? [el('p', {}, item.version ? [el('strong', {}, 'Версия ' + item.version), item.date ? ' · ' + date(item.date) : '']
+        : el('span', {className: 'muted'}, 'Сборка ещё не опубликована — ссылки заработают сразу после публикации')),
       el('p', {className: 'muted'}, hint), links(item)]
-      : el('p', {className: 'muted'}, 'Пока не выпущена'));
+      : el('p', {className: 'muted'}, 'Нет данных'));
   const feed = data.history.length ? data.history.map(row => card(
     el('h3', {}, (row.channel === 'beta' ? 'Бета ' : 'Основная версия ') + row.version + (row.date ? ' · ' + date(row.date) : '')),
     el('pre', {className: 'notes'}, row.notes || 'Описание не указано')))
