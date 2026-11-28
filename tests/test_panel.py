@@ -302,7 +302,7 @@ def test_scan_mac_cannot_be_pinned_to_channel(authorized):
 def test_health_reports_version(authorized):
     client, _ = authorized
     data = client.get("/api/health").json()
-    assert data["status"] == "ok" and data["version"] == "1.83"
+    assert data["status"] == "ok" and data["version"] == "1.84"
 
 
 def test_channel_identifier_is_normalized_and_errors_are_specific(authorized):
@@ -541,3 +541,21 @@ def test_app_favorites_travel_between_devices(authorized, services):
     ok = app.put("/api/app/favorites/fav_a1", headers=phone, json={"baseRev": 1, "data": {"items": [{"name": "Первый"}, {"name": "Второй"}]}})
     assert ok.json()["rev"] == 2
     assert app.put("/api/app/favorites/bad key!", headers=tv, json={"baseRev": 0, "data": {}}).status_code == 422
+
+
+def test_problem_report_brings_log_and_links_subscriber(authorized, services):
+    from fastapi.testclient import TestClient
+    from miptv.server import create_app
+    admin, csrf = authorized
+    made = admin.post("/api/admin/subscribers", headers=csrf, json={"login": "fl1", "access": "playlist", "active": True}).json()
+    app = TestClient(create_app(services=services))
+    token = app.post("/api/app/login", json={"login": "fl1", "password": made["password"], "device": "VS KM6"}).json()["token"]
+    auth = {"Authorization": "Bearer " + token}
+    sent = app.post("/api/app/feedback", headers=auth, json={"kind": "sound", "target": "2+2 HD", "text": "", "log": "LOG LINE"})
+    assert sent.status_code == 201, sent.text
+    assert app.post("/api/app/feedback", headers=auth, json={"kind": "message", "text": "привет"}).status_code == 201
+    items = admin.get("/api/admin/feedback").json()["items"]
+    sound = next(r for r in items if r["kind"] == "sound")
+    assert sound["log_id"] and sound["subscriber_exists"] and sound["kind_name"] == "Плохой звук на канале"
+    assert admin.get(f"/api/admin/logs/{sound['log_id']}").json()["report"] == "LOG LINE"
+    assert next(r for r in items if r["kind"] == "message")["log_id"] is None

@@ -198,6 +198,10 @@ MIGRATIONS = (
     CREATE TABLE app_favorites(subscriber_id TEXT NOT NULL, rec_id TEXT NOT NULL, rev INTEGER NOT NULL, data TEXT NOT NULL,
                                updated REAL NOT NULL, PRIMARY KEY(subscriber_id, rec_id))
     """,
+    # 1.84: к сообщению о проблеме прикладывается журнал устройства
+    """
+    ALTER TABLE feedback ADD COLUMN log_id INTEGER
+    """,
 )
 
 

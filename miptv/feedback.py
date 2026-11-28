@@ -5,12 +5,17 @@ from pydantic import BaseModel, Field
 
 KINDS = {
     "channel": "Не работает канал",
+    "sound": "Плохой звук на канале",
     "slow": "Тормозит / плохо работает",
-    "movie": "Не работает фильм или сериал",
-    "wish_channels": "Пожелание: добавить каналы",
-    "wish_movies": "Пожелание: добавить фильмы или сериалы",
+    "movie": "Не работает фильм",
+    "series": "Не работает сериал",
+    "wish_channels": "Пожелание: добавить канал",
+    "wish_movies": "Пожелание: добавить фильм",
+    "wish_series": "Пожелание: добавить сериал",
+    "message": "Сообщение",
     "other": "Другое",
 }
+PROBLEMS = {"channel", "sound", "slow", "movie", "series"}
 DAILY_LIMIT = 20
 
 
@@ -20,9 +25,10 @@ class FeedbackInput(BaseModel):
     text: str = Field(default="", max_length=1500)
     version: str = Field(default="", max_length=40)
     lang: str = Field(default="", max_length=10)
+    log: str = Field(default="", max_length=400_000)  # журнал устройства, приходит сам с сообщением о проблеме
 
 
-def create(db, subscriber, body, ip, device):
+def create(db, subscriber, body, ip, device, log_id=None):
     """Сохраняет сообщение. LookupError — неизвестный тип, OverflowError — слишком много за сутки."""
     if body.kind not in KINDS:
         raise LookupError("Неизвестный тип сообщения")
@@ -33,10 +39,10 @@ def create(db, subscriber, body, ip, device):
         if conn.execute("SELECT count(*) FROM feedback WHERE subscriber_id=? AND at>?", (subscriber["id"], since)).fetchone()[0] >= DAILY_LIMIT:
             raise OverflowError("Сегодня уже отправлено много сообщений, попробуйте завтра")
         return conn.execute(
-            """INSERT INTO feedback(at,subscriber_id,login,kind,target,text,ip,device,version,lang)
-               VALUES(?,?,?,?,?,?,?,?,?,?)""",
+            """INSERT INTO feedback(at,subscriber_id,login,kind,target,text,ip,device,version,lang,log_id)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
             (time(), subscriber["id"], subscriber["login"], body.kind, body.target.strip(), body.text.strip(),
-             ip[:64], (device or "")[:80], body.version.strip(), body.lang.strip())).lastrowid
+             ip[:64], (device or "")[:80], body.version.strip(), body.lang.strip(), log_id)).lastrowid
 
 
 def listing(db, subscribers, status=None):
@@ -47,6 +53,7 @@ def listing(db, subscribers, status=None):
         row["kind_name"] = KINDS.get(row["kind"], row["kind"])
         person = people.get(row["subscriber_id"])
         row["mac"] = subscribers.identity(person)["mac"] if person else ""
+        row["subscriber_exists"] = person is not None
     return rows
 
 

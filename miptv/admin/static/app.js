@@ -681,8 +681,12 @@ async function subscriberView() {
         ' — меняются в ', el('a', {href: '#settings'}, 'Настройках'), ' (у всех абонентов сразу).'),
       bar(submit('Сохранить'))))));
   })().catch(error => defaults.replaceChildren(el('p', {className: 'bad'}, error.message)));
+  // из «Сообщений от абонентов»: #subscribers?open=<id> сразу открывает карточку абонента
+  const wanted = new URLSearchParams(location.hash.split('?')[1] || '').get('open');
+  const opened = wanted && subscribers.find(row => row.id === wanted);
   return {node: el('div', {className: 'stack'}, heading('Абоненты приложения'), bar(action('Создать абонента', () => edit(), true)),
-    defaults, editor, issued, card(listing))};
+    defaults, editor, issued, card(listing)),
+    mount: () => { if (opened) { edit(opened); editor.scrollIntoView(); } }};
 }
 
 async function settingsView() {
@@ -801,16 +805,19 @@ async function noticesView() {
 
 async function feedbackView() {
   const list = el('div', {});
+  const viewer = el('pre', {className: 'muted', style: 'white-space:pre-wrap;max-height:60vh;overflow:auto'});
   let status = 'new';
   const refresh = async () => {
     const data = await api('/feedback' + (status ? '?status=' + status : ''));
     list.replaceChildren(data.items.length ? table(['Время', 'Абонент', 'Что', 'Подробности', 'Устройство', 'Действия'], data.items.map(row => [
       displayTime(row.at),
-      row.login + (row.mac ? ' · ' + row.mac : ''),
+      row.subscriber_exists ? el('a', {href: '#subscribers?open=' + encodeURIComponent(row.subscriber_id), title: 'Открыть карточку абонента'},
+        row.login + (row.mac ? ' · ' + row.mac : '')) : row.login + ' (удалён)',
       row.kind_name + (row.target ? ': ' + row.target : ''),
       row.text || '—',
       (row.device || '—') + ' · IP ' + (row.ip || '—') + (row.version ? ' · v' + row.version : ''),
-      bar(row.status === 'new' ? action('Готово', async () => { await api('/feedback/' + row.id + '/status', 'POST', {status: 'done'}); await refresh(); }, true)
+      bar(row.log_id ? action('Журнал', async () => { const one = await api('/logs/' + row.log_id); viewer.textContent = one.report; viewer.scrollIntoView(); }, true) : null,
+        row.status === 'new' ? action('Готово', async () => { await api('/feedback/' + row.id + '/status', 'POST', {status: 'done'}); await refresh(); }, true)
         : action('Вернуть', async () => { await api('/feedback/' + row.id + '/status', 'POST', {status: 'new'}); await refresh(); }),
         action('Удалить', async () => { await api('/feedback/' + row.id, 'DELETE'); await refresh(); }))]))
       : el('p', {className: 'muted'}, 'Сообщений нет'));
@@ -819,7 +826,7 @@ async function feedbackView() {
   const tabs = bar(...[['new', 'Новые'], ['done', 'Готовые'], ['', 'Все']].map(([value, label]) =>
     action(label, async () => { status = value; await refresh(); })));
   return {node: el('div', {className: 'stack'}, heading('Сообщения от абонентов'),
-    card(el('p', {className: 'muted'}, 'Сюда приходят сообщения из приложения: какой канал или фильм не работает, пожелания по каналам, фильмам и сериалам. Адрес (IP) показывает примерное расположение абонента.'), tabs, list))};
+    card(el('p', {className: 'muted'}, 'Сюда приходят сообщения из приложения: какой канал, фильм или сериал не работает, плохой звук, пожелания по каналам, фильмам и сериалам, просто сообщения. Нажмите на абонента — откроется его карточка. К сообщению о проблеме журнал устройства приходит сам (кнопка «Журнал»). Адрес (IP) показывает примерное расположение абонента.'), tabs, list, viewer))};
 }
 
 async function logsView() {

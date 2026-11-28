@@ -56,7 +56,14 @@ def app_router(services):
         if not row:
             raise HTTPException(401, "Войдите заново")
         try:
-            return {"id": feedback.create(db, row, body, peer(request), auth.get("device") or "")}
+            log_id = None
+            if body.log.strip() and body.kind in feedback.PROBLEMS:
+                # журнал приходит вместе с сообщением о проблеме; если журналов за сутки слишком много — сообщение всё равно сохраняем
+                try:
+                    log_id = applogs.create(db, row, applogs.LogInput(report=body.log, version=body.version), peer(request), auth.get("device") or "")
+                except OverflowError:
+                    log_id = None
+            return {"id": feedback.create(db, row, body, peer(request), auth.get("device") or "", log_id)}
         except LookupError as exc:
             raise HTTPException(422, str(exc)) from None
         except OverflowError as exc:
