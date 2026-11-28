@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b0f19">
+<title>miptv · Панель оператора</title>
+<link rel="stylesheet" href="/admin/static/style.css">
+<script defer src="/admin/static/hls.min.js"></script>
+<script type="module" src="/admin/static/i18n.js"></script>
+<script type="module" src="/admin/static/app.js"></script>
+</head>
+<body class="workspace">
+<a class="skip-link" href="#main">К содержанию</a>
+<header class="topbar">
+  <button id="menu" type="button" aria-label="Меню" aria-controls="sidebar" aria-expanded="false"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#menu"/></svg></button>
+  <a class="brand" href="/admin/#overview" aria-label="miptv · Сводка">
+    <img class="logo" src="/admin/static/logo.jpg" alt=""><span>miptv</span>
+  </a>
+  <div class="topbar-actions">
+    <span id="version" class="version-chip" title="Версия панели на сервере">v…</span>
+    <button id="lang" type="button" aria-label="Мова / Язык">RU</button>
+    <button id="theme" type="button" aria-label="Светлая тема" aria-pressed="false"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#moon"/></svg></button>
+    <button id="logout" type="button"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#logout"/></svg><span>Выйти</span></button>
+  </div>
+</header>
+<aside class="sidebar" id="sidebar">
+  <nav aria-label="Разделы админки">
+    <a href="/admin/#overview"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#dashboard"/></svg><span>Сводка</span></a>
+    <a href="/admin/#channels"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#tv"/></svg><span>ТВ-кинозалы</span></a>
+    <details class="nav-group nav-fold" id="running-nav" hidden>
+      <summary id="running-title">Запущенные каналы</summary>
+      <div id="running-list"></div>
+    </details>
+    <a href="/admin/#cinemas"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#users"/></svg><span>Плейлист кинозалов</span></a>
+    <a href="/admin/#schedule"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#calendar"/></svg><span>Расписание</span></a>
+    <a href="/admin/#catalog"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#film"/></svg><span>Каталог фильмов</span><i id="scan-dot" class="dot" title="Сканирование"></i></a>
+    <a href="/admin/#series"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#tv"/></svg><span>Каналы из сериалов</span></a>
+    <a href="/admin/#franchises"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#film"/></svg><span>Кинофраншизы и свои списки</span></a>
+    <a href="/admin/#journal"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#journal"/></svg><span>Журнал и проблемы</span></a>
+    <a href="/admin/#tvsettings"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#settings"/></svg><span>Настройки ТВ-каналов</span></a>
+    <a href="/admin/player"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#play"/></svg><span>Плеер</span></a>
+    <section class="nav-group" aria-labelledby="playlist-nav">
+      <h2 id="playlist-nav">Плейлисты</h2>
+      <a href="/admin/#playlists/users"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#users"/></svg><span>Абоненты</span></a>
+      <a href="/admin/#playlists/channels"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#tv"/></svg><span>Каналы</span></a>
+      <a href="/admin/#playlists/portals"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#film"/></svg><span>Сериалы</span></a>
+      <a href="/admin/#playlists/session"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#activity"/></svg><span>Подключения</span></a>
+    </section>
+    <details class="nav-group nav-fold nav-section" id="stalker-nav">
+      <summary><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#tv"/></svg><span>Сталкер портал</span></summary>
+      <div class="nav-links">
+      <a href="/admin/#stalker"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#dashboard"/></svg><span>Обзор и статистика</span></a>
+      <a href="/admin/#stalker/popular"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#activity"/></svg><span>Популярное и география</span></a>
+      <a href="/admin/#stalker/kino"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#film"/></svg><span>Наши кинозалы</span></a>
+      <a href="/admin/#stalker/users"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#users"/></svg><span>Абоненты</span></a>
+      <a href="/admin/#stalker/mip"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#users"/></svg><span>MIP Player</span></a>
+      <a href="/admin/#stalker/tariffs"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#journal"/></svg><span>Тарифы и пакеты</span></a>
+      <a href="/admin/#stalker/channels"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#tv"/></svg><span>Каналы</span></a>
+      <a href="/admin/#stalker/epg"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#calendar"/></svg><span>ЭПГ портала</span></a>
+      <a href="/admin/#stalker/messages"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#journal"/></svg><span>Сообщения</span></a>
+      <a href="/admin/#stalker/vclub"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#film"/></svg><span>Видеоклуб</span></a>
+      <a href="/admin/#stalker/server"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#activity"/></svg><span>Сервер «Сталкер»</span></a>
+      <a href="/admin/#stalker/journal"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#journal"/></svg><span>Журнал и откат</span></a>
+      </div>
+    </details>
+    <a href="/admin/#subscribers"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#users"/></svg><span>Абоненты приложения</span></a>
+    <a href="/admin/#notices"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#journal"/></svg><span>Уведомления</span></a>
+    <a href="/admin/#server"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#activity"/></svg><span>Сервер</span></a>
+    <a href="/admin/#audit"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#journal"/></svg><span>Журнал</span></a>
+    <a href="/admin/#settings"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#settings"/></svg><span>Настройки</span></a>
+  </nav>
+</aside>
+<main id="main" tabindex="-1"></main>
+<p id="notice" class="notice" role="status" hidden></p>
+</body>
+</html>

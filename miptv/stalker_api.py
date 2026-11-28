@@ -1,0 +1,279 @@
+"""HTTP-маршруты раздела «Сталкер портал» (/api/admin/stalker/...)."""
+from datetime import date
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+
+
+class UserCreate(BaseModel):
+    login: str = Field(min_length=2, max_length=64)
+    password: str = Field(min_length=4, max_length=64)
+    name: str = Field(default="", max_length=64)
+    tariff: int
+    end_date: date | None = None
+    mac: str = Field(default="", max_length=17)
+    phone: str = Field(default="", max_length=64)
+    comment: str = Field(default="", max_length=500)
+    account_number: str = Field(default="", max_length=64)
+    blocked: bool = False
+
+
+class UserChange(BaseModel):
+    tariff: int | None = None
+    end_date: date | None = None
+    clear_end: bool = False
+    blocked: bool | None = None
+    password: str = Field(default="", max_length=64)
+    name: str | None = Field(default=None, max_length=64)
+    comment: str | None = Field(default=None, max_length=2000)
+    phone: str | None = Field(default=None, max_length=64)
+
+
+class LinkData(BaseModel):
+    id: int | None = None
+    url: str = Field(default="", max_length=255)
+    status: bool = True
+    priority: int = Field(default=0, ge=0, le=999)
+
+
+class ChannelData(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    number: int = Field(ge=1, le=99999)
+    url: str = Field(min_length=4, max_length=128)
+    genre: int = 0
+    xmltv_id: str = Field(default="", max_length=128)
+    logo: str = Field(default="", max_length=128)
+    enabled: bool = True
+    hd: bool = False
+    censored: bool = False
+    archive: bool = False
+    archive_hours: int | None = Field(default=None, ge=0, le=24 * 60)
+    descr: str = Field(default="", max_length=2000)
+    packages: list[int] = Field(default_factory=list, max_length=100)
+    links: list[LinkData] | None = Field(default=None, max_length=20)
+
+
+class PackageEdit(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    external_id: str = Field(min_length=1, max_length=64)
+    description: str = Field(default="", max_length=2000)
+    channels: list[int] | None = Field(default=None, max_length=5000)
+
+
+class NewsData(BaseModel):
+    enabled: bool
+    hour: int = Field(ge=0, le=23)
+    text: str = Field(min_length=10, max_length=500)
+
+
+class TariffData(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    external_id: str = Field(min_length=1, max_length=64)
+    days: int = Field(default=0, ge=0, le=999)
+    packages: list[int] = Field(default_factory=list, max_length=200)
+    optional: list[int] = Field(default_factory=list, max_length=200)
+
+
+class PackageData(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    external_id: str = Field(min_length=1, max_length=64)
+    description: str = Field(default="", max_length=2000)
+    channels: list[int] = Field(default_factory=list, max_length=5000)
+
+
+class Message(BaseModel):
+    target: str = Field(min_length=3, max_length=40, pattern=r"^(all|online|tariff:\d+|user:\d+)$")
+    text: str = Field(min_length=1, max_length=1000)
+    ttl: int = Field(default=0, ge=0, le=30 * 86400)
+    need_confirm: bool = False
+
+
+def stalker_router(service, require):
+    router = APIRouter(prefix="/api/admin/stalker", dependencies=[Depends(require)])
+
+    def admin(session):
+        return session.get("owner") or "admin"
+
+    @router.get("/status")
+    def status():
+        return service.status()
+
+    @router.get("/overview")
+    def overview():
+        return service.overview()
+
+    @router.get("/server")
+    def server():
+        return service.server()
+
+    @router.get("/tariffs")
+    def tariffs():
+        return service.tariffs()
+
+    @router.post("/tariffs")
+    def tariff_create(body: TariffData, session=Depends(require)):
+        return service.create_tariff(admin(session), body.model_dump())
+
+    @router.put("/tariffs/{plan_id}")
+    def tariff_update(plan_id: int, body: TariffData, session=Depends(require)):
+        service.update_tariff(admin(session), plan_id, body.model_dump())
+        return {"ok": True}
+
+    @router.put("/tariffs/default/{plan_id}")
+    def tariff_default(plan_id: int, session=Depends(require)):
+        service.set_default_tariff(admin(session), plan_id)
+        return {"ok": True}
+
+    @router.delete("/tariffs/{plan_id}")
+    def tariff_delete(plan_id: int, session=Depends(require)):
+        service.delete_tariff(admin(session), plan_id)
+        return {"ok": True}
+
+    @router.get("/packages")
+    def packages():
+        return service.packages()
+
+    @router.get("/packages/{package_id}")
+    def package(package_id: int):
+        return service.package_channels(package_id)
+
+    @router.get("/packages/{package_id}/detail")
+    def package_detail(package_id: int):
+        return service.package_detail(package_id)
+
+    @router.put("/packages/{package_id}")
+    def package_update(package_id: int, body: PackageEdit, session=Depends(require)):
+        return service.update_package(admin(session), package_id, body.model_dump())
+
+    @router.post("/packages")
+    def package_create(body: PackageData, session=Depends(require)):
+        return service.create_package(admin(session), body.model_dump())
+
+    @router.delete("/packages/{package_id}")
+    def package_delete(package_id: int, session=Depends(require)):
+        service.delete_package(admin(session), package_id)
+        return {"ok": True}
+
+    @router.get("/genres")
+    def genres():
+        return service.genres()
+
+    @router.get("/channels")
+    def channels(q: str = Query("", max_length=100), genre: int | None = None, package: int | None = None,
+                 status: int | None = Query(None, ge=0, le=1), limit: int = Query(100, ge=1, le=500),
+                 offset: int = Query(0, ge=0)):
+        return service.channels(q.strip(), genre, package, status, limit, offset)
+
+    @router.get("/channels/{channel_id}")
+    def channel(channel_id: int):
+        return service.channel(channel_id)
+
+    @router.post("/channels")
+    def channel_create(body: ChannelData, session=Depends(require)):
+        return service.create_channel(admin(session), body.model_dump())
+
+    @router.put("/channels/{channel_id}")
+    def channel_update(channel_id: int, body: ChannelData, session=Depends(require)):
+        return service.update_channel(admin(session), channel_id, body.model_dump())
+
+    @router.delete("/channels/{channel_id}")
+    def channel_delete(channel_id: int, session=Depends(require)):
+        service.delete_channel(admin(session), channel_id)
+        return {"ok": True}
+
+    @router.get("/users")
+    def users(q: str = Query("", max_length=100),
+              scope: Literal["", "all", "mip", "online", "blocked", "expiring", "expired", "kino"] = "",
+              tariff: int | None = None, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0)):
+        return service.users(q, scope, tariff, limit, offset)
+
+    @router.get("/users/new")
+    def user_template():
+        return {"login": service.suggest_login(), "mac": service.free_mac(), "tariff": service.default_plan(),
+                "prefix": "4D:49:50"}
+
+    @router.get("/free-mac")
+    def free_mac(prefix: Literal["4D:49:50", "59:41:49", "00:1A:79"] = "4D:49:50"):
+        return {"mac": service.free_mac(prefix)}
+
+    @router.get("/users/{user_id}")
+    def user(user_id: int):
+        return service.user(user_id)
+
+    @router.post("/users")
+    def user_create(body: UserCreate, session=Depends(require)):
+        data = body.model_dump()
+        data["end_date"] = body.end_date.isoformat() if body.end_date else None
+        return service.create_user(admin(session), data, kind="other")
+
+    @router.put("/users/{user_id}")
+    def user_update(user_id: int, body: UserChange, session=Depends(require)):
+        data = {k: v for k, v in body.model_dump().items() if k not in {"end_date", "clear_end"}}
+        if body.clear_end:
+            data["end_date"] = None
+        elif body.end_date:
+            data["end_date"] = body.end_date.isoformat()
+        if not data.get("password"):
+            data.pop("password", None)
+        return service.update_user(admin(session), user_id, data)
+
+    @router.post("/users/{user_id}/reset-device")
+    def user_reset(user_id: int, session=Depends(require)):
+        return service.reset_device(admin(session), user_id)
+
+    @router.delete("/users/{user_id}")
+    def user_delete(user_id: int, session=Depends(require)):
+        service.delete_user(admin(session), user_id)
+        return {"ok": True}
+
+    @router.post("/messages")
+    def message(body: Message, session=Depends(require)):
+        return service.send_message(admin(session), body.target, body.text, body.ttl, body.need_confirm)
+
+    @router.post("/kino")
+    def kino_create(session=Depends(require)):
+        return service.create_kino(admin(session))
+
+    @router.delete("/kino/{login}")
+    def kino_delete(login: str, session=Depends(require)):
+        return service.delete_by_login(admin(session), login)
+
+    @router.get("/popular")
+    def popular(days: int = Query(30, ge=1, le=90)):
+        return service.popular(days)
+
+    @router.get("/kino-stats")
+    def kino_stats(days: int = Query(30, ge=1, le=90)):
+        return service.kino_stats(days)
+
+    @router.get("/epg")
+    def epg():
+        return service.epg()
+
+    @router.get("/news")
+    def news():
+        return service.news_preview()
+
+    @router.put("/news")
+    def news_save(body: NewsData, session=Depends(require)):
+        return service.news_update(admin(session), body.enabled, body.hour, body.text)
+
+    @router.get("/vclub")
+    def vclub():
+        return service.vclub()
+
+    @router.get("/vclub/search")
+    def vclub_search(q: str = Query(min_length=2, max_length=100)):
+        return service.vclub_search(q)
+
+    @router.get("/ops")
+    def ops():
+        return service.ops()
+
+    @router.post("/ops/{op_id}/undo")
+    def undo(op_id: int, session=Depends(require)):
+        service.undo(admin(session), op_id)
+        return {"ok": True}
+
+    return router

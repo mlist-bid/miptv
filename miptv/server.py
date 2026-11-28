@@ -1,0 +1,251 @@
+from contextlib import asynccontextmanager
+import json
+from pathlib import Path
+from threading import Event, Thread
+
+from .epgauto import AutoUpdate
+from .newfilms import distribute
+from .epgimport import Importer
+from . import __version__
+import logging
+from time import time
+from logging.handlers import RotatingFileHandler
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+
+from .admin import STATIC, admin_routes, serve, validate_settings
+from .api_app import app_router
+from .auth import Sessions
+from .catalog import Scanner
+from .config import SLUG, Config, SETTINGS
+from .db import Database
+from .engine import Supervisor
+from .epg import EpgSnapshot, last_weekly_slot
+from .live import live_routes
+from .media import Media
+from .mlist import Playlists
+from .mlist_api import mlist_router
+from .notify import Notifier
+from .stalker import Stalker
+from .linking import Linking
+from .stalker_api import stalker_router
+from .naming import resolve
+from .portal import PortalPool
+from .schedule import Schedule
+from .subscribers import Subscribers
+from .viewers import Viewers
+
+LOG = logging.getLogger("miptv")
+
+
+class Services:
+    def __init__(self, root, pool_factory=PortalPool, media_factory=Media, notify_factory=Notifier):
+        cfg = self.config = Config(Path(root))
+        self.db = cfg.db = Database(cfg.root / "data/miptv.db")
+        try:
+            validate_settings({key: cfg.get(key) for key in SETTINGS})
+        except (ValueError, TypeError) as error:
+            # Некорректная настройка не должна «класть» всю панель и каналы при запуске: пишем в журнал и поднимаемся.
+            # Сохранение настроек в панели проверяется строго и подскажет, что исправить.
+            LOG.error("Настройки не прошли проверку при запуске: %s", error)
+        self.notify = notify_factory(cfg)
+        self.schedule = Schedule(self.db)
+        self.pool, self.media = pool_factory(cfg), media_factory(cfg)
+        self.scanner = Scanner(self.db, cfg, self.pool, self.media, self.notify)
+        self.scanner.on_done = lambda mode, started: distribute(self, started - 5)
+        self.engine = Supervisor(self.db, cfg, self.schedule, self.pool, self.media, self.notify)
+        self.epg = EpgSnapshot(self.db, cfg.root / "data/epg")
+        self.viewers = Viewers(self.db)
+        self.importer = Importer(self.db)
+        self.autoupdate = AutoUpdate(self)
+        self.engine.on_change = lambda: self.epg.request(self.schedule)
+        self.playlists = Playlists(cfg, self.db)
+        self.sessions, self.subscribers = Sessions(self.db), Subscribers(self.db, cfg, self.playlists)
+        self.stalker = Stalker(cfg, self.db)
+        self.linking = Linking(self.db, cfg, self.subscribers, self.stalker, self.playlists)
+
+
+def configure_logs(config):
+    handler = RotatingFileHandler(config.root / "logs/miptv.log", maxBytes=2_000_000,
+                                  backupCount=4, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    LOG.addHandler(handler)
+    LOG.setLevel(logging.INFO)
+    return handler
+
+
+def create_app(root="/opt/miptv", services=None):
+    s = services or Services(root)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        handler = configure_logs(s.config)
+        finished = Event()
+
+        def maintain():
+            # после перезапуска отложенная пересборка EPG (она жила в памяти) пропала бы — поэтому собираем заново сразу
+            if not finished.wait(60):
+                s.epg.request(s.schedule, delay=1)
+            while not finished.wait(45):
+                try:
+                    for row in s.db.all("SELECT id FROM channels WHERE desired=1"):
+                        if finished.is_set():
+                            return
+                        s.schedule.fill(row["id"])
+                    # EPG публикуется раз в неделю: воскресенье 21:00 (часовой пояс — настройка EPG_TIMEZONE)
+                    built = s.epg.info()["built_at"]
+                    if built is None or built < last_weekly_slot(time(), s.config.get("EPG_TIMEZONE", "Europe/Berlin")):
+                        s.epg.rebuild(s.schedule)
+                    hop = s.config.root / "data" / "hop.json"
+                    if hop.is_file():
+                        # «python -m miptv move-channels» перенёс каналы на другой сервер: идущие переключаем сразу
+                        try:
+                            ids = json.loads(hop.read_text(encoding="utf-8"))
+                        except (OSError, ValueError):
+                            ids = []
+                        hop.unlink(missing_ok=True)
+                        for channel_id in ids if isinstance(ids, list) else []:
+                            s.engine.hop(str(channel_id))
+                    with s.db.write() as db:
+                        db.execute("DELETE FROM sessions WHERE expires<=unixepoch()")
+                        db.execute(
+                            """DELETE FROM schedule WHERE state='played' AND ends<unixepoch()-366*86400
+                               OR state='skipped' AND id < (SELECT coalesce(max(id),0)-20000 FROM schedule)"""
+                        )
+                except Exception as exc:
+                    LOG.error("Сбой обслуживания (%s)", type(exc).__name__)
+
+        def epg_auto():
+            # раз в 5 минут: пора ли обновить списки каналов из EPG (дни и час задаются в панели у каждого канала)
+            while not finished.wait(300):
+                try:
+                    s.autoupdate.tick()
+                except Exception as exc:
+                    LOG.error("Сбой автообновления EPG (%s)", type(exc).__name__)
+
+        def playlist_notifications():
+            while not finished.is_set():
+                try:
+                    s.playlists.daily_expirations(s.notify, s.config)
+                except Exception:
+                    LOG.warning("Не удалось подготовить уведомление об истечении ключей")
+                finished.wait(30)
+
+        def stalker_samples():
+            # раз в минуту: онлайн портала Stalker и нагрузка его сервера — для графиков раздела «Сталкер портал»
+            while not finished.wait(60):
+                if not s.stalker.configured:
+                    continue
+                try:
+                    s.stalker.sample()
+                except Exception as exc:
+                    LOG.warning("Замер «Сталкера» не удался (%s)", type(exc).__name__)
+                try:
+                    s.stalker.news_tick()
+                except Exception as exc:
+                    LOG.warning("Автосообщение «Сталкера» не отправлено (%s)", type(exc).__name__)
+
+        sampler = Thread(target=stalker_samples, daemon=True, name="stalker-samples")
+        reminders = Thread(target=playlist_notifications, daemon=True, name="playlist-reminders")
+        thread = Thread(target=maintain, daemon=True, name="maintenance")
+        autoupdater = Thread(target=epg_auto, daemon=True, name="epg-auto")
+        try:
+            s.notify.thread.start()
+            s.engine.restore()
+            thread.start()
+            reminders.start()
+            autoupdater.start()
+            sampler.start()
+            yield
+        finally:
+            finished.set()
+            s.scanner.stop()
+            s.engine.shutdown()
+            s.notify.stop.set()
+            if thread.ident:
+                thread.join(timeout=2)
+            if reminders.ident:
+                reminders.join(timeout=2)
+            s.playlists.pool.close()
+            if s.scanner.thread:
+                s.scanner.thread.join(timeout=2)
+            LOG.removeHandler(handler)
+            handler.close()
+
+    app = FastAPI(title="miptv", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.services = s
+    admin_router, require_admin = admin_routes(s)
+    app.include_router(admin_router)
+    app.include_router(mlist_router(s.playlists, require_admin))
+    app.include_router(stalker_router(s.stalker, require_admin))
+    app.include_router(app_router(s))
+    app.include_router(live_routes(s.config, require_admin, s.viewers))
+
+    @app.middleware("http")
+    async def headers(request: Request, call_next):
+        response = await call_next(request)
+        path = request.url.path
+        if path.startswith(("/api/", "/admin")):
+            response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        preview_sources = " https: http:" if path in {"/admin", "/admin/", "/admin/player"} else ""
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+            f"media-src 'self' blob:{preview_sources}; connect-src 'self'{preview_sources}; "
+            "worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        )
+        return response
+
+    @app.exception_handler(RequestValidationError)
+    async def validation(request, exc):
+        errors = exc.errors()
+        own = next((e["msg"].removeprefix("Value error, ") for e in errors if e.get("type") == "value_error"), None)
+        names = {"slug": "Идентификатор", "epg_id": "Короткий ID для EPG", "name": "Название", "device": "MAC", "position": "Место в плейлисте",
+                 "min_rating": "Рейтинг от", "max_rating": "Рейтинг до", "min_year": "Год от", "max_year": "Год до",
+                 "min_minutes": "Длительность от", "max_minutes": "Длительность до"}
+        fields = [".".join(map(str, e["loc"][1:])) for e in errors]
+        shown = ", ".join(names.get(f, f) for f in fields if f)
+        detail = own or ("Некорректные поля запроса" + (": " + shown if shown else ""))
+        return JSONResponse({"detail": detail, "fields": fields}, 422)
+
+    @app.get("/")
+    def home(request: Request):
+        return RedirectResponse(request.headers.get("X-Forwarded-Prefix", "").rstrip("/") + "/admin/")
+
+    @app.get("/admin/static/{asset}")
+    def static(asset: str, request: Request):
+        if asset not in {"logo.jpg", "app.js", "common.js", "login.js", "style.css", "hls.min.js", "hls.LICENSE", "player.js",
+                         "playlists.js", "channels.js", "viewers.js", "tvsettings.js", "series.js", "epgimport.js", "newfilms.js", "journal.js", "stalker.js", "shell.js", "icons.svg", "i18n.js", "uk.json"}:
+            return Response(status_code=404)
+        return serve(asset, request)
+
+    @app.get("/api/health")
+    def health():
+        status = s.db.one("SELECT 1 AS ok")
+        return {"status": "ok" if status["ok"] == 1 else "error", "version": __version__}
+
+    def epg_response(name, compressed):
+        name = resolve(s.db, name) or name
+        data = s.epg.read(name, compressed)
+        if data is None:
+            return Response(status_code=404)
+        return Response(data, media_type="application/gzip" if compressed else "application/xml",
+                        headers={"Cache-Control": "no-cache, must-revalidate"})
+
+    @app.get("/epg.xml")
+    @app.get("/epg.xml.gz")
+    def epg(request: Request):
+        return epg_response("all", request.url.path.endswith(".gz"))
+
+    @app.get("/epg/{channel}.xml")
+    @app.get("/epg/{channel}.xml.gz")
+    def epg_channel(channel: str, request: Request):
+        if not SLUG.fullmatch(channel):
+            return Response(status_code=404)
+        return epg_response(channel, request.url.path.endswith(".gz"))
+
+    return app

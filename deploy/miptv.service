@@ -1,0 +1,19 @@
+[Unit]
+Description=miptv IPTV playout and operator API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/miptv
+ExecStart=/opt/miptv/venv/bin/python -B -m miptv serve
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=45s
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=yes
+Environment=PYTHONNOUSERSITE=1
+
+[Install]
+WantedBy=default.target

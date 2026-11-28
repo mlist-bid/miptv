@@ -1,0 +1,212 @@
+"""Сведения о сервере (только чтение) и о релизах приложения на GitHub."""
+import json
+import os
+import shutil
+import subprocess
+from threading import Lock
+from time import monotonic, time
+from urllib.request import Request, urlopen
+
+_cache = {}
+_lock = Lock()
+
+
+def cached(key, seconds, factory):
+    with _lock:
+        hit = _cache.get(key)
+        if hit and monotonic() - hit[0] < seconds:
+            return hit[1]
+    value = factory()
+    with _lock:
+        _cache[key] = (monotonic(), value)
+    return value
+
+
+def folder_size(path, limit=25):
+    """Размер и число файлов папки; только чтение. du надёжнее и быстрее обхода на Python."""
+    if not os.path.isdir(path):
+        return None
+    try:
+        out = subprocess.run(["du", "-sk", "--", path], capture_output=True, text=True, timeout=limit,
+                             stdin=subprocess.DEVNULL).stdout.split()
+        kb = int(out[0]) if out else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        kb = None
+    return {"path": path, "mb": round(kb / 1024) if kb is not None else None}
+
+
+def newest_oldest(path, limit=2000):
+    """Возраст самого старого и самого нового файла в корне папки (только имена и даты)."""
+    try:
+        times = []
+        with os.scandir(path) as it:
+            for entry in it:
+                if entry.is_file(follow_symlinks=False):
+                    times.append(entry.stat(follow_symlinks=False).st_mtime)
+                    if len(times) >= limit:
+                        break
+    except OSError:
+        return None
+    if not times:
+        return {"files": 0}
+    now = time()
+    return {"files": len(times), "capped": len(times) >= limit,
+            "oldest_days": round((now - min(times)) / 86400, 1), "newest_days": round((now - max(times)) / 86400, 1)}
+
+
+def _proc_cpu():
+    """{pid: (группа, тики ЦП)} из /proc: только чтение; ps показывает среднее за всю жизнь процесса, а не нагрузку сейчас."""
+    result = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/stat", encoding="utf-8", errors="replace") as handle:
+                raw = handle.read()
+            comm = raw[raw.index("(") + 1:raw.rindex(")")]
+            fields = raw[raw.rindex(")") + 2:].split()
+            ticks = int(fields[11]) + int(fields[12])
+            name = comm
+            if comm == "ffmpeg":
+                with open(f"/proc/{entry}/cmdline", "rb") as handle:
+                    args = handle.read().split(b"\0")
+                name = "ffmpeg: нарезка HLS" if b"hls" in args else "ffmpeg: фильм"
+            elif comm.startswith("php"):
+                name = "php (старый сайт)"
+            elif comm in ("mariadbd", "mysqld"):
+                name = "mariadb"
+            elif comm in ("apache2", "httpd"):
+                name = "apache"
+            result[int(entry)] = (name, ticks)
+        except (OSError, ValueError, IndexError):
+            continue
+    return result
+
+
+def _total_cpu():
+    with open("/proc/stat", encoding="ascii") as handle:
+        values = [int(x) for x in handle.readline().split()[1:9]]
+    return values  # user nice system idle iowait irq softirq steal
+
+
+def live_cpu(interval=1.0):
+    """Нагрузка процессора за последнюю секунду: доли user/system/iowait и ядра по группам процессов."""
+    import time as _time
+    before_total, before = _total_cpu(), _proc_cpu()
+    _time.sleep(interval)
+    after_total, after = _total_cpu(), _proc_cpu()
+    delta = [b - a for a, b in zip(before_total, after_total)]
+    whole = sum(delta) or 1
+    tick = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+    groups = {}
+    for pid, (name, ticks) in after.items():
+        used = ticks - before.get(pid, (name, ticks))[1]
+        row = groups.setdefault(name, {"name": name, "count": 0, "cores": 0.0})
+        row["count"] += 1
+        row["cores"] += used / tick / interval
+    rows = sorted(groups.values(), key=lambda r: -r["cores"])[:8]
+    for row in rows:
+        row["cores"] = round(row["cores"], 2)
+    return {"user": round((delta[0] + delta[1]) * 100 / whole), "system": round((delta[2] + delta[5] + delta[6]) * 100 / whole),
+            "iowait": round(delta[4] * 100 / whole), "idle": round(delta[3] * 100 / whole), "groups": rows}
+
+
+def server_info(root, site_dir):
+    usage = shutil.disk_usage("/")
+    load = os.getloadavg() if hasattr(os, "getloadavg") else (0, 0, 0)
+    mem = {}
+    try:
+        with open("/proc/meminfo", encoding="ascii") as handle:
+            for line in handle:
+                key, _, rest = line.partition(":")
+                if key in {"MemTotal", "MemAvailable"}:
+                    mem[key] = int(rest.split()[0]) // 1024
+    except OSError:
+        pass
+    swap = None
+    try:
+        info = {}
+        with open("/proc/meminfo", encoding="ascii") as handle:
+            for line in handle:
+                key, _, rest = line.partition(":")
+                if key in {"SwapTotal", "SwapFree"}:
+                    info[key] = int(rest.split()[0]) // 1024
+        if info.get("SwapTotal"):
+            swap = {"total": info["SwapTotal"], "used": info["SwapTotal"] - info["SwapFree"]}
+    except OSError:
+        pass
+    try:
+        uptime = round(float(open("/proc/uptime", encoding="ascii").read().split()[0]) / 86400, 1)
+    except OSError:
+        uptime = 0
+    try:
+        st = os.statvfs("/")
+        inodes = round((st.f_files - st.f_ffree) * 100 / st.f_files) if st.f_files else 0
+    except OSError:
+        inodes = 0
+
+    def run(args):
+        try:
+            return subprocess.run(args, capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL).stdout
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    try:
+        live = cached("live_cpu", 5, live_cpu)
+    except (OSError, ValueError):
+        live = None
+    services = {}
+    for name in ("nginx", "apache2", "mariadb", "php5.6-fpm"):
+        state = run(["systemctl", "is-active", name]).strip()
+        if state:
+            services[name] = state
+    result = {
+        "cpus": os.cpu_count() or 1, "swap_mb": swap, "uptime_days": uptime, "inodes_percent": inodes,
+        "live": live, "services": services, "ffmpeg": run(["pgrep", "-c", "ffmpeg"]).strip() or "0",
+        "disk": {"total_gb": round(usage.total / 2**30, 1), "used_gb": round(usage.used / 2**30, 1),
+                 "free_gb": round(usage.free / 2**30, 1), "percent": round(usage.used * 100 / usage.total)},
+        "load": [round(x, 2) for x in load], "memory_mb": mem,
+        "own": {name: cached("own:" + name, 300, lambda p=str(root / name): folder_size(p))
+                for name in ("hls", "data", "logs")},
+        "old_site": None,
+    }
+    if site_dir and os.path.isdir(site_dir):
+        result["old_site"] = {
+            name: {**(cached("old:" + name, 600, lambda p=os.path.join(site_dir, name): folder_size(p)) or {}),
+                   "dates": cached("oldd:" + name, 600, lambda p=os.path.join(site_dir, name): newest_oldest(p))}
+            for name in ("temp", "logs")
+        }
+    return result
+
+
+OLD_APP_REPO = "mlist-bid/miptv-app"
+APP_TAGS = {"release": "mip-release", "beta": "mip-beta"}
+
+
+def app_release(repo):
+    """Основная версия и бета приложения miptv с GitHub (только чтение, кэш 10 минут).
+    Сборки лежат в релизах с постоянными метками mip-release / mip-beta; ссылки на APK постоянные."""
+    if not repo or not str(repo).startswith("mlist-bid/") or repo == OLD_APP_REPO:
+        repo = "mlist-bid/miptv"
+
+    def one(tag):
+        request = Request(f"https://api.github.com/repos/{repo}/releases/tags/{tag}",
+                          headers={"Accept": "application/vnd.github+json", "User-Agent": "miptv-admin"})
+        try:
+            with urlopen(request, timeout=8) as response:
+                item = json.load(response)
+        except Exception as error:  # noqa: BLE001
+            if getattr(error, "code", None) == 404:
+                return None
+            raise
+        apks = {a["name"]: a["browser_download_url"] for a in item.get("assets", []) if a["name"].lower().endswith(".apk")}
+        tv = next((u for n, u in apks.items() if "-tv" in n.lower()), None)
+        phone = next((u for n, u in apks.items() if "mobile" in n.lower()), None)
+        return {"version": item.get("name") or tag, "date": (item.get("published_at") or "")[:10],
+                "tv": tv, "phone": phone, "apk": tv or phone, "notes": (item.get("body") or "")[:4000]}
+
+    def fetch():
+        try:
+            return {"repo": repo, "release": one(APP_TAGS["release"]), "beta": one(APP_TAGS["beta"])}
+        except Exception as error:  # noqa: BLE001 — сеть или лимит GitHub
+            return {"repo": repo, "error": "GitHub недоступен (" + type(error).__name__ + "), попробуйте позже"}
+    return cached("release:" + repo, 600, fetch)

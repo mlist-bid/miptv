@@ -1,0 +1,79 @@
+import {action, api, bar, card, el, tell} from './common.js';
+
+const day = value => new Date(value * 1000).toLocaleDateString('ru-RU');
+
+// «Новые фильмы в каталоге»: что добавилось после сканирования, в какие каналы попало само, что ни в один не подошло.
+// Отсюда же можно отправить отмеченные фильмы в свой канал (франшизы и т. п.) или создать новый канал.
+export function recentFilmsCard() {
+  const box = el('div', {className: 'stack'});
+  const period = el('select', {}, ...[[7, 'за 7 дней'], [14, 'за 14 дней'], [30, 'за 30 дней'], [90, 'за 90 дней']].map(([value, label]) => el('option', {value}, label)));
+  period.value = '14';
+  const list = el('div', {className: 'list-box'});
+  const summary = el('p', {className: 'muted'});
+  const target = el('select', {});
+  const nameInput = el('input', {value: 'ShowTime Новинки', maxlength: 120, autocomplete: 'off'});
+  const suggest = el('div', {className: 'stack'});
+  let films = [];
+  const checks = new Map();
+  const chosen = () => films.filter(film => checks.get(film.id)?.checked).map(film => film.id);
+
+  const paint = async () => {
+    films = await api('/catalog/recent?days=' + period.value);
+    const channels = await api('/channels');
+    target.replaceChildren(el('option', {value: ''}, 'Выберите канал…'), ...channels.map(item => el('option', {value: item.id}, item.name)));
+    checks.clear();
+    const free = films.filter(film => !film.channels.length);
+    summary.textContent = films.length
+      ? `Новых фильмов ${period.options[period.selectedIndex].textContent}: ${films.length}. Сами попали в каналы по правилам: ${films.length - free.length}, ни в один канал не подошли: ${free.length}.`
+      : 'За выбранный период новых фильмов нет.';
+    list.replaceChildren(...films.map(film => {
+      const box = el('input', {type: 'checkbox'});
+      checks.set(film.id, box);
+      return el('div', {className: 'found-row' + (film.channels.length ? ' found-in' : '')},
+        el('label', {}, box, ` ${film.title}${film.year ? ' (' + film.year + ')' : ''}`),
+        el('span', {className: 'muted'}, ` · добавлен ${day(film.added)} · ${film.genres || 'без жанра'}${film.rating ? ' · ★ ' + film.rating : ''} · ${film.category}`),
+        el('div', {}, film.channels.length ? '→ попал в: ' + film.channels.map(item => item.name).join(', ') : 'в каналы по правилам не попал (или ещё не распределён)'));
+    }));
+    // Предложения новых каналов: фильмы без канала по основному жанру
+    const groups = new Map();
+    for (const film of free) {
+      const genre = (film.genres || 'Разное').split(',')[0].trim();
+      groups.set(genre, [...(groups.get(genre) || []), film]);
+    }
+    suggest.replaceChildren(...(groups.size ? [el('h3', {}, 'Можно создать новые каналы из фильмов, которым не нашлось канала'),
+      ...[...groups.entries()].map(([genre, items]) => el('div', {className: 'bar'},
+        el('span', {}, `${genre}: ${items.length}`),
+        action(`Создать канал «ShowTime ${genre}»`, async () => {
+          await api('/franchise/channel', 'POST', {film_ids: items.map(item => item.id), name: 'ShowTime ' + genre, start: false, ordered: true, shuffle: true});
+          tell(`Канал «ShowTime ${genre}» создан (${items.length} фильмов, вперемешку). Он не запущен: проверьте и запустите в «ТВ-кинозалах».`);
+          await paint();
+        })))] : []));
+  };
+
+  box.replaceChildren(card(el('h2', {}, 'Новые фильмы в каталоге'),
+    el('p', {className: 'muted'}, 'После каждого сканирования (ручного или по расписанию) новые фильмы сами добавляются в каналы, которым они подходят по правилам, и EPG этих каналов пересобирается. Каналы со своим списком и сериалы не меняются — туда добавляете вы.'),
+    bar(period, action('Показать', paint), action('Распределить по каналам сейчас', async () => {
+      const done = await api('/catalog/recent/distribute?days=' + period.value, 'POST');
+      const count = Object.keys(done.channels).length;
+      tell(`Фильмов в периоде: ${done.films}. Каналов, куда попали новинки: ${count}. EPG этих каналов пересоберётся.`);
+      await paint();
+    })), summary, list,
+    el('h3', {}, 'Добавить отмеченные в свой канал'),
+    bar(target, action('Добавить отмеченное в канал', async () => {
+      const ids = chosen();
+      if (!ids.length) throw new Error('Отметьте фильмы в списке');
+      if (!target.value) throw new Error('Выберите канал');
+      await api('/channels/' + encodeURIComponent(target.value) + '/pool', 'POST', {film_ids: ids});
+      tell(`Добавлено в канал: ${ids.length}. EPG пересоберётся через 2–3 минуты — потом обновите плейлист в плеере.`);
+    }, true)),
+    el('div', {className: 'bar'}, nameInput, action('Создать новый канал из отмеченных', async () => {
+      const ids = chosen();
+      const name = nameInput.value.trim();
+      if (!ids.length) throw new Error('Отметьте фильмы в списке');
+      if (name.length < 2) throw new Error('Введите название канала');
+      await api('/franchise/channel', 'POST', {film_ids: ids, name, start: false, ordered: true, shuffle: true});
+      tell(`Канал «${name}» создан (${ids.length} фильмов). Он не запущен.`);
+    })), suggest));
+  paint().catch(error => tell(error.message, true));
+  return box;
+}
