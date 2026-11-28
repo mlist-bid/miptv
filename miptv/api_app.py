@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, Request, Response
 
-from . import applogs, feedback, notices
+from . import applogs, favorites, feedback, notices
 from .auth import Login, login_key, peer, verify_password
 
 
@@ -73,6 +73,26 @@ def app_router(services):
             return {"id": applogs.create(db, row, body, peer(request), auth.get("device") or "")}
         except OverflowError as exc:
             raise HTTPException(429, str(exc)) from None
+
+    @router.get("/favorites")
+    def get_favorites(request: Request):
+        """Избранное этого логина (все списки)."""
+        return favorites.listing(db, session(request)["owner"])
+
+    @router.put("/favorites/{rec_id}")
+    def put_favorite(rec_id: str, body: favorites.FavoriteInput, request: Request):
+        """Сохраняет список. 409 — на другом устройстве список уже менялся: в ответе текущая запись."""
+        owner = session(request)["owner"]
+        if not (1 <= len(rec_id) <= 64) or not rec_id.replace("_", "").isalnum():
+            raise HTTPException(422, "Неверный ключ списка")
+        try:
+            return {"rev": favorites.put(db, owner, rec_id, body)}
+        except LookupError:
+            current = next((r for r in favorites.listing(db, owner) if r["id"] == rec_id), None)
+            return Response(content=__import__("json").dumps({"detail": "Список изменён на другом устройстве", "current": current}, ensure_ascii=False),
+                            status_code=409, media_type="application/json")
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
 
     @router.post("/logout", status_code=204)
     def logout(request: Request):

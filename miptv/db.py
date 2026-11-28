@@ -193,6 +193,11 @@ MIGRATIONS = (
     );
     CREATE INDEX app_logs_status ON app_logs(status,id);
     """,
+    # 1.83: избранное абонента приложения (на логин, для всех его устройств)
+    """
+    CREATE TABLE app_favorites(subscriber_id TEXT NOT NULL, rec_id TEXT NOT NULL, rev INTEGER NOT NULL, data TEXT NOT NULL,
+                               updated REAL NOT NULL, PRIMARY KEY(subscriber_id, rec_id))
+    """,
 )
 
 

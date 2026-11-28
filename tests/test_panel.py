@@ -515,3 +515,29 @@ def test_error_log_from_app_reaches_admin(authorized, services):
     assert admin.post(f"/api/admin/logs/{row}/status", headers=csrf, json={"status": "done"}).status_code == 200
     assert admin.get("/api/admin/logs?status=new").json()["items"] == []
     assert admin.delete(f"/api/admin/logs/{row}", headers=csrf).status_code == 204
+
+
+def test_app_favorites_travel_between_devices(authorized, services):
+    from fastapi.testclient import TestClient
+    from miptv.server import create_app
+    admin, csrf = authorized
+    made = admin.post("/api/admin/subscribers", headers=csrf, json={"login": "fav1", "access": "playlist", "active": True}).json()
+    app = TestClient(create_app(services=services))
+
+    def sign_in(device):
+        token = app.post("/api/app/login", json={"login": "fav1", "password": made["password"], "device": device}).json()["token"]
+        return {"Authorization": "Bearer " + token}
+
+    tv, phone = sign_in("TV"), sign_in("Phone")
+    assert app.get("/api/app/favorites", headers=tv).json() == []
+    assert app.get("/api/app/favorites").status_code == 401
+    first = app.put("/api/app/favorites/fav_a1", headers=tv, json={"baseRev": 0, "data": {"items": [{"name": "Первый"}]}})
+    assert first.status_code == 200 and first.json()["rev"] == 1
+    seen = app.get("/api/app/favorites", headers=phone).json()
+    assert seen == [{"id": "fav_a1", "rev": 1, "data": {"items": [{"name": "Первый"}]}}]
+    # устаревшая ревизия — конфликт, в ответе текущая запись
+    stale = app.put("/api/app/favorites/fav_a1", headers=phone, json={"baseRev": 0, "data": {"items": []}})
+    assert stale.status_code == 409 and stale.json()["current"]["rev"] == 1
+    ok = app.put("/api/app/favorites/fav_a1", headers=phone, json={"baseRev": 1, "data": {"items": [{"name": "Первый"}, {"name": "Второй"}]}})
+    assert ok.json()["rev"] == 2
+    assert app.put("/api/app/favorites/bad key!", headers=tv, json={"baseRev": 0, "data": {}}).status_code == 422
