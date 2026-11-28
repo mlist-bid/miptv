@@ -822,6 +822,30 @@ async function feedbackView() {
     card(el('p', {className: 'muted'}, 'Сюда приходят сообщения из приложения: какой канал или фильм не работает, пожелания по каналам, фильмам и сериалам. Адрес (IP) показывает примерное расположение абонента.'), tabs, list))};
 }
 
+async function logsView() {
+  const list = el('div', {});
+  const viewer = el('pre', {className: 'muted', style: 'white-space:pre-wrap;max-height:60vh;overflow:auto'});
+  let status = 'new';
+  const refresh = async () => {
+    const data = await api('/logs' + (status ? '?status=' + status : ''));
+    list.replaceChildren(data.items.length ? table(['Время', 'Абонент', 'Устройство', 'Размер', 'Действия'], data.items.map(row => [
+      displayTime(row.at),
+      row.login,
+      (row.device || '—') + ' · IP ' + (row.ip || '—') + (row.version ? ' · v' + row.version : ''),
+      Math.max(1, Math.round(row.size / 1024)) + ' КБ',
+      bar(action('Открыть', async () => { const one = await api('/logs/' + row.id); viewer.textContent = one.report; viewer.scrollIntoView(); }, true),
+        row.status === 'new' ? action('Готово', async () => { await api('/logs/' + row.id + '/status', 'POST', {status: 'done'}); await refresh(); })
+          : action('Вернуть', async () => { await api('/logs/' + row.id + '/status', 'POST', {status: 'new'}); await refresh(); }),
+        action('Удалить', async () => { await api('/logs/' + row.id, 'DELETE'); await refresh(); }))]))
+      : el('p', {className: 'muted'}, 'Журналов нет'));
+  };
+  await refresh();
+  const tabs = bar(...[['new', 'Новые'], ['done', 'Готовые'], ['', 'Все']].map(([value, label]) =>
+    action(label, async () => { status = value; await refresh(); })));
+  return {node: el('div', {className: 'stack'}, heading('Журналы ошибок'),
+    card(el('p', {className: 'muted'}, 'Сюда приходят журналы ошибок из приложения: абонент нажимает «Отправить оператору» в «Журнале ошибок». Пароли и адреса в журнале скрыты.'), tabs, list, viewer))};
+}
+
 async function serverView() {
   const info = await api('/system');
   const used = info.disk.percent;
@@ -898,6 +922,7 @@ async function render() {
     else if (page === 'notices') view = await noticesView();
     else if (page === 'appnews') view = await appNewsView();
     else if (page === 'feedback') view = await feedbackView();
+    else if (page === 'logs') view = await logsView();
     else view = await channelView();
     if (marker !== generation) {
       view.dispose?.();

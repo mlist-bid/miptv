@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, Request, Response
 
-from . import feedback, notices
+from . import applogs, feedback, notices
 from .auth import Login, login_key, peer, verify_password
 
 
@@ -59,6 +59,18 @@ def app_router(services):
             return {"id": feedback.create(db, row, body, peer(request), auth.get("device") or "")}
         except LookupError as exc:
             raise HTTPException(422, str(exc)) from None
+        except OverflowError as exc:
+            raise HTTPException(429, str(exc)) from None
+
+    @router.post("/logs", status_code=201)
+    def send_log(body: applogs.LogInput, request: Request):
+        """Журнал ошибок из приложения («Отправить оператору»)."""
+        auth = session(request)
+        row = db.one("SELECT * FROM subscribers WHERE id=?", (auth["owner"],))
+        if not row:
+            raise HTTPException(401, "Войдите заново")
+        try:
+            return {"id": applogs.create(db, row, body, peer(request), auth.get("device") or "")}
         except OverflowError as exc:
             raise HTTPException(429, str(exc)) from None
 

@@ -494,3 +494,24 @@ def test_feedback_from_app_reaches_admin(authorized, services):
     assert admin.post(f"/api/admin/feedback/{row}/status", headers=csrf, json={"status": "done"}).status_code == 200
     assert admin.get("/api/admin/feedback?status=new").json()["items"] == []
     assert admin.delete(f"/api/admin/feedback/{row}", headers=csrf).status_code == 204
+
+
+def test_error_log_from_app_reaches_admin(authorized, services):
+    from fastapi.testclient import TestClient
+    from miptv.server import create_app
+    admin, csrf = authorized
+    made = admin.post("/api/admin/subscribers", headers=csrf, json={"login": "l1", "access": "both", "active": True}).json()
+    app = TestClient(create_app(services=services))
+    token = app.post("/api/app/login", json={"login": "l1", "password": made["password"], "device": "VS KM6"}).json()["token"]
+    auth = {"Authorization": "Bearer " + token}
+    assert app.post("/api/app/logs", json={"report": "x"}).status_code == 401
+    assert app.post("/api/app/logs", headers=auth, json={"report": ""}).status_code == 422
+    sent = app.post("/api/app/logs", headers=auth, json={"report": "miptv Diagnostic Report\nline", "version": "1.0.4"})
+    assert sent.status_code == 201, sent.text
+    data = admin.get("/api/admin/logs").json()
+    assert data["new"] == 1 and data["items"][0]["login"] == "l1" and "report" not in data["items"][0]
+    row = data["items"][0]["id"]
+    assert admin.get(f"/api/admin/logs/{row}").json()["report"].startswith("miptv Diagnostic Report")
+    assert admin.post(f"/api/admin/logs/{row}/status", headers=csrf, json={"status": "done"}).status_code == 200
+    assert admin.get("/api/admin/logs?status=new").json()["items"] == []
+    assert admin.delete(f"/api/admin/logs/{row}", headers=csrf).status_code == 204

@@ -27,7 +27,7 @@ from ..epg import next_weekly_slot
 from ..naming import epg_name, public, resolve
 from ..viewers import base_url, playlist as build_playlist
 from ..schedule import QueueError, Schedule, reflow
-from .. import feedback, notices
+from .. import applogs, feedback, notices
 from ..system import app_release, record_app_versions, server_info
 from ..subscribers import MAC, SubscriberInput, derive_identity, mac_for_login
 
@@ -1214,6 +1214,30 @@ def admin_routes(services):
     @api.delete("/feedback/{feedback_id}", status_code=204)
     def feedback_delete(feedback_id: int):
         feedback.delete(db, feedback_id)
+        return Response(status_code=204)
+
+    @api.get("/logs")
+    def logs_list(status: str | None = None):
+        return {"items": applogs.listing(db, status), "new": applogs.new_count(db)}
+
+    @api.get("/logs/{log_id}")
+    def logs_one(log_id: int):
+        row = applogs.get(db, log_id)
+        if not row:
+            raise HTTPException(404, "Журнал не найден")
+        return row
+
+    @api.post("/logs/{log_id}/status")
+    def logs_status(log_id: int, body: dict):
+        try:
+            applogs.set_status(db, log_id, str(body.get("status", "")))
+        except LookupError as exc:
+            raise HTTPException(422, str(exc)) from None
+        return {"ok": True}
+
+    @api.delete("/logs/{log_id}", status_code=204)
+    def logs_delete(log_id: int):
+        applogs.delete(db, log_id)
         return Response(status_code=204)
 
     @api.get("/system")

@@ -185,6 +185,14 @@ MIGRATIONS = (
     );
     CREATE INDEX feedback_status ON feedback(status,id);
     """,
+    """
+    CREATE TABLE app_logs(
+        id INTEGER PRIMARY KEY, at REAL NOT NULL, subscriber_id TEXT NOT NULL, login TEXT NOT NULL,
+        ip TEXT NOT NULL DEFAULT '', device TEXT NOT NULL DEFAULT '', version TEXT NOT NULL DEFAULT '',
+        report TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new' CHECK(status IN ('new','done'))
+    );
+    CREATE INDEX app_logs_status ON app_logs(status,id);
+    """,
 )
 
 
