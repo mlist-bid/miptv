@@ -28,7 +28,7 @@ from ..naming import epg_name, public, resolve
 from ..viewers import base_url, playlist as build_playlist
 from ..schedule import QueueError, Schedule, reflow
 from .. import notices
-from ..system import app_release, server_info
+from ..system import app_release, record_app_versions, server_info
 from ..subscribers import MAC, SubscriberInput, derive_identity, mac_for_login
 
 STATIC = Path(__file__).parent / "static"
@@ -1217,14 +1217,7 @@ def admin_routes(services):
         """Новости приложения: текущие основная версия и бета (ссылки на скачивание) и история всех версий,
         которые панель видела, с их «что нового» (GitHub хранит только последнюю сборку каждой ветки)."""
         current = app_release(cfg.get("APP_REPO"))
-        with db.write() as tx:
-            for channel in ("release", "beta"):
-                item = current.get(channel)
-                if item and item.get("version"):
-                    tx.execute("INSERT OR IGNORE INTO app_versions(channel,version,date,notes,tv,phone,seen) VALUES(?,?,?,?,?,?,?)",
-                               (channel, item["version"], item.get("date") or "", item.get("notes") or "", item.get("tv"), item.get("phone"), time()))
-                    tx.execute("UPDATE app_versions SET notes=?, date=? WHERE channel=? AND version=?",
-                               (item.get("notes") or "", item.get("date") or "", channel, item["version"]))
+        record_app_versions(db, current)
         history = db.all("SELECT channel, version, date, notes, seen FROM app_versions ORDER BY seen DESC, version DESC LIMIT 100")
         return {**current, "history": history}
 

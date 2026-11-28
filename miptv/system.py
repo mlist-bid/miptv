@@ -214,3 +214,15 @@ def app_release(repo):
         except Exception as error:  # noqa: BLE001 — сеть или лимит GitHub
             return {"repo": repo, "error": "GitHub недоступен (" + type(error).__name__ + "), попробуйте позже"}
     return cached("release:" + repo, 600, fetch)
+
+
+def record_app_versions(db, current):
+    """Запоминает каждую увиденную версию (GitHub хранит только последнюю сборку метки), чтобы лента «что нового» не теряла выпуски."""
+    with db.write() as tx:
+        for channel in ("release", "beta"):
+            item = (current or {}).get(channel)
+            if item and item.get("version"):
+                tx.execute("INSERT OR IGNORE INTO app_versions(channel,version,date,notes,tv,phone,seen) VALUES(?,?,?,?,?,?,?)",
+                           (channel, item["version"], item.get("date") or "", item.get("notes") or "", item.get("tv"), item.get("phone"), time()))
+                tx.execute("UPDATE app_versions SET notes=?, date=? WHERE channel=? AND version=?",
+                           (item.get("notes") or "", item.get("date") or "", channel, item["version"]))

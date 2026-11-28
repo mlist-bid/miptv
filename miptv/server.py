@@ -29,6 +29,7 @@ from .mlist import Playlists
 from .mlist_api import mlist_router
 from .notify import Notifier
 from .stalker import Stalker
+from .system import app_release, record_app_versions
 from .linking import Linking
 from .stalker_api import stalker_router
 from .naming import resolve
@@ -147,6 +148,14 @@ def create_app(root="/opt/miptv", services=None):
                 except Exception as exc:
                     LOG.warning("Автосообщение «Сталкера» не отправлено (%s)", type(exc).__name__)
 
+        def app_versions():
+            # раз в 10 минут смотрим выпуски приложения: каждая новая версия попадает в «Новости приложения», даже если раздел не открывали
+            while not finished.wait(600):
+                try:
+                    record_app_versions(s.db, app_release(s.config.get("APP_REPO")))
+                except Exception as exc:
+                    LOG.warning("Не удалось проверить выпуски приложения (%s)", type(exc).__name__)
+
         sampler = Thread(target=stalker_samples, daemon=True, name="stalker-samples")
         reminders = Thread(target=playlist_notifications, daemon=True, name="playlist-reminders")
         thread = Thread(target=maintain, daemon=True, name="maintenance")
@@ -158,6 +167,7 @@ def create_app(root="/opt/miptv", services=None):
             reminders.start()
             autoupdater.start()
             sampler.start()
+            Thread(target=app_versions, daemon=True, name="app-versions").start()
             yield
         finally:
             finished.set()
