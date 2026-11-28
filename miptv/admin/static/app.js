@@ -702,7 +702,7 @@ async function settingsView() {
     el('a', {href: '/admin/#tvsettings'}, 'Настройки ТВ-каналов'), '.'),
   grid(select('База плейлистов (старая админка mlist.bid)', 'MLIST_READONLY', [['0', 'Можно добавлять и менять абонентов и каналы'], ['1', 'Только просмотр']],
     settings.MLIST_READONLY === '1' ? '1' : '0')),
-  grid(field('GitHub приложения (организация/репозиторий)', 'APP_REPO', settings.APP_REPO),
+  grid(
     field('Часы действия токена', 'SESSION_HOURS', settings.SESSION_HOURS, {type: 'number', min: 1, max: 720})),
   grid(field('Telegram bot token', 'TELEGRAM_TOKEN', settings.TELEGRAM_TOKEN, {type: 'password', autocomplete: 'off'}),
     field('Telegram chat ID', 'TELEGRAM_CHAT_ID', settings.TELEGRAM_CHAT_ID)),
@@ -716,25 +716,32 @@ async function settingsView() {
   }, grid(field('Текущий пароль', 'current', '', {type: 'password', required: true, autocomplete: 'current-password'}),
     field('Новый пароль, от 12 символов', 'new', '',
       {type: 'password', required: true, minlength: 12, maxlength: 256, autocomplete: 'new-password'})), bar(submit('Сменить пароль')));
-  const release = await api('/app-release').catch(error => ({error: error.message}));
-  // приложение miptv: версия, дата, ссылки на скачивание (ТВ и телефон) и «что нового» — для основной версии и беты
-  const linkButtons = item => [
+  return {node: el('div', {className: 'stack'}, heading('Настройки'), card(settingsForm),
+    card(el('h2', {}, 'Пароль оператора'), passwordForm))};
+}
+
+// «Новости приложения»: текущие основная версия и бета (скачать для ТВ/телефона) и лента всех версий с «что нового»
+async function appNewsView() {
+  const data = await api('/app-news').catch(error => ({error: error.message, history: []}));
+  const date = value => value ? value.split('-').reverse().join('.') : '';
+  const links = item => bar(
     item.tv ? el('a', {className: 'button', href: item.tv, target: '_blank', rel: 'noopener'}, 'Скачать для ТВ') : null,
     item.phone ? el('a', {className: 'button', href: item.phone, target: '_blank', rel: 'noopener'}, 'Скачать для телефона') : null,
     item.tv ? action('Копировать ссылку ТВ', () => copy(item.tv)) : null,
-    item.phone ? action('Копировать ссылку телефона', () => copy(item.phone)) : null];
-  const releaseBlock = (title, item, hint) => item ? el('div', {className: 'stack'},
-    el('h3', {}, title + ': версия ' + item.version + (item.date ? ' · ' + item.date.split('-').reverse().join('.') : '')),
-    el('p', {className: 'muted'}, hint), bar(...linkButtons(item)),
-    item.notes ? el('details', {open: true}, el('summary', {}, 'Что нового'), el('pre', {className: 'notes'}, item.notes)) : null)
-    : el('p', {className: 'muted'}, title + ': пока не выпущена');
-  const appCard = card(el('h2', {}, 'Приложение miptv'),
-    release.error ? el('p', {className: 'bad'}, release.error) : [
-      releaseBlock('Основная версия', release.release, 'Для абонентов. Ссылки постоянные — всегда ведут на последнюю версию.'),
-      releaseBlock('Бета', release.beta, 'Для оператора и тестеров: новое появляется здесь раньше.')],
-    el('p', {className: 'muted'}, 'Приложение обновляется само; эти ссылки можно отдавать абонентам для первой установки.'));
-  return {node: el('div', {className: 'stack'}, heading('Настройки'), appCard, card(settingsForm),
-    card(el('h2', {}, 'Пароль оператора'), passwordForm))};
+    item.phone ? action('Копировать ссылку телефона', () => copy(item.phone)) : null);
+  const now = (title, item, hint) => card(el('h2', {}, title),
+    item ? [el('p', {}, el('strong', {}, 'Версия ' + item.version), item.date ? ' · ' + date(item.date) : ''),
+      el('p', {className: 'muted'}, hint), links(item)]
+      : el('p', {className: 'muted'}, 'Пока не выпущена'));
+  const feed = data.history.length ? data.history.map(row => card(
+    el('h3', {}, (row.channel === 'beta' ? 'Бета ' : 'Основная версия ') + row.version + (row.date ? ' · ' + date(row.date) : '')),
+    el('pre', {className: 'notes'}, row.notes || 'Описание не указано')))
+    : [card(el('p', {className: 'muted'}, 'Новостей пока нет'))];
+  return {node: el('div', {className: 'stack'}, heading('Новости приложения'),
+    data.error ? card(el('p', {className: 'bad'}, data.error)) : null,
+    el('div', {className: 'grid'}, now('Основная версия', data.release, 'Для абонентов. Ссылки постоянные — всегда ведут на последнюю версию.'),
+      now('Бета', data.beta, 'Для оператора и тестеров: новое появляется здесь раньше.')),
+    el('h2', {}, 'Что нового — все версии'), ...feed)};
 }
 
 const noticeKinds = {maintenance: 'Технические работы', info: 'Информация', important: 'Важное', payment: 'Оплата подписки'};
@@ -865,6 +872,7 @@ async function render() {
     } else if (page === 'tvsettings') view = await tvSettingsView();
     else if (page === 'server') view = await serverView();
     else if (page === 'notices') view = await noticesView();
+    else if (page === 'appnews') view = await appNewsView();
     else view = await channelView();
     if (marker !== generation) {
       view.dispose?.();

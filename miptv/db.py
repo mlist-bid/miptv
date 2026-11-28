@@ -170,6 +170,11 @@ MIGRATIONS = (
                                     mac TEXT NOT NULL, created REAL NOT NULL, PRIMARY KEY(subscriber_id, stalker_id));
     INSERT OR IGNORE INTO settings(key, value) VALUES('MLIST_READONLY', '0')
     """,
+    # 1.80: новости приложения — каждая увиденная версия (основная/бета) с её «что нового»
+    """
+    CREATE TABLE app_versions(channel TEXT NOT NULL, version TEXT NOT NULL, date TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
+                              tv TEXT, phone TEXT, seen REAL NOT NULL, PRIMARY KEY(channel, version))
+    """,
 )
 
 

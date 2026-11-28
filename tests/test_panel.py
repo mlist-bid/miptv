@@ -302,7 +302,7 @@ def test_scan_mac_cannot_be_pinned_to_channel(authorized):
 def test_health_reports_version(authorized):
     client, _ = authorized
     data = client.get("/api/health").json()
-    assert data["status"] == "ok" and data["version"] == "1.79"
+    assert data["status"] == "ok" and data["version"] == "1.80"
 
 
 def test_channel_identifier_is_normalized_and_errors_are_specific(authorized):
@@ -460,3 +460,15 @@ def test_playlist_digit_key():
     fake.repo = type("R", (), {"count": lambda *a: 0})()
     key = fake.key(digits=True)
     assert key.isdigit() and len(key) == 12
+
+
+def test_app_news_keeps_every_version(authorized, monkeypatch):
+    import miptv.admin as admin_module
+    admin, _ = authorized
+    current = {"release": {"version": "1.0", "date": "2026-11-28", "notes": "Добавлено\n- вход", "tv": "t", "phone": "p"}, "beta": None}
+    monkeypatch.setattr(admin_module, "app_release", lambda repo: current)
+    first = admin.get("/api/admin/app-news").json()
+    assert first["release"]["version"] == "1.0" and [r["version"] for r in first["history"]] == ["1.0"]
+    current["release"] = {"version": "1.0.1", "date": "2026-11-29", "notes": "Исправлено", "tv": "t", "phone": "p"}
+    second = admin.get("/api/admin/app-news").json()
+    assert {r["version"] for r in second["history"]} == {"1.0", "1.0.1"}

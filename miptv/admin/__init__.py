@@ -1212,6 +1212,22 @@ def admin_routes(services):
     def release():
         return app_release(cfg.get("APP_REPO"))
 
+    @api.get("/app-news")
+    def app_news():
+        """Новости приложения: текущие основная версия и бета (ссылки на скачивание) и история всех версий,
+        которые панель видела, с их «что нового» (GitHub хранит только последнюю сборку каждой ветки)."""
+        current = app_release(cfg.get("APP_REPO"))
+        with db.write() as tx:
+            for channel in ("release", "beta"):
+                item = current.get(channel)
+                if item and item.get("version"):
+                    tx.execute("INSERT OR IGNORE INTO app_versions(channel,version,date,notes,tv,phone,seen) VALUES(?,?,?,?,?,?,?)",
+                               (channel, item["version"], item.get("date") or "", item.get("notes") or "", item.get("tv"), item.get("phone"), time()))
+                    tx.execute("UPDATE app_versions SET notes=?, date=? WHERE channel=? AND version=?",
+                               (item.get("notes") or "", item.get("date") or "", channel, item["version"]))
+        history = db.all("SELECT channel, version, date, notes, seen FROM app_versions ORDER BY seen DESC, version DESC LIMIT 100")
+        return {**current, "history": history}
+
     @api.post("/channels/control-all/{action}")
     def control_all(action: Literal["start", "stop", "restart"]):
         done = []
