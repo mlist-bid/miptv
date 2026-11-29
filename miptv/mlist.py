@@ -316,6 +316,66 @@ class Playlists:
         self.audit(admin, "channels", "move", [(current, current | {"id": other["id"]})])
         return {"id": other["id"], "swapped_with": row_id}
 
+    # ---- категории (таблица categories): те же правила, что в PHP-админке оператора ----
+    def category_name(self, value):
+        name = (value or "").strip()
+        if not name or len(name) > 255 or any(ord(c) > 0xffff for c in name):
+            raise HTTPException(422, "Введите название длиной до 255 символов")
+        return name
+
+    def category_create(self, name, admin):
+        name = self.category_name(name)
+        rows = self.repo.categories()
+        if any(row["name"].casefold() == name.casefold() for row in rows):
+            raise HTTPException(409, "Категория с таким названием уже есть")
+        used = {row["id"] for row in rows}
+        used |= {row["id_group"] for row in self.repo.run("SELECT DISTINCT id_group FROM channels", read=True)}
+        for row in self.repo.run("SELECT DISTINCT group_hide FROM users WHERE group_hide NOT IN ('', '0', '*')", read=True):
+            used |= {int(part) for part in str(row["group_hide"]).split(",") if part.strip().isdigit()}
+        new_id = 1
+        while new_id in used:
+            new_id += 1
+        order = max([row["sort_order"] for row in rows] or [0]) + 1
+        self.repo.run("INSERT INTO categories (id, name, sort_order) VALUES (?, ?, ?)", (new_id, name, order))
+        self.audit(admin, "categories", "create", [(None, {"id": new_id, "name": name, "sort_order": order})])
+        return {"id": new_id, "name": name}
+
+    def category_rename(self, category_id, name, admin):
+        name = self.category_name(name)
+        rows = self.repo.categories()
+        current = next((row for row in rows if row["id"] == category_id), None)
+        if not current:
+            raise HTTPException(404, "Категория не найдена")
+        if any(row["id"] != category_id and row["name"].casefold() == name.casefold() for row in rows):
+            raise HTTPException(409, "Категория с таким названием уже есть")
+        self.repo.run("UPDATE categories SET name=? WHERE id=?", (name, category_id))
+        self.audit(admin, "categories", "update", [(current, current | {"name": name})])
+        return {"id": category_id, "name": name}
+
+    def category_delete(self, category_id, admin):
+        current = next((row for row in self.repo.categories() if row["id"] == category_id), None)
+        if not current:
+            raise HTTPException(404, "Категория не найдена")
+        count, _ = self.repo.run(
+            "DELETE FROM categories WHERE id=? AND NOT EXISTS (SELECT 1 FROM channels WHERE id_group=?)",
+            (category_id, category_id))
+        if count != 1:
+            raise HTTPException(409, "В категории есть каналы. Перенесите их в другую категорию и повторите")
+        self.audit(admin, "categories", "delete", [(current, None)])
+
+    def category_reorder(self, order, admin):
+        rows = self.repo.categories()
+        if sorted(order) != sorted(row["id"] for row in rows):
+            raise HTTPException(409, "Список категорий изменился. Обновите страницу")
+        before = {row["id"]: row for row in rows}
+        changes = []
+        for index, category_id in enumerate(order, 1):
+            if before[category_id]["sort_order"] != index:
+                self.repo.run("UPDATE categories SET sort_order=? WHERE id=?", (index, category_id))
+                changes.append((before[category_id], before[category_id] | {"sort_order": index}))
+        if changes:
+            self.audit(admin, "categories", "reorder", changes)
+
     def delete(self, table, row_id, confirm, revision, admin):
         before = self.repo.get(table, row_id)
         if confirm != decode(before)[NAMES[table]]:

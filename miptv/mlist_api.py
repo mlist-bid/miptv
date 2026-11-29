@@ -42,6 +42,14 @@ class Confirmation(BaseModel):
     revision: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class CategoryName(BaseModel):
+    name: str = Field(max_length=255)
+
+
+class CategoryOrder(BaseModel):
+    order: list[int] = Field(max_length=500)
+
+
 class Move(BaseModel):
     direction: Literal["up", "down"]
 
@@ -163,6 +171,23 @@ def mlist_router(service, require):
         output = BytesIO()
         qrcode.make(link, image_factory=SvgPathFillImage).save(output)
         return {"image": "data:image/svg+xml;base64," + base64.b64encode(output.getvalue()).decode("ascii")}
+
+    @router.post("/categories")
+    def category_create(body: CategoryName, admin=Depends(require)):
+        return service.category_create(body.name, admin["owner"])
+
+    @router.post("/categories/reorder")
+    def category_reorder(body: CategoryOrder, admin=Depends(require)):
+        service.category_reorder(body.order, admin["owner"])
+        return {"ok": True}
+
+    @router.put("/categories/{category_id}")
+    def category_rename(category_id: int, body: CategoryName, admin=Depends(require)):
+        return service.category_rename(category_id, body.name, admin["owner"])
+
+    @router.delete("/categories/{category_id}", status_code=204)
+    def category_delete(category_id: int, admin=Depends(require)):
+        service.category_delete(category_id, admin["owner"])
 
     @router.post("/channels/{row_id}/move")
     def move_channel(row_id: int, body: Move, admin=Depends(require)):

@@ -348,3 +348,9 @@ details.filters > summary { cursor: pointer; font-weight: 600; margin-bottom: .4
 .notes { white-space: pre-wrap; font-family: inherit; margin: 0; }
 
 .logo-preview { width: 96px; height: 96px; border-radius: 18px; object-fit: cover; box-shadow: 0 2px 10px rgba(0,0,0,.35); }
+
+.field-wide { grid-column: 1 / -1; display: grid; gap: .35rem; }
+.picker { border: 1px solid var(--line, #2b3550); border-radius: 12px; padding: .5rem .75rem; }
+.picker summary { cursor: pointer; font-weight: 600; }
+.pick-list { max-height: 280px; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: .25rem .75rem; }
+.pick-row { display: flex; gap: .5rem; align-items: center; padding: .15rem 0; }

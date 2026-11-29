@@ -399,3 +399,23 @@ def test_move_channel_swaps_ids_inside_category(playlists):
     assert names == ["b", "a"]
     with pytest.raises(HTTPException):
         playlists.move_channel(first, "up", "operator")
+
+
+def test_category_crud_and_reorder(playlists):
+    created = playlists.category_create("Кино для взрослых", "operator")
+    assert created["id"] == 1  # первый свободный номер, как в PHP-админке
+    with pytest.raises(HTTPException):
+        playlists.category_create("кино для ВЗРОСЛЫХ", "operator")
+    playlists.category_rename(created["id"], "Кинозалы", "operator")
+    assert playlists.repo.categories()[-1]["name"] == "Кинозалы"
+    order = [row["id"] for row in playlists.repo.categories()][::-1]
+    playlists.category_reorder(order, "operator")
+    assert [row["id"] for row in playlists.repo.categories()] == order
+    with pytest.raises(HTTPException):
+        playlists.category_reorder([1], "operator")
+    playlists.repo.run("INSERT INTO channels(name,url,id_group) VALUES('x','http://x',1)")
+    with pytest.raises(HTTPException):
+        playlists.category_delete(1, "operator")
+    playlists.repo.run("UPDATE channels SET id_group=0 WHERE id_group=1")
+    playlists.category_delete(1, "operator")
+    assert all(row["id"] != 1 for row in playlists.repo.categories())

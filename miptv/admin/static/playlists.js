@@ -1,3 +1,4 @@
+import {COUNTRIES} from './countries.js';
 import {action, api, bar, card, check, copy, displayTime, el, field, form, grid,
   select, states, submit, table, tell, upload} from './common.js';
 
@@ -73,6 +74,10 @@ function recordField(key, row) {
     categoryOptions.some(([id]) => id === String(value)) ? categoryOptions : [[String(value ?? 0), 'Без категории (' + (value ?? 0) + ')'], ...categoryOptions],
     String(value ?? categoryOptions[0][0]));
   if (flags.has(key)) return check(labels[key], key, value ?? key === 'DelDeviceOne');
+  if (key === 'group_hide' && categoryList.length) return picker(key, labels[key], categoryList, value,
+    {inverted: true, hint: 'Включено — абонент видит категорию. Выключите то, что не нужно показывать.'});
+  if (key === 'geo_block') return picker(key, labels[key], COUNTRIES, value,
+    {hint: 'Отметьте страны, где ' + (row.login !== undefined ? 'плейлист' : 'канал') + ' НЕ работает.'});
   if (key === 'catchup') return select(labels[key], key,
     [...new Set(['default', 'timeshift', 'flussonic', ...(value ? [value] : [])])].map(item => [item, item]), value || 'default');
   if (key === 'note') return el('label', {}, labels[key], el('textarea', {name: key}, value === 'None' ? '' : value));
@@ -330,6 +335,49 @@ function sessionTable(items, reload) {
       action('Отключить', () => disconnect(row, reload))])) : empty('Подключений нет');
 }
 
+// Список с галочками и поиском вместо строки «ru,ua». hidden-поле с именем key хранит значение для базы.
+function picker(key, title, options, stored, {inverted = false, hint = ''} = {}) {
+  const text = String(stored ?? '').trim();
+  const known = new Set(options.map(([value]) => value));
+  const raw = inverted && text === '*' ? options.map(([value]) => value) :
+    text.split(/[,\s;|]+/).filter(Boolean).map(part => inverted ? part : part.toUpperCase());
+  const stray = raw.filter(value => value !== '0' && !known.has(value));
+  const all = [...options, ...stray.map(value => [value, 'Прочее (' + value + ')'])];
+  const hidden = el('input', {type: 'hidden', name: key});
+  const summary = el('span', {});
+  const boxes = all.map(([value, label]) => {
+    // inverted: галочка = «показывать», в базе хранятся ВЫКЛЮЧЕННЫЕ
+    const on = inverted ? text !== '*' && !raw.includes(value) : raw.includes(value);
+    const box = el('input', {type: 'checkbox', checked: on});
+    box.dataset.value = value;
+    return {value, label, box, row: el('label', {className: 'pick-row'}, box, el('span', {}, label))};
+  });
+  const sync = () => {
+    const chosen = boxes.filter(item => item.box.checked).map(item => item.value);
+    const stored_values = inverted ? boxes.filter(item => !item.box.checked).map(item => item.value) : chosen;
+    hidden.value = inverted && stored_values.length === boxes.length && boxes.length ? '*' :
+      stored_values.length ? stored_values.join(',') : '0';
+    summary.textContent = inverted ? 'Показывается категорий: ' + chosen.length + ' из ' + boxes.length :
+      chosen.length ? 'Заблокировано стран: ' + chosen.length : 'Страны не выбраны';
+  };
+  const find = el('input', {type: 'search', placeholder: 'Найти', 'aria-label': 'Поиск'});
+  find.addEventListener('input', () => {
+    const q = find.value.trim().toLowerCase();
+    boxes.forEach(item => { item.row.hidden = q && !(item.label.toLowerCase().includes(q) || item.value.toLowerCase().includes(q)); });
+  });
+  const setAll = on => () => { boxes.forEach(item => { if (!item.row.hidden) item.box.checked = on; }); sync(); };
+  boxes.forEach(item => item.box.addEventListener('change', sync));
+  sync();
+  return el('div', {className: 'field-wide'}, el('span', {className: 'muted'}, title), hidden,
+    el('details', {className: 'picker'}, el('summary', {}, summary),
+      el('div', {className: 'stack'}, hint ? el('p', {className: 'muted'}, hint) : null, find,
+        bar(action(inverted ? 'Показывать все' : 'Выбрать видимые', setAll(true)),
+          action(inverted ? 'Скрыть все' : 'Снять все', setAll(false))),
+        el('div', {className: 'pick-list'}, boxes.map(item => item.row)))));
+}
+
+let categoryList = [];
+
 async function moveChannel(row, direction, close, reload) {
   try {
     await api(root + 'channels/' + row.id + '/move', 'POST', {direction});
@@ -375,6 +423,7 @@ function logoControls(form, row) {
 }
 
 async function record(tableName, item, reload) {
+  try { categoryList = (await api(root + 'groups')).map(row => [String(row.id_group), row.group_name]); } catch { categoryList = []; }
   const entry = item ? await api(root + tableName + '/' + item.id) : {row: {}};
   const row = entry.row;
   const route = root + tableName + (row.id ? '/' + row.id : '');
@@ -472,12 +521,48 @@ async function record(tableName, item, reload) {
 }
 
 function groupsPanel(groups, choose, top, refresh, open) {
+  const run = fn => async () => {
+    try { await fn(); await refresh(); } catch (error) { tell(error.message, true); }
+  };
+  const swap = (index, step) => run(async () => {
+    const order = groups.map(row => row.id_group);
+    [order[index], order[index + step]] = [order[index + step], order[index]];
+    await api(root + 'categories/reorder', 'POST', {order});
+  });
+  const rename = row => action('Переименовать', () => dialog('Переименовать категорию', close => form(async data => {
+    await api(root + 'categories/' + row.id_group, 'PUT', {name: data.get('name')});
+    close();
+    tell('Категория переименована');
+    await refresh();
+  }, field('Название', 'name', row.group_name, {required: true, maxlength: 255, autofocus: true}),
+  bar(action('Отмена', close), submit('Сохранить')))));
+  const remove = row => action('Удалить', () => dialog('Удалить категорию', close => [
+    el('p', {}, row.n ? 'В категории «' + row.group_name + '» ' + row.n + ' кан. Сначала перенесите их в другую категорию (выберите каналы → «Сменить группу»).' :
+      'Категория «' + row.group_name + '» будет удалена. Это нельзя отменить, кроме отката из копии базы.'),
+    bar(action('Отмена', close), row.n ? null : action('Удалить', async () => {
+      try {
+        await api(root + 'categories/' + row.id_group, 'DELETE');
+        close();
+        tell('Категория удалена');
+        await refresh();
+      } catch (error) { tell(error.message, true); }
+    }))]));
+  const add = form(async (data, target) => {
+    await api(root + 'categories', 'POST', {name: data.get('name')});
+    target.reset();
+    tell('Категория создана');
+    await refresh();
+  }, bar(field('Новая категория', 'name', '', {required: true, maxlength: 255, placeholder: 'например, Кинозалы 4K'}), submit('Создать')));
   return el('details', {className: 'card', open},
-    el('summary', {}, 'Группы и топ каналов'),
-    bar(action('Обновить группы', refresh)),
+    el('summary', {}, 'Категории и топ каналов'),
+    el('p', {className: 'muted'}, 'Порядок категорий здесь — порядок в плейлисте у абонентов. Название нажмите, чтобы показать каналы категории.'),
+    bar(action('Обновить', refresh)),
+    add,
     el('div', {className: 'schedule'},
-      table(['Группа', 'ID', 'Каналов'], groups.map(row => [
-        action(row.group_name, () => choose(row.group_name)), row.id_group, row.n])),
+      table(['Порядок', 'Категория', 'ID', 'Каналов', 'Действия'], groups.map((row, index) => [
+        bar(Object.assign(action('▲', swap(index, -1)), {disabled: index === 0}),
+          Object.assign(action('▼', swap(index, 1)), {disabled: index === groups.length - 1})),
+        action(row.group_name, () => choose(row.group_name)), row.id_group, row.n, bar(rename(row), remove(row))])),
       table(['Топ-10 каналов', 'Запросов'], top.map(row => [row.name, row.request]))));
 }
 
@@ -628,6 +713,7 @@ export async function playlistView(tableName) {
   const byGroup = tableName === 'channels' ? el('section', {className: 'stack'}) : null;
   const hostReport = el('div', {className: 'stack'});
   async function showGroups(current, top, open = false) {
+    categoryOptions = current.map(row => [String(row.id_group), row.group_name]);
     const groupField = filters.elements.group;
     const selected = groupField.value;
     const names = [...new Set(current.map(row => row.group_name))];
