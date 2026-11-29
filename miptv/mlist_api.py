@@ -6,7 +6,9 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
+from . import logos
 from .mlist import decode
+from .viewers import base_url
 from .mlist_probe import token_applies, explain, fetch, probe, with_token
 
 ListTable = Literal["users", "channels", "portals", "session"]
@@ -38,6 +40,10 @@ class Change(BaseModel):
 class Confirmation(BaseModel):
     confirm: str = Field(max_length=255)
     revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class Move(BaseModel):
+    direction: Literal["up", "down"]
 
 
 class Bulk(BaseModel):
@@ -157,6 +163,24 @@ def mlist_router(service, require):
         output = BytesIO()
         qrcode.make(link, image_factory=SvgPathFillImage).save(output)
         return {"image": "data:image/svg+xml;base64," + base64.b64encode(output.getvalue()).decode("ascii")}
+
+    @router.post("/channels/{row_id}/move")
+    def move_channel(row_id: int, body: Move, admin=Depends(require)):
+        return service.move_channel(row_id, body.direction, admin["owner"])
+
+    @router.post("/logo")
+    async def upload_logo(request: Request):
+        """Картинка с компьютера кладётся на сервер панели; возвращается ссылка для поля «Логотип канала»."""
+        try:
+            name = logos.save(service.config.root, await request.body())
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        return {"url": f"{base_url(service.config, request)}/logo/{name}"}
+
+    @router.get("/logo-suggest")
+    def logo_suggest(request: Request, name: str = Query("", max_length=255)):
+        key = logos.match(name)
+        return {"url": f"{base_url(service.config, request)}/logo/{key}.png" if key else ""}
 
     @router.post("/channels/{row_id}/probe")
     def stream_probe(row_id: int):

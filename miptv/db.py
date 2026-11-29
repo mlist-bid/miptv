@@ -202,6 +202,10 @@ MIGRATIONS = (
     """
     ALTER TABLE feedback ADD COLUMN log_id INTEGER
     """,
+    # 1.87: свой логотип канала (имя файла в data/logos); пусто — подбирается готовый по названию
+    """
+    ALTER TABLE channels ADD COLUMN logo TEXT NOT NULL DEFAULT ''
+    """,
 )
 
 

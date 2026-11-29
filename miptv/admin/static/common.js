@@ -19,6 +19,15 @@ export async function api(path, method = 'GET', body) {
   return result;
 }
 
+export async function upload(path, file) {
+  const headers = {'Content-Type': 'application/octet-stream'};
+  if (csrf) headers['X-CSRF-Token'] = csrf;
+  const response = await fetch('/api/admin' + path, {method: 'POST', headers, body: file, cache: 'no-store'});
+  const result = await response.json();
+  if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : 'Файл не загружен');
+  return result;
+}
+
 export function el(tag, options = {}, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(options)) {

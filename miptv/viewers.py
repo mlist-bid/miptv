@@ -6,6 +6,7 @@ from threading import Lock
 from time import time
 from uuid import uuid4
 
+from . import logos
 from .naming import epg_name, public
 
 ACTIVE_SECONDS = 60  # смотрит «сейчас», если плейлист потока запрашивали за последнюю минуту
@@ -108,11 +109,13 @@ def base_url(config, request):
     return f"{proto}://{host if HOST.fullmatch(host) else request.url.netloc}"
 
 
-def playlist(db, base, token):
+def playlist(db, base, token, root=None):
     """M3U запущенных каналов: адрес общего EPG внутри, ссылки на потоки с токеном зрителя."""
     lines = [f'#EXTM3U url-tvg="{base}/epg.xml.gz" x-tvg-url="{base}/epg.xml.gz"']
     for number, row in enumerate(db.all("SELECT * FROM channels WHERE desired=1 ORDER BY position,id"), 1):
         name = row["name"].replace(",", " ").replace("\n", " ").replace('"', "'")
-        lines.append(f'#EXTINF:-1 tvg-id="{epg_name(row)}" tvg-name="{name}" tvg-chno="{number}" group-title="Кино",{name}')
+        logo = logos.url(base, root, row) if root is not None else ""
+        logo = f' tvg-logo="{logo}"' if logo else ""
+        lines.append(f'#EXTINF:-1 tvg-id="{epg_name(row)}" tvg-name="{name}"{logo} tvg-chno="{number}" group-title="Кино",{name}')
         lines.append(f"{base}/live/{token}/{public(row)}/index.m3u8")
     return "\n".join(lines) + "\n"

@@ -346,3 +346,5 @@ details.filters > summary { cursor: pointer; font-weight: 600; margin-bottom: .4
 .overview-block > * + * { margin-top: .75rem; }
 
 .notes { white-space: pre-wrap; font-family: inherit; margin: 0; }
+
+.logo-preview { width: 96px; height: 96px; border-radius: 18px; object-fit: cover; box-shadow: 0 2px 10px rgba(0,0,0,.35); }

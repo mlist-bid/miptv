@@ -36,6 +36,7 @@ from .naming import resolve
 from .portal import PortalPool
 from .schedule import Schedule
 from .subscribers import Subscribers
+from . import logos
 from .viewers import Viewers
 
 LOG = logging.getLogger("miptv")
@@ -245,6 +246,14 @@ def create_app(root="/opt/miptv", services=None):
             return Response(status_code=404)
         return Response(data, media_type="application/gzip" if compressed else "application/xml",
                         headers={"Cache-Control": "no-cache, must-revalidate"})
+
+    @app.get("/logo/{name}")
+    def logo_file(name: str):
+        path = logos.find(s.config.root, name)
+        if not path:
+            return Response(status_code=404)
+        media = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}[path.suffix[1:]]
+        return FileResponse(path, media_type=media, headers={"Cache-Control": "public, max-age=3600"})
 
     @app.get("/epg.xml")
     @app.get("/epg.xml.gz")

@@ -1,3 +1,4 @@
+import pytest
 import json
 from fastapi.testclient import TestClient
 from miptv.server import create_app
@@ -302,7 +303,7 @@ def test_scan_mac_cannot_be_pinned_to_channel(authorized):
 def test_health_reports_version(authorized):
     client, _ = authorized
     data = client.get("/api/health").json()
-    assert data["status"] == "ok" and data["version"] == "1.86"
+    assert data["status"] == "ok" and data["version"] == "1.87"
 
 
 def test_channel_identifier_is_normalized_and_errors_are_specific(authorized):
@@ -559,3 +560,15 @@ def test_problem_report_brings_log_and_links_subscriber(authorized, services):
     assert sound["log_id"] and sound["subscriber_exists"] and sound["kind_name"] == "Плохой звук на канале"
     assert admin.get(f"/api/admin/logs/{sound['log_id']}").json()["report"] == "LOG LINE"
     assert next(r for r in items if r["kind"] == "message")["log_id"] is None
+
+
+def test_logo_match_and_upload(tmp_path):
+    from miptv import logos
+    assert logos.match("ShowTime. TOP Comedy") == "top-comedy"
+    assert logos.match("ShowTime. VHS Мульт") == "vhs-mult"
+    assert logos.match("Первый канал") is None
+    name = logos.save(tmp_path, b"\x89PNG\r\n\x1a\n" + b"0" * 20)
+    assert logos.find(tmp_path, name).is_file()
+    with pytest.raises(ValueError):
+        logos.save(tmp_path, b"<svg onload=alert(1)>")
+    assert logos.find(tmp_path, "../x.png") is None

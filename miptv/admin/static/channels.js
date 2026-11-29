@@ -1,6 +1,6 @@
 import {compositionBox, filmIntoSeriesBox, franchiseBox, seriesAddBox} from './series.js';
 import {epgAutoCard} from './epgimport.js';
-import {action, api, bar, card, check, copy, displayTime, el, field, form, grid, select, states, submit, table, tell} from './common.js';
+import {action, api, bar, card, check, copy, displayTime, el, field, form, grid, select, states, submit, table, tell, upload} from './common.js';
 
 const keysOfRules = ['min_year', 'max_year', 'min_minutes', 'max_minutes', 'min_rating', 'max_rating'];
 export const channelPath = id => '/channels/' + encodeURIComponent(id);
@@ -152,6 +152,7 @@ export function channelForm(item, {info, deviceOptions, busyMacs = 0, saved, clo
   node.addEventListener('input', recount);
   node.addEventListener('change', recount);
   recount();
+  const logoBox = item.id ? logoCard(item) : null;
   // Всё для канала — в одном месте: настройки, свои фильмы (добавить по названию/актёру/году) и источники EPG
   const own_films = item.id && own && ownFilms ? el('details', {open: true, className: 'filters'}, el('summary', {}, 'Свои фильмы: добавить в список канала'),
     franchiseBox({channel: item, onAdded: async () => { tell('Фильмы добавлены в канал'); recount(); }}).node) : null;
@@ -159,8 +160,32 @@ export function channelForm(item, {info, deviceOptions, busyMacs = 0, saved, clo
   const composition = item.id ? compositionBox({channel: item, onChanged: async () => recount()}).node : null;
   // у канала из сериалов состав (сезоны по порядку) — сразу сверху: там чаще всего нужно убрать лишний сезон или сериал
   return isSeriesChannel(item)
-    ? card(el('h2', {}, 'Настройки канала'), composition, node, own_films, sources)
-    : card(el('h2', {}, item.id ? 'Настройки канала' : 'Новый канал'), node, composition, own_films, sources);
+    ? card(el('h2', {}, 'Настройки канала'), composition, node, logoBox, own_films, sources)
+    : card(el('h2', {}, item.id ? 'Настройки канала' : 'Новый канал'), node, logoBox, composition, own_films, sources);
+}
+
+// Логотип канала для плейлиста: готовый ShowTime по названию или свой файл с компьютера (хранится на сервере).
+function logoCard(item) {
+  const picture = el('img', {className: 'logo-preview', alt: 'Логотип канала', width: 96, height: 96, hidden: true});
+  const note = el('span', {className: 'muted', role: 'status'});
+  const refresh = async () => {
+    const info = await api('/channels/' + encodeURIComponent(item.id) + '/logo');
+    picture.hidden = !info.url;
+    if (info.url) picture.src = info.url + '?t=' + Date.now();
+    note.textContent = info.url ? (info.own ? 'Свой логотип' : 'Готовый логотип по названию') : 'Логотипа нет — загрузите файл';
+  };
+  const file = el('input', {type: 'file', accept: 'image/png,image/jpeg,image/webp', hidden: true});
+  file.addEventListener('change', async () => {
+    if (!file.files[0]) return;
+    try { await upload('/channels/' + encodeURIComponent(item.id) + '/logo', file.files[0]); tell('Логотип загружен и уже в плейлисте'); await refresh(); }
+    catch (error) { tell(error.message, true); }
+    file.value = '';
+  });
+  refresh().catch(() => {});
+  return el('section', {className: 'stack'}, el('h3', {}, 'Логотип в плейлисте'),
+    bar(picture, action('Загрузить с компьютера', () => file.click()),
+      action('Вернуть готовый', async () => { await api('/channels/' + encodeURIComponent(item.id) + '/logo', 'DELETE'); tell('Возвращён готовый логотип'); await refresh(); }),
+      note), file);
 }
 
 // Страница одного канала: плеер, что идёт сейчас, программа, какой служебный MAC используется, настройки.

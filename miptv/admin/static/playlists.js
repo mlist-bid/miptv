@@ -1,5 +1,5 @@
 import {action, api, bar, card, check, copy, displayTime, el, field, form, grid,
-  select, states, submit, table, tell} from './common.js';
+  select, states, submit, table, tell, upload} from './common.js';
 
 const root = '/playlists/';
 const titles = {users: 'Абоненты плейлиста', channels: 'Каналы плейлиста', portals: 'Сериалы', session: 'Подключения сейчас'};
@@ -13,7 +13,7 @@ const labels = {
   catchup: 'Тип архива', catchup_source: 'URL архива', catchup_days: 'Глубина, дней',
   arc_time: 'Глубина, часов', enable_tv_archive: 'Архив включён', tvg_id: 'ID ЭПГ',
   tvg_logo: 'Логотип канала', group_logo: 'Логотип группы', hide: 'Скрытый канал', hide_group: 'Скрытая группа',
-  name_file: 'Имя файла', s: 'Сезон', e: 'Серия', request: 'Запросов', last_mod: 'Обновлён', id: 'ID',
+  name_file: 'Имя файла', s: 'Сезон', e: 'Серия', request: 'Запросов', last_mod: 'Обновлён', id: 'Порядок (ID)',
 };
 const keys = {
   users: ['login', 'fio', 'key', 'time', 'device', 'email', 'telegram', 'note', 'geo_block', 'group_hide', 'DelDeviceOne', 'blocked'],
@@ -330,6 +330,50 @@ function sessionTable(items, reload) {
       action('Отключить', () => disconnect(row, reload))])) : empty('Подключений нет');
 }
 
+async function moveChannel(row, direction, close, reload) {
+  try {
+    await api(root + 'channels/' + row.id + '/move', 'POST', {direction});
+    close();
+    tell(direction === 'up' ? 'Канал поднят выше' : 'Канал опущен ниже');
+    await reload();
+  } catch (error) { tell(error.message, true); }
+}
+
+function logoControls(form, row) {
+  const input = form.elements.tvg_logo;
+  const picture = el('img', {className: 'logo-preview', alt: 'Логотип канала', width: 96, height: 96});
+  const message = el('span', {className: 'muted', role: 'status'});
+  const show = () => {
+    const value = (input.value || '').trim();
+    const local = value.includes('/logo/') ? '/logo/' + value.split('/logo/').pop() : '';
+    picture.src = local;
+    picture.hidden = !local;
+    message.textContent = value && value !== 'None' && !local ? 'Логотип по внешней ссылке (картинка тут не показывается)' : '';
+  };
+  const file = el('input', {type: 'file', accept: 'image/png,image/jpeg,image/webp', hidden: true});
+  file.addEventListener('change', async () => {
+    if (!file.files[0]) return;
+    try {
+      const result = await upload('/playlists/logo', file.files[0]);
+      input.value = result.url;
+      show();
+      tell('Картинка загружена на сервер. Нажмите «Сохранить», чтобы она попала в плейлист');
+    } catch (error) { tell(error.message, true); }
+    file.value = '';
+  });
+  input.addEventListener('input', show);
+  show();
+  return el('section', {className: 'stack'}, el('h3', {}, 'Логотип канала'),
+    bar(picture, action('Загрузить с компьютера', () => file.click()),
+      action('Подобрать по названию', async () => {
+        const found = await api(root + 'logo-suggest?name=' + encodeURIComponent(row.name || ''));
+        if (!found.url) { tell('Для этого названия готового логотипа нет — загрузите свой файл', true); return; }
+        input.value = found.url;
+        show();
+        tell('Подставлен логотип ShowTime. Нажмите «Сохранить»');
+      }), message), file);
+}
+
 async function record(tableName, item, reload) {
   const entry = item ? await api(root + tableName + '/' + item.id) : {row: {}};
   const row = entry.row;
@@ -390,7 +434,10 @@ async function record(tableName, item, reload) {
           probeStatus.append(' ', badge('Из вашего браузера: ' + mine.message, mine.ok ? 'success' : 'alert'));
         }
       }),
-      action('Предпросмотр', () => previewStream(row)), probeStatus) : null;
+      action('Предпросмотр', () => previewStream(row)),
+      action('▲ Выше', () => moveChannel(row, 'up', close, reload)),
+      action('▼ Ниже', () => moveChannel(row, 'down', close, reload)), probeStatus) : null;
+    const logoBox = tableName === 'channels' ? logoControls(save, row) : null;
     const toggle = row.id && tableName !== 'portals' ? action(
       tableName === 'users' ? (row.blocked ? 'Разблокировать' : 'Заблокировать') : (row.hide ? 'Показать' : 'Скрыть'),
       async () => {
@@ -416,7 +463,7 @@ async function record(tableName, item, reload) {
         close();
         await reload();
       })))) : null;
-    return [meta, bar(toggle, userActions, channelActions), extend, save, extra, deletion];
+    return [meta, bar(toggle, userActions, channelActions), extend, save, logoBox, extra, deletion];
   });
   if (row.id && tableName === 'users') {
     try { await sessions(); }
@@ -449,7 +496,7 @@ export async function playlistView(tableName) {
 
   const sortFields = {
     users: ['login', 'fio', 'time', 'device', 'id'],
-    channels: ['name', 'group_name', 'request', 'last_mod', 'id'],
+    channels: ['id', 'name', 'id_group', 'request', 'last_mod'],
     portals: ['name', 'name_file', 's', 'e', 'id'],
     session: ['session_id', 'login', 'country', 'ip', 'channel'],
   };
@@ -559,7 +606,9 @@ export async function playlistView(tableName) {
         result.items.map(row => [selectRow(row), el('strong', {}, row.name), row.group_name,
           bar(badge(row.hide ? 'Скрыт' : 'В плейлисте', row.hide ? 'alert' : 'success'),
             row.hd ? badge('HD') : null, row.adult ? badge('18+') : null, row.enable_tv_archive ? badge('Архив') : null),
-          row.request, open(row)])),
+          row.request, bar(open(row),
+            action('▲', () => moveChannel(row, 'up', () => {}, load)),
+            action('▼', () => moveChannel(row, 'down', () => {}, load)))])),
       portals: () => table(['Сериал', 'Файл', 'Сезон', 'Серия', 'Действия'],
         result.items.map(row => [row.name, row.name_file, row.s, row.e, open(row)])),
     }[tableName]() : empty('По этим условиям ничего не найдено');

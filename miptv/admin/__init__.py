@@ -27,7 +27,7 @@ from ..epg import next_weekly_slot
 from ..naming import epg_name, public, resolve
 from ..viewers import base_url, playlist as build_playlist
 from ..schedule import QueueError, Schedule, reflow
-from .. import applogs, feedback, notices
+from .. import applogs, feedback, logos, notices
 from ..system import app_release, record_app_versions, server_info
 from ..subscribers import MAC, SubscriberInput, derive_identity, mac_for_login
 
@@ -316,6 +316,32 @@ def admin_routes(services):
             conn.execute("UPDATE channels SET slug=? WHERE id=?", (new_id, channel_id))
         services.epg.rebuild()
         return {"id": channel_id, "slug": new_id}
+
+    @api.post("/channels/{channel_id}/logo")
+    async def upload_channel_logo(channel_id: str, request: Request):
+        """Свой логотип канала: файл с компьютера кладётся на сервер, в плейлист идёт ссылка на него."""
+        record = channel(channel_id)
+        try:
+            name = logos.save(cfg.root, await request.body())
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        with db.write() as conn:
+            conn.execute("UPDATE channels SET logo=? WHERE id=?", (name, channel_id))
+        return {"logo": name, "url": f"/logo/{name}"}
+
+    @api.delete("/channels/{channel_id}/logo", status_code=204)
+    def reset_channel_logo(channel_id: str):
+        channel(channel_id)
+        with db.write() as conn:
+            conn.execute("UPDATE channels SET logo='' WHERE id=?", (channel_id,))
+
+    @api.get("/channels/{channel_id}/logo")
+    def channel_logo(channel_id: str):
+        record = channel(channel_id)
+        own = (record.get("logo") or "").strip()
+        key = None if own and logos.find(cfg.root, own) else logos.match(record.get("name"), record.get("slug") or record["id"])
+        file = own if own and logos.find(cfg.root, own) else (f"{key}.png" if key else "")
+        return {"own": bool(own and logos.find(cfg.root, own)), "url": f"/logo/{file}" if file else ""}
 
     @api.get("/channels/{channel_id}/pool")
     def channel_pool(channel_id: str, q: str = Query("", max_length=100), offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=500)):
@@ -1182,7 +1208,7 @@ def admin_routes(services):
         secret = cfg.get("LIVE_SECRET")
         if not secret:
             raise HTTPException(409, "Сначала задайте секрет выходного HLS в «Настройки ТВ-каналов»")
-        return Response(build_playlist(db, base_url(cfg, request), secret), media_type="audio/x-mpegurl",
+        return Response(build_playlist(db, base_url(cfg, request), secret, cfg.root), media_type="audio/x-mpegurl",
                         headers={"Content-Disposition": 'attachment; filename="miptv.m3u"'})
 
     @api.get("/notices")

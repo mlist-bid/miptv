@@ -218,7 +218,7 @@ class Playlists:
             if request.geo is not None:
                 where.append("geo_block NOT IN ('', '0')" if request.geo else "geo_block IN ('', '0')")
         clause = " AND ".join(where) or "1=1"
-        sort = request.sort or ("session_id" if table == "session" else NAMES[table])
+        sort = request.sort or ("session_id" if table == "session" else "id" if table == "channels" else NAMES[table])
         if sort not in TABLES[table]:
             raise HTTPException(422, "Неизвестное поле сортировки")
         total = self.repo.count(table, clause, args)
@@ -291,6 +291,30 @@ class Playlists:
         if self.apply(table, [(before, values)], admin, action):
             return decode(self.repo.get(table, row_id))
         return decode(before)
+
+    def move_channel(self, row_id, direction, admin):
+        """Меняет канал местами с соседом по порядку (внутри его категории): порядок в плейлисте идёт по ID."""
+        current = self.repo.get("channels", row_id)
+        step = direction == "down"
+        rows = self.repo.run(
+            "SELECT id FROM channels WHERE id_group=? AND id " + (">" if step else "<") + " ? "
+            "ORDER BY id " + ("ASC" if step else "DESC") + " LIMIT 1", (current["id_group"], row_id), read=True)
+        if not rows:
+            raise HTTPException(409, "Канал уже " + ("последний" if step else "первый") + " в своей категории")
+        other = self.repo.get("channels", rows[0]["id"])
+        spare = -row_id
+        stamp = int(time())
+        try:
+            self.repo.run("UPDATE channels SET id=? WHERE id=?", (spare, row_id))
+            self.repo.run("UPDATE channels SET id=? WHERE id=?", (row_id, other["id"]))
+            self.repo.run("UPDATE channels SET id=?, last_mod=? WHERE id=?", (other["id"], stamp, spare))
+        except Exception:
+            # возвращаем всё, как было, чтобы не потерять канал с временным номером
+            self.repo.run("UPDATE channels SET id=? WHERE id=?", (row_id, spare))
+            raise
+        self.repo.run("UPDATE channels SET last_mod=? WHERE id=?", (stamp, row_id))
+        self.audit(admin, "channels", "move", [(current, current | {"id": other["id"]})])
+        return {"id": other["id"], "swapped_with": row_id}
 
     def delete(self, table, row_id, confirm, revision, admin):
         before = self.repo.get(table, row_id)

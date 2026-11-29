@@ -387,3 +387,15 @@ def test_token_only_goes_to_operator_hosts(monkeypatch):
     monkeypatch.setenv("MIPTV_TOKEN_HOSTS", "195.234.6.")
     assert mlist_probe.with_token("http://195.234.6.153:8555/a/video.m3u8", "T").endswith("?token=T")
     assert mlist_probe.with_token("http://other.example/a.m3u8", "T") == "http://other.example/a.m3u8"
+
+
+def test_move_channel_swaps_ids_inside_category(playlists):
+    playlists.repo.run("INSERT INTO channels(name,url,id_group) VALUES('a','http://x/a',7)")
+    playlists.repo.run("INSERT INTO channels(name,url,id_group) VALUES('b','http://x/b',7)")
+    first, second = [row["id"] for row in playlists.repo.run("SELECT id FROM channels WHERE id_group=7 ORDER BY id", read=True)]
+    result = playlists.move_channel(first, "down", "operator")
+    assert result["id"] == second
+    names = [row["name"] for row in playlists.repo.run("SELECT name FROM channels WHERE id_group=7 ORDER BY id", read=True)]
+    assert names == ["b", "a"]
+    with pytest.raises(HTTPException):
+        playlists.move_channel(first, "up", "operator")

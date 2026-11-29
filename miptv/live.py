@@ -68,7 +68,7 @@ def live_routes(config, admin, viewers=None):
         viewer = viewers.find(token)
         if not viewer:
             raise HTTPException(404, "Плейлист недоступен")
-        return Response(playlist(config.db, base_url(config, request), token), media_type="audio/x-mpegurl",
+        return Response(playlist(config.db, base_url(config, request), token, config.root), media_type="audio/x-mpegurl",
                         headers={"Cache-Control": "no-store", "Content-Disposition": 'inline; filename="miptv.m3u"'})
 
     @router.api_route("/admin/stream/{channel}/{name}", methods=["GET", "HEAD"], dependencies=[Depends(admin)])
