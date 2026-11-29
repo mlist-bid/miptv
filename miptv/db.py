@@ -227,8 +227,8 @@ class Database:
                 db.execute(f"PRAGMA user_version={index}")
 
     @contextmanager
-    def read(self):
-        db = sqlite3.connect(self.path, timeout=30)
+    def read(self, timeout=30):
+        db = sqlite3.connect(self.path, timeout=timeout)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         try:
@@ -238,7 +238,9 @@ class Database:
 
     @contextmanager
     def write(self):
-        with self.read() as db, db:
+        # запись ждёт до 2 минут: долгие записи (импорт телепрограммы, сканирование каталога) раньше обрывали каналы
+        # ошибкой «database is locked» через 30 с — канал перезапускался посреди фильма
+        with self.read(timeout=120) as db, db:
             db.execute("BEGIN IMMEDIATE")
             yield db
 

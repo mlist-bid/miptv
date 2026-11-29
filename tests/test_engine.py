@@ -333,3 +333,48 @@ def test_remote_failure_falls_back_locally_and_hop_resumes_same_film(services, c
     finally:
         runner.stop.set()
         runner.thread.join(8)
+
+
+def test_mux_dying_right_after_start_twice_skips_film(services, channel, films):
+    """29.11 COMICS: мультиплексор падал через секунды после старта одного и того же фильма — канал встал по лимиту перезапусков.
+    Первый раз фильм продолжается с того же места, второй раз подряд — пропускается."""
+    for film_id in films.values():
+        services.schedule.edit(channel, "add", film_id=film_id)
+    first = services.schedule.peek(channel)["film_id"]
+    state = {"calls": 0}
+
+    class MediaFake:
+        def probe(self, url):
+            return select_streams(dict(PROBE, format={"duration": "6000"}))
+
+        def hls(self, output, append=False, name="", title="", service=""):
+            (output / "index.m3u8").write_text("#EXTM3U", encoding="ascii")
+            state["calls"] += 1
+            mux = FakeProcess(endless=state["calls"] > 2)   # первые два мультиплексора падают сразу, потом всё нормально
+            mux.code = 1
+            if state["calls"] <= 2:
+                mux.deadline = 0
+            else:
+                mux.stdin = SimpleNamespace(close=lambda: setattr(mux, "deadline", 0))
+            return mux
+
+        def film(self, url, info, offset, output, seek=0, name=""):
+            return FakeProcess(endless=True)
+    runner = Channel(channel, services.db, services.config, services.schedule, services.pool, MediaFake(),
+                     lambda message: None, retry_delays=(0.1, 0.1, 0.1))
+    runner.thread.start()
+    try:
+        for _ in range(120):
+            if any("не принимается в эфир" in r["message"] for r in services.db.all("SELECT message FROM channel_log")):
+                break
+            sleep(0.1)
+        assert any("не принимается в эфир" in r["message"] for r in services.db.all("SELECT message FROM channel_log"))
+        for _ in range(50):
+            states = [r["state"] for r in services.db.all("SELECT state FROM schedule WHERE channel=? AND film_id=?", (channel, first))]
+            if "skipped" in states:
+                break
+            sleep(0.1)
+        assert "skipped" in states, states
+    finally:
+        runner.stop.set()
+        runner.thread.join(8)

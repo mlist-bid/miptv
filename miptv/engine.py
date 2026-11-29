@@ -62,6 +62,7 @@ class Channel:
         self.pool, self.media, self.notify, self.retry_delays = pool, media, notify, retry_delays
         self.stop = Event()
         self.link_fails = 0
+        self.early_mux = {}            # фильм -> сколько раз подряд мультиплексор падал сразу после его старта
         self.remote_down_until = 0.0   # сервер эфира не ответил — до этого момента фильмы идут здесь
         self.running_on = None
         self.remote_note = None        # почему канал, назначенный на сервер эфира, сейчас идёт здесь
@@ -282,6 +283,13 @@ class Channel:
                 current = film["id"]
                 self.now_id = film["film_id"]   # id фильма (не записи расписания): по нему убранный из канала фильм узнаётся
                 skip = min(film.get("resume") or 0, max(0, info.duration - 60))
+                if skip > 0 and info.duration - skip < 120:
+                    self.log(f"«{film['title']}» уже досмотрен почти до конца — иду к следующему")
+                    self.schedule.finish(self.id, current, "played")
+                    prepared.close()
+                    prepared, current = None, None
+                    self.now_id = None
+                    continue
                 remaining = info.duration - skip
                 began, began_wall = monotonic(), time()
                 stalled = False
@@ -305,6 +313,16 @@ class Channel:
                         if self.stop.wait(3):
                             break
                         mux_died = True
+                        if monotonic() - began < 30:
+                            # мультиплексор не принял поток сразу после старта; если так дважды подряд на одном фильме,
+                            # виноват фильм (29.11 COMICS: «Черепашки-ниндзя» с 100-й минуты ровно перед концом файла),
+                            # а не обновление панели: фильм пропускаем, а не пробуем с того же места до лимита перезапусков
+                            fails = self.early_mux.get(film["film_id"], 0) + 1
+                            self.early_mux = {film["film_id"]: fails}
+                            if fails >= 2:
+                                self.early_mux = {}
+                                mux_died = False
+                                self.log(f"«{film['title']}» не принимается в эфир (мультиплексор падает сразу после старта) — пропускаю" + self.errors_text())
                         raise MediaError("HLS-мультиплексор завершился")
                     if film["film_id"] in self.skip_ids:
                         removed = True
