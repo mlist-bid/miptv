@@ -98,7 +98,7 @@ def mlist_router(service, require):
         from urllib.parse import urlsplit
         items = []
         try:
-            rows = service.repo.run("SELECT id,name,url,group_name FROM channels ORDER BY id", read=True)
+            rows = service.repo.run("SELECT ch.id,ch.name,ch.url,c.name AS group_name FROM channels ch LEFT JOIN categories c ON c.id=ch.id_group ORDER BY ch.id", read=True)
         except Exception:  # noqa: BLE001 — в базе колонка группы может называться иначе
             rows = service.repo.run("SELECT id,name,url FROM channels ORDER BY id", read=True)
         for row in rows:

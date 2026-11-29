@@ -9,15 +9,16 @@ DB_KEYS = ("MLIST_DB_HOST", "MLIST_DB_USER", "MLIST_DB_PASSWORD", "MLIST_DB_NAME
 TABLES = {
     "users": ("id", "data_reg", "login", "fio", "key", "time", "device", "email", "telegram", "note",
               "blocked", "geo_block", "group_hide", "DelDeviceOne"),
-    "channels": ("id", "name", "url", "group_name", "id_group", "hd", "adult", "catchup", "catchup_source",
+    "channels": ("id", "name", "url", "id_group", "hd", "adult", "catchup", "catchup_source",
                  "catchup_days", "arc_time", "enable_tv_archive", "tvg_id", "tvg_logo", "group_logo",
                  "hide", "geo_block", "request", "add_date", "last_mod", "hide_group"),
     "portals": ("id", "name", "name_file", "s", "e", "url"),
+    "categories": ("id", "name", "sort_order"),
     "session": ("id", "user_id", "login", "session_id", "ip", "channel", "country", "agent"),
 }
 SEARCH = {
     "users": ("login", "fio", "key", "email", "telegram", "note"),
-    "channels": ("name", "group_name", "tvg_id"),
+    "channels": ("name", "tvg_id"),
     "portals": ("name", "name_file"),
     "session": ("login", "ip", "channel", "country", "agent"),
 }
@@ -120,10 +121,18 @@ class Repository:
 
     def select(self, table, where="1=1", args=(), *, sort="id", desc=False, limit=50, offset=0):
         order = ident(sort) + (" DESC" if desc else " ASC")
-        return self.run(
+        rows = self.run(
             f"SELECT * FROM {ident(table)} WHERE {where} ORDER BY {order}, id LIMIT ? OFFSET ?",
             (*args, limit, offset), read=True,
         )
+        if table == "channels" and rows:
+            names = {row["id"]: row["name"] for row in self.categories()}
+            for row in rows:
+                row["group_name"] = names.get(row["id_group"], "Без категории")
+        return rows
+
+    def categories(self):
+        return self.run("SELECT id, name, sort_order FROM categories ORDER BY sort_order, name, id", read=True)
 
     def get(self, table, row_id):
         rows = self.select(table, "id=?", (row_id,), limit=1)
@@ -136,8 +145,9 @@ class Repository:
 
     def groups(self):
         return self.run(
-            "SELECT group_name, id_group, COUNT(*) AS n FROM channels "
-            "GROUP BY group_name, id_group ORDER BY group_name, id_group", read=True,
+            "SELECT c.id AS id_group, c.name AS group_name, c.sort_order, COUNT(ch.id) AS n "
+            "FROM categories c LEFT JOIN channels ch ON ch.id_group=c.id "
+            "GROUP BY c.id, c.name, c.sort_order ORDER BY c.sort_order, c.name, c.id", read=True,
         )
 
     def insert(self, table, values):

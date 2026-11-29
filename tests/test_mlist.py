@@ -24,8 +24,10 @@ CREATE TABLE users (
     telegram TEXT NOT NULL DEFAULT 'None', note TEXT NOT NULL DEFAULT 'None', blocked INTEGER NOT NULL DEFAULT 0,
     geo_block TEXT NOT NULL DEFAULT '0', group_hide TEXT NOT NULL DEFAULT '0', DelDeviceOne INTEGER NOT NULL DEFAULT 1
 );
+CREATE TABLE categories (id INTEGER PRIMARY KEY, name TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 999);
+INSERT INTO categories VALUES (0,'Другие',99),(7,'Sports',1);
 CREATE TABLE channels (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, url TEXT NOT NULL, group_name TEXT NOT NULL,
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, url TEXT NOT NULL,
     id_group INTEGER NOT NULL DEFAULT 0, request INTEGER NOT NULL DEFAULT 0, hd INTEGER NOT NULL DEFAULT 0,
     adult INTEGER NOT NULL DEFAULT 0, catchup TEXT NOT NULL DEFAULT 'default',
     catchup_source TEXT NOT NULL DEFAULT 'None', catchup_days INTEGER NOT NULL DEFAULT 0,
@@ -127,7 +129,7 @@ def test_uniqueness_and_key_rotation(playlists):
 
 
 def test_channels_serials_and_summary(playlists):
-    tv = playlists.create("channels", {"name": "", "group_name": "", "url": "https://example.invalid/?a=1&b=2"},
+    tv = playlists.create("channels", {"name": "", "url": "https://example.invalid/?a=1&b=2"},
                           "operator")
     channel = playlists.repo.get("channels", tv["id"])
     assert channel["name"] == "Не заполнено" and channel["group_name"] == "Другие"
@@ -144,7 +146,7 @@ def test_channels_serials_and_summary(playlists):
     assert updated["request"] == 20
     assert playlists.summary()["hidden"] == 1 and playlists.summary()["top"][0]["request"] == 20
     assert playlists.listing("channels", ListRequest(group="Другие", geo=True, hide=True))["total"] == 1
-    assert playlists.repo.groups()[0]["n"] == 1
+    assert {g["group_name"]: g["n"] for g in playlists.repo.groups()}["Другие"] == 1
     episode = playlists.create("portals", {"name": "Часть & сериал", "name_file": "test", "s": 1, "e": 2},
                                "operator")
     assert playlists.listing("portals", ListRequest(q="& сериал"))["items"] == [episode]
@@ -188,7 +190,7 @@ def test_batch_sql_guard_and_channel_groups(playlists):
     first = playlists.create("channels", {"name": "One"}, "operator")
     second = playlists.create("channels", {"name": "Two"}, "operator")
     ids = [first["id"], second["id"]]
-    group = Bulk(ids=ids, action="group", value={"group_name": "Sports & news", "id_group": 7})
+    group = Bulk(ids=ids, action="group", value={"id_group": 7})
     preview = playlists.bulk("channels", group, "operator")
     change = group.model_copy(update={"token": preview["token"]})
     assert playlists.bulk("channels", change, "operator") == {"changed": 2}
@@ -318,7 +320,7 @@ def test_hls_preview_goes_through_server_and_hides_token(playlists, authorized, 
     services = playlists
     # канал создаём напрямую в тестовой общей базе
     with sqlite3.connect(services.config.root / "legacy.db") as db:
-        db.execute("INSERT INTO channels(name,url,group_name) VALUES('t','http://stream.example/live/index.m3u8','g')")
+        db.execute("INSERT INTO channels(name,url) VALUES('t','http://stream.example/live/index.m3u8')")
         channel = db.execute("SELECT max(id) FROM channels").fetchone()[0]
     services.config.update({"PREVIEW_TOKEN": "SECRET"})
     seen = []
@@ -372,8 +374,8 @@ def test_probe_and_fetch_really_talk_http(monkeypatch):
 def test_hosts_and_overview_lists_group_by_host(playlists, authorized):
     admin, csrf = authorized
     with sqlite3.connect(playlists.config.root / "legacy.db") as db:
-        db.execute("INSERT INTO channels(name,url,group_name) VALUES('a','http://h1.example:8555/a/video.m3u8','g')")
-        db.execute("INSERT INTO channels(name,url,group_name) VALUES('b','http://h1.example:8555/b/video.m3u8','g')")
+        db.execute("INSERT INTO channels(name,url) VALUES('a','http://h1.example:8555/a/video.m3u8')")
+        db.execute("INSERT INTO channels(name,url) VALUES('b','http://h1.example:8555/b/video.m3u8')")
     hosts = admin.get("/api/admin/playlists/channels/hosts").json()
     assert any(item["host"] == "h1.example:8555" and item["channels"] == 2 for item in hosts)
     overview = admin.get("/api/admin/playlists/channels/overview").json()

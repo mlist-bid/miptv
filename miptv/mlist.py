@@ -29,7 +29,7 @@ DEFAULTS = {
         "DelDeviceOne": 1,
     },
     "channels": {
-        "name": "Не заполнено", "url": "", "group_name": "Другие", "id_group": 0, "hd": 0,
+        "name": "Не заполнено", "url": "", "id_group": 0, "hd": 0,
         "adult": 0, "catchup": "default", "catchup_source": "None", "catchup_days": 0, "arc_time": 0,
         "enable_tv_archive": 0, "tvg_id": "None", "tvg_logo": "None", "group_logo": "None",
         "hide": 0, "geo_block": "0", "hide_group": 0,
@@ -40,7 +40,7 @@ FLAGS = {"blocked", "DelDeviceOne", "hd", "adult", "enable_tv_archive", "hide", 
 TEXT_FIELDS = {
     "fio", "note", "catchup", "catchup_source", "tvg_id", "tvg_logo", "group_logo",
 }
-GROUP_FIELDS = {"group_name", "id_group"}
+GROUP_FIELDS = {"id_group"}
 REDACT = {"url", "catchup_source", "tvg_logo", "group_logo", "note", "agent", "channel"}
 CODE = re.compile(r"[0-9a-zA-Z_@-]+")
 MONTHS = {1, 3, 6, 12}
@@ -208,8 +208,8 @@ class Playlists:
             args.append(request.user_id)
         if table == "channels":
             if request.group is not None:
-                where.append("group_name=?")
-                args.append(encode(request.group))
+                where.append("id_group IN (SELECT id FROM categories WHERE name=?)")
+                args.append(request.group)
             for key in ("hd", "adult", "enable_tv_archive", "hide"):
                 value = getattr(request, key)
                 if value is not None:

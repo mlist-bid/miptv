@@ -9,7 +9,7 @@ const labels = {
   login: 'Логин', fio: 'ФИО', key: 'Ключ', time: 'Срок окончания', device: 'Лимит устройств',
   email: 'E-mail', telegram: 'Telegram', note: 'Заметка', blocked: 'Заблокирован',
   geo_block: 'Геоблокировка', group_hide: 'Скрытая категория', DelDeviceOne: 'Автоотвязка устройства',
-  name: 'Название', url: 'URL', group_name: 'Группа', id_group: 'ID группы', hd: 'HD', adult: '18+',
+  name: 'Название', url: 'URL', group_name: 'Категория', id_group: 'Категория', hd: 'HD', adult: '18+',
   catchup: 'Тип архива', catchup_source: 'URL архива', catchup_days: 'Глубина, дней',
   arc_time: 'Глубина, часов', enable_tv_archive: 'Архив включён', tvg_id: 'ID ЭПГ',
   tvg_logo: 'Логотип канала', group_logo: 'Логотип группы', hide: 'Скрытый канал', hide_group: 'Скрытая группа',
@@ -17,7 +17,7 @@ const labels = {
 };
 const keys = {
   users: ['login', 'fio', 'key', 'time', 'device', 'email', 'telegram', 'note', 'geo_block', 'group_hide', 'DelDeviceOne', 'blocked'],
-  channels: ['name', 'url', 'group_name', 'id_group', 'tvg_id', 'tvg_logo', 'group_logo', 'geo_block', 'catchup',
+  channels: ['name', 'url', 'id_group', 'tvg_id', 'tvg_logo', 'group_logo', 'geo_block', 'catchup',
     'catchup_source', 'catchup_days', 'arc_time', 'enable_tv_archive', 'hd', 'adult', 'hide', 'hide_group'],
   portals: ['name', 'name_file', 's', 'e', 'url'],
 };
@@ -65,8 +65,13 @@ function confirmAction(title, message, name, save) {
   ]);
 }
 
+let categoryOptions = [];
+
 function recordField(key, row) {
   const value = row[key];
+  if (key === 'id_group' && categoryOptions.length) return select(labels[key], key,
+    categoryOptions.some(([id]) => id === String(value)) ? categoryOptions : [[String(value ?? 0), 'Без категории (' + (value ?? 0) + ')'], ...categoryOptions],
+    String(value ?? categoryOptions[0][0]));
   if (flags.has(key)) return check(labels[key], key, value ?? key === 'DelDeviceOne');
   if (key === 'catchup') return select(labels[key], key,
     [...new Set(['default', 'timeshift', 'flussonic', ...(value ? [value] : [])])].map(item => [item, item]), value || 'default');
@@ -437,6 +442,7 @@ export async function playlistView(tableName) {
   const chosen = new Set();
   const selectable = ['users', 'channels'].includes(tableName);
   const groups = tableName === 'channels' ? await api(root + 'groups') : [];
+  if (tableName === 'channels') categoryOptions = groups.map(row => [String(row.id_group), row.group_name]);
   const state = {offset: 0, limit: pageSize};
   const query = new URLSearchParams(location.hash.split('?')[1]);
   let generation = 0;
@@ -487,15 +493,15 @@ export async function playlistView(tableName) {
       input.replaceChildren(
         value === 'extend' ? select('Месяцев', 'value', [1, 3, 6, 12].map(n => [String(n), String(n)]), '1') : null,
         value === 'device' ? field('Лимит', 'value', 1, {type: 'number', min: 1, required: true}) : null,
-        value === 'group' ? [field('Название группы', 'group_name', '', {required: true, maxlength: 255}),
-          field('ID группы', 'id_group', 0, {type: 'number', min: 0, required: true})] : null,
+        value === 'group' ? select('Категория', 'id_group', groups.map(row => [String(row.id_group), row.group_name]),
+          String((groups[0] || {}).id_group || 0)) : null,
       );
     };
     operation.addEventListener('change', update);
     update();
     controls.replaceChildren(form(async data => {
       const name = data.get('action');
-      const value = name === 'group' ? {group_name: data.get('group_name'), id_group: Number(data.get('id_group'))} :
+      const value = name === 'group' ? {id_group: Number(data.get('id_group'))} :
         data.has('value') ? Number(data.get('value')) : null;
       await runBulk(tableName, [...chosen], name, value, load);
     }, el('strong', {}, 'Выбрано: ' + chosen.size), bar(operation, input, submit('Предпросмотр'),
