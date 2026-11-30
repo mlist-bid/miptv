@@ -27,27 +27,43 @@
 <aside class="sidebar" id="sidebar">
   <nav aria-label="Разделы админки">
     <a href="/admin/#overview"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#dashboard"/></svg><span>Сводка</span></a>
-    <a href="/admin/#channels"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#tv"/></svg><span>ТВ-кинозалы</span></a>
-    <details class="nav-group nav-fold" id="running-nav" hidden>
-      <summary id="running-title">Запущенные каналы</summary>
-      <div id="running-list"></div>
+    <details class="nav-group nav-fold nav-section" id="cinema-nav" data-fold>
+      <summary><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#tv"/></svg><span>Кинозалы</span></summary>
+      <div class="nav-links">
+      <a href="/admin/#channels"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#tv"/></svg><span>ТВ-кинозалы</span></a>
+      <details class="nav-group nav-fold" id="running-nav" hidden>
+        <summary id="running-title">Запущенные каналы</summary>
+        <div id="running-list"></div>
+      </details>
+      <a href="/admin/#cinemas"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#users"/></svg><span>Плейлист кинозалов</span></a>
+      <a href="/admin/#schedule"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#calendar"/></svg><span>Расписание</span></a>
+      <a href="/admin/#catalog"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#film"/></svg><span>Каталог фильмов</span><i id="scan-dot" class="dot" title="Сканирование"></i></a>
+      <a href="/admin/#series"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#tv"/></svg><span>Каналы из сериалов</span></a>
+      <a href="/admin/#franchises"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#film"/></svg><span>Кинофраншизы и свои списки</span></a>
+      <a href="/admin/#journal"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#journal"/></svg><span>Журнал и проблемы</span></a>
+      <a href="/admin/#tvsettings"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#settings"/></svg><span>Настройки ТВ-каналов</span></a>
+      <a href="/admin/player"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#play"/></svg><span>Плеер</span></a>
+      </div>
     </details>
-    <a href="/admin/#cinemas"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#users"/></svg><span>Плейлист кинозалов</span></a>
-    <a href="/admin/#schedule"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#calendar"/></svg><span>Расписание</span></a>
-    <a href="/admin/#catalog"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#film"/></svg><span>Каталог фильмов</span><i id="scan-dot" class="dot" title="Сканирование"></i></a>
-    <a href="/admin/#series"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#tv"/></svg><span>Каналы из сериалов</span></a>
-    <a href="/admin/#franchises"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#film"/></svg><span>Кинофраншизы и свои списки</span></a>
-    <a href="/admin/#journal"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#journal"/></svg><span>Журнал и проблемы</span></a>
-    <a href="/admin/#tvsettings"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#settings"/></svg><span>Настройки ТВ-каналов</span></a>
-    <a href="/admin/player"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#play"/></svg><span>Плеер</span></a>
-    <section class="nav-group" aria-labelledby="playlist-nav">
-      <h2 id="playlist-nav">Плейлисты</h2>
+    <details class="nav-group nav-fold nav-section" id="epg-nav" data-fold>
+      <summary><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#calendar"/></svg><span>EPG</span></summary>
+      <div class="nav-links">
+      <a href="/admin/#epg"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#calendar"/></svg><span>Наши телеканалы (плейлист)</span></a>
+      <a href="/admin/#epg/mlist"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#journal"/></svg><span>Файл mlist_epg.xml.gz</span></a>
+      <a href="/admin/#epg/iptvx"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#activity"/></svg><span>IPTVX и IPTVX Free</span></a>
+      <a href="/admin/#epg/stalker"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#tv"/></svg><span>EPG для Сталкер портала</span></a>
+      </div>
+    </details>
+    <details class="nav-group nav-fold nav-section" id="playlists-nav" data-fold>
+      <summary><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#users"/></svg><span>Свои плейлисты</span></summary>
+      <div class="nav-links">
       <a href="/admin/#playlists/users"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#users"/></svg><span>Абоненты</span></a>
       <a href="/admin/#playlists/channels"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#tv"/></svg><span>Каналы</span></a>
       <a href="/admin/#playlists/portals"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#film"/></svg><span>Сериалы</span></a>
       <a href="/admin/#playlists/session"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#activity"/></svg><span>Подключения</span></a>
-    </section>
-    <details class="nav-group nav-fold nav-section" id="stalker-nav">
+      </div>
+    </details>
+    <details class="nav-group nav-fold nav-section" id="stalker-nav" data-fold>
       <summary><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#tv"/></svg><span>Сталкер портал</span></summary>
       <div class="nav-links">
       <a href="/admin/#stalker"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#dashboard"/></svg><span>Обзор и статистика</span></a>
@@ -64,11 +80,16 @@
       <a href="/admin/#stalker/journal"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#journal"/></svg><span>Журнал и откат</span></a>
       </div>
     </details>
-    <a href="/admin/#subscribers"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#users"/></svg><span>Абоненты приложения</span></a>
-    <a href="/admin/#feedback"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#journal"/></svg><span>Сообщения от абонентов</span></a>
-    <a href="/admin/#logs"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#journal"/></svg><span>Журналы ошибок</span></a>
-    <a href="/admin/#notices"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#journal"/></svg><span>Уведомления</span></a>
-    <a href="/admin/#appnews"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#play"/></svg><span>Новости приложения</span></a>
+    <details class="nav-group nav-fold nav-section" id="app-nav" data-fold>
+      <summary><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#users"/></svg><span>Приложение</span></summary>
+      <div class="nav-links">
+      <a href="/admin/#subscribers"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#users"/></svg><span>Абоненты приложения</span></a>
+      <a href="/admin/#feedback"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#journal"/></svg><span>Сообщения от абонентов</span></a>
+      <a href="/admin/#logs"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#journal"/></svg><span>Журналы ошибок</span></a>
+      <a href="/admin/#notices"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#journal"/></svg><span>Уведомления</span></a>
+      <a href="/admin/#appnews"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#play"/></svg><span>Новости приложения</span></a>
+      </div>
+    </details>
     <a href="/admin/#server"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#activity"/></svg><span>Сервер</span></a>
     <a href="/admin/#audit"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#journal"/></svg><span>Журнал</span></a>
     <a href="/admin/#settings"><svg aria-hidden="true" class="icon"><use href="/admin/static/icons.svg#settings"/></svg><span>Настройки</span></a>

@@ -1,7 +1,7 @@
 import {action, api, bar, card, check, copy, displayTime, el, field, form, grid, select, setCsrf, states, submit, table, tell} from './common.js';
 import {playoutPlayer} from './player.js';
 
-import './shell.js';
+import {openGroup} from './shell.js';
 import {channelForm, channelPage, deviceChoices, dot, loadMacState, macLabel} from './channels.js';
 import {tvSettingsView} from './tvsettings.js';
 import {filmIntoSeriesBox, franchiseBox, franchisesView, seriesAddBox, seriesView} from './series.js';
@@ -11,6 +11,7 @@ import {journalView} from './journal.js';
 import {viewersCard} from './viewers.js';
 import {auditView, dialog, overview, playlistPicker, playlistView} from './playlists.js';
 import {stalkerView} from './stalker.js';
+import {epgView} from './epg.js';
 
 const main = document.querySelector('#main');
 const keysOfRules = ['min_year', 'max_year', 'min_minutes', 'max_minutes', 'min_rating', 'max_rating'];
@@ -896,8 +897,8 @@ async function render() {
     if (active) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  const stalkerNav = document.querySelector('#stalker-nav');
-  if (stalkerNav && page.startsWith('stalker')) stalkerNav.open = true;
+  // группа меню, в которой находится открытая страница, разворачивается сама (остальные — как оставил оператор)
+  openGroup(document.querySelector('nav a[aria-current=page]')?.closest('details[data-fold]'));
   try {
     let view;
     if (page === 'player') {
@@ -913,6 +914,7 @@ async function render() {
     } else if (page === 'overview') view = await overview();
     else if (page === 'audit') view = await auditView();
     else if (page === 'stalker' || page.startsWith('stalker/')) view = await stalkerView(page);
+    else if (page === 'epg' || page.startsWith('epg/')) view = await epgView(page);
     else if (['playlists/users', 'playlists/channels', 'playlists/portals', 'playlists/session'].includes(page))
       view = await playlistView(page.split('/')[1]);
     else if (page === 'catalog') view = await catalogView();
@@ -958,7 +960,7 @@ async function refreshSidebar() {
     }));
     document.querySelector('#running-nav').hidden = !running.length;
     document.querySelector('#running-title').textContent = 'Запущенные каналы (' + running.length + ')';
-    if (box.querySelector('[aria-current]')) document.querySelector('#running-nav').open = true;
+    if (box.querySelector('[aria-current]')) { document.querySelector('#running-nav').open = true; openGroup(document.querySelector('#cinema-nav')); }
     const scan = document.querySelector('#scan-dot');
     scan.className = 'dot ' + ({running: 'run', done: 'done', error: 'err', cancelled: 'warn'}[info.scan.status] || '');
     scan.title = {running: 'Сканирование идёт', done: 'Сканирование завершено', error: 'Ошибка сканирования', cancelled: 'Остановлено'}[info.scan.status] || 'Сканирование не запущено';

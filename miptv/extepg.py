@@ -1,0 +1,375 @@
+"""Раздел «EPG»: внешние программы передач, которые панель забирает сама и раздаёт со своего адреса.
+
+* IPTVX (подписка) — личный ключ работает только с одного IP, поэтому качает только панель (раз в день в 9:00 и 18:00),
+  а оператор подключает в Stalker/плейлист адреса панели: /iptvx/epg.xml.gz и т. д.
+* IPTVX Free — бесплатный общий файл, адрес панели /iptvx/free/epg.xml.gz.
+* mlist_epg.xml.gz на сервере Stalker — панель только смотрит его заголовки (когда файл перезаписан), ничего не качает и не меняет.
+
+Скачивание идёт потоком на диск с низким приоритетом, по одному файлу и с паузой — нагрузки на эфир нет. Битый или обрезанный файл
+не заменяет прежний: он проверяется (gzip целиком, XML закрыт тегом </tv>, JSON читается) и только потом кладётся на место.
+"""
+from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
+import json
+import os
+import re
+import socket
+import threading
+from pathlib import Path
+from time import sleep, time
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+import zlib
+
+HOSTS = ("epgx.net", "iptvx.one", "doas.top")
+KEY = re.compile(r"[A-Za-z0-9_-]{4,64}")
+SLOT_HOURS = (9, 18)  # по часовому поясу EPG_TIMEZONE панели
+RETRY_AFTER = 1800  # если за слот что-то не скачалось — повтор через 30 минут
+MAX_ATTEMPTS = 6
+PAUSE = 1.5  # секунд между файлами
+MAX_BYTES = 400 * 1024 * 1024
+MAX_SECONDS = 600
+MLIST_URL = "http://miptv.in.ua/xmlt/mlist_epg.xml.gz"
+FREE_URL = "https://epgx.net/epg.xml.gz"
+FREE_PAGE = "https://epg.iptvx.one/?p=all"
+SITE_DATE = re.compile(r"Последнее обновление файла EPG:\s*(\d{2})\.(\d{2})\.(\d{4})\s+(\d{2}):(\d{2})")
+GROUPS = {
+    "iptvx": {
+        "title": "IPTVX (подписка)",
+        "files": {
+            "epg.xml.gz": "Полный файл EPG: обновление 2–4 раза в день, архив на 7 дней, описания, картинки",
+            "epg_lite.xml.gz": "Лайт-версия: без описаний и картинок",
+            "epg_noarch.xml.gz": "Без архива до понедельника, с описаниями и картинками",
+            "epg3.xml.gz": "Вчера и два дня вперёд, с описаниями и картинками",
+            "epg2.xml": "Несжатый файл на сегодня–завтра, с описаниями и картинками",
+            "status.json": "Статус подписки и время последнего обновления EPG у IPTVX (JSON)",
+        },
+    },
+    "free": {"title": "IPTVX Free", "files": {"epg.xml.gz": "Бесплатный общий EPG IPTVX"}},
+}
+MEDIA = {".gz": "application/gzip", ".xml": "application/xml", ".json": "application/json"}
+
+
+class ExtEpgError(Exception):
+    pass
+
+
+def zone(name):
+    from zoneinfo import ZoneInfo
+    try:
+        return ZoneInfo(name)
+    except Exception:  # noqa: BLE001
+        return ZoneInfo("Europe/Berlin")
+
+
+def last_slot(now, tzname="Europe/Berlin", hours=SLOT_HOURS):
+    """Последний уже наступивший слот обновления (сегодня или вчера в 9:00/18:00 по часовому поясу панели), секунды Unix."""
+    tz = zone(tzname)
+    local = datetime.fromtimestamp(now, tz)
+    slots = [datetime.combine(local.date() + timedelta(days=day), datetime.min.time(), tz).replace(hour=hour)
+             for day in (-1, 0) for hour in hours]
+    return max(slot for slot in slots if slot <= local).timestamp()
+
+
+def next_slot(now, tzname="Europe/Berlin", hours=SLOT_HOURS):
+    tz = zone(tzname)
+    local = datetime.fromtimestamp(now, tz)
+    slots = [datetime.combine(local.date() + timedelta(days=day), datetime.min.time(), tz).replace(hour=hour)
+             for day in (0, 1) for hour in hours]
+    return min(slot for slot in slots if slot > local).timestamp()
+
+
+def verify(path, name):
+    """Файл целый и похож на EPG. Возвращает {"channels", "programmes"} (для gz/xml) или {} (для json)."""
+    if name.endswith(".json"):
+        json.loads(path.read_text(encoding="utf-8"))
+        return {}
+    gzipped = name.endswith(".gz")
+    stream = zlib.decompressobj(16 + zlib.MAX_WBITS) if gzipped else None
+    tail, head, channels, programmes = b"", b"", 0, 0
+    with path.open("rb") as source:
+        while True:
+            chunk = source.read(262144)
+            if not chunk:
+                break
+            data = stream.decompress(chunk) if stream else chunk
+            if stream and stream.unused_data:
+                raise ExtEpgError("после конца архива есть лишние данные")
+            if len(head) < 400:
+                head = (head + data)[:400]
+            channels += data.count(b"<channel ")
+            programmes += data.count(b"<programme ")
+            tail = (tail + data)[-64:]
+    if stream and not stream.eof:
+        raise ExtEpgError("архив обрезан: скачано не до конца")
+    if b"<tv" not in head:
+        raise ExtEpgError("это не XMLTV (нет тега tv)")
+    if not tail.rstrip().endswith(b"</tv>"):
+        raise ExtEpgError("файл обрезан: нет закрывающего </tv>")
+    return {"channels": channels, "programmes": programmes}
+
+
+class ExtEpg:
+    def __init__(self, config, directory, opener=urlopen):
+        self.config, self.directory, self.opener = config, Path(directory), opener
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.lock, self.run_lock = threading.RLock(), threading.Lock()
+        self.running, self.progress = False, ""
+        self.state_path = self.directory / "state.json"
+        try:
+            self.state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.state = {}
+        self.state.setdefault("files", {})
+
+    # ---------- настройки ----------
+    @property
+    def key(self):
+        return self.config.get("IPTVX_KEY").strip()
+
+    def hosts(self):
+        out = []
+        for host in (self.config.get("IPTVX_HOST", "epgx.net"), self.config.get("IPTVX_FALLBACK", "iptvx.one")):
+            if host in HOSTS and host not in out:
+                out.append(host)
+        return out
+
+    def save_settings(self, key=None, host=None, fallback=None):
+        values = {}
+        if key is not None:
+            key = key.strip()
+            if not KEY.fullmatch(key):
+                raise ValueError("Ключ: 4–64 символа, только латинские буквы, цифры, _ и -")
+            values["IPTVX_KEY"] = key
+        if host is not None:
+            if host not in HOSTS:
+                raise ValueError("Неизвестный основной сервер")
+            values["IPTVX_HOST"] = host
+        if fallback is not None:
+            if fallback != "none" and fallback not in HOSTS:
+                raise ValueError("Неизвестный запасной сервер")
+            values["IPTVX_FALLBACK"] = fallback
+        if values:
+            self.config.update(values)
+
+    # ---------- файлы ----------
+    def path(self, group, name):
+        if name not in GROUPS.get(group, {}).get("files", {}):
+            return None
+        return self.directory / group / name
+
+    def redact(self, text):
+        key = self.key
+        return text.replace(key, "***") if key else text
+
+    def save_state(self):
+        with self.lock:
+            temporary = self.state_path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(self.state, ensure_ascii=False), encoding="utf-8")
+            temporary.replace(self.state_path)
+
+    def download(self, url, target, name):
+        request = Request(url, headers={"User-Agent": "miptv-panel/1.103", "Accept-Encoding": "identity"})
+        target.parent.mkdir(parents=True, exist_ok=True)
+        part = target.with_suffix(target.suffix + ".part")
+        started = time()
+        try:
+            with self.opener(request, timeout=30) as response:
+                meta = {"modified": response.headers.get("Last-Modified")}
+                size = 0
+                with part.open("wb") as out:
+                    while True:
+                        chunk = response.read(65536)
+                        if not chunk:
+                            break
+                        size += len(chunk)
+                        if size > MAX_BYTES:
+                            raise ExtEpgError("файл больше 400 МБ")
+                        if time() - started > MAX_SECONDS:
+                            raise ExtEpgError("загрузка идёт дольше 10 минут")
+                        out.write(chunk)
+            if not size:
+                raise ExtEpgError("пустой ответ")
+            meta.update(verify(part, name), size=size)
+            part.replace(target)
+            return meta
+        finally:
+            part.unlink(missing_ok=True)
+
+    def explain(self, error):
+        if isinstance(error, HTTPError):
+            hint = {401: " (ключ не принят)", 403: " (ключ не принят с этого IP или подписка закончилась)", 404: " (файла нет на этом сервере)"}
+            return f"HTTP {error.code}{hint.get(error.code, '')}"
+        if isinstance(error, (socket.timeout, TimeoutError)):
+            return "нет ответа (время вышло)"
+        if isinstance(error, URLError):
+            return "нет соединения: " + str(error.reason)
+        return str(error) or type(error).__name__
+
+    def refresh_file(self, group, name, dead=None):
+        """Скачивает один файл: сначала основной сервер, при неудаче — запасной. Прежний файл при ошибке остаётся."""
+        key, target = f"{group}/{name}", self.path(group, name)
+        dead = set() if dead is None else dead
+        attempts = []
+        if group == "iptvx":
+            if not self.key:
+                attempts.append("ключ не задан")
+            hosts = [h for h in self.hosts() if h not in dead] if self.key else []
+            urls = [(h, f"https://{h}/x/{self.key}/{name}") for h in hosts]
+        else:
+            urls = [("epgx.net", FREE_URL)]
+        result = None
+        for host, url in urls:
+            try:
+                result = {**self.download(url, target, name), "host": host}
+                break
+            except Exception as error:  # noqa: BLE001 — одна неудача не должна останавливать остальные файлы
+                attempts.append(f"{host}: {self.redact(self.explain(error))}")
+                if not isinstance(error, HTTPError):
+                    dead.add(host)
+        with self.lock:
+            entry = self.state["files"].setdefault(key, {})
+            if result:
+                entry.update(at=time(), host=result["host"], size=result["size"], modified=result.get("modified"),
+                             channels=result.get("channels"), programmes=result.get("programmes"), error=None, fallback=bool(attempts))
+                if attempts:
+                    entry["note"] = "основной сервер не ответил: " + "; ".join(attempts)
+                else:
+                    entry.pop("note", None)
+            else:
+                entry.update(error="; ".join(attempts) or "не удалось скачать", error_at=time())
+        self.save_state()
+        return result is not None
+
+    def run(self, group=None, name=None, scheduled=False):
+        """Запускает обновление в фоне. group=None — всё (подписка, если задан ключ, и Free). False — уже идёт."""
+        if not self.run_lock.acquire(blocking=False):
+            return False
+        self.running = True
+        thread = threading.Thread(target=self.work, args=(group, name, scheduled), daemon=True, name="extepg")
+        thread.start()
+        return True
+
+    def work(self, group, name, scheduled):
+        try:
+            try:
+                os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 15)
+            except (AttributeError, OSError):
+                pass
+            jobs = []
+            for g, info in GROUPS.items():
+                if group not in (None, g) or (g == "iptvx" and group is None and not self.key):
+                    continue
+                for n in info["files"]:
+                    if name in (None, n):
+                        jobs.append((g, n))
+            dead, ok = set(), True
+            for index, (g, n) in enumerate(jobs):
+                self.progress = f"{index + 1}/{len(jobs)}: {g}/{n}"
+                ok = self.refresh_file(g, n, dead) and ok
+                if index + 1 < len(jobs):
+                    sleep(PAUSE)
+            with self.lock:
+                self.state["last_run"] = {"at": time(), "ok": ok, "scheduled": scheduled, "files": len(jobs)}
+                if scheduled:
+                    self.state.setdefault("slot", {})["done"] = ok
+            self.save_state()
+        except Exception as error:  # noqa: BLE001
+            with self.lock:
+                self.state["last_run"] = {"at": time(), "ok": False, "scheduled": scheduled, "error": self.redact(str(error))[:200]}
+            self.save_state()
+        finally:
+            self.running, self.progress = False, ""
+            self.run_lock.release()
+
+    def tick(self, now=None):
+        """Раз в минуту: пора ли скачать по расписанию (9:00 и 18:00). После перезапуска панели пропущенный слот нагоняется."""
+        now = time() if now is None else now
+        if self.running:
+            return False
+        slot = last_slot(now, self.config.get("EPG_TIMEZONE", "Europe/Berlin"))
+        with self.lock:
+            info = self.state.setdefault("slot", {})
+            if info.get("at") != slot:
+                info.clear()
+                info.update(at=slot, attempts=0, done=False, last=0)
+            if info["done"] or info["attempts"] >= MAX_ATTEMPTS or now - info["last"] < RETRY_AFTER:
+                return False
+            info["attempts"] += 1
+            info["last"] = now
+        self.save_state()
+        return self.run(scheduled=True)
+
+    # ---------- сведения для панели ----------
+    def files(self, base):
+        out = {}
+        for group, info in GROUPS.items():
+            rows = []
+            for name, text in info["files"].items():
+                entry = self.state["files"].get(f"{group}/{name}", {})
+                target = self.path(group, name)
+                rows.append({"name": name, "text": text, "url": f"{base}/iptvx/{'free/' if group == 'free' else ''}{name}",
+                             "exists": target.is_file(), **{k: entry.get(k) for k in
+                             ("at", "host", "size", "modified", "channels", "programmes", "error", "error_at", "note", "fallback")}})
+            out[group] = {"title": info["title"], "files": rows}
+        return out
+
+    def status_json(self):
+        target = self.path("iptvx", "status.json")
+        try:
+            return json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def summary(self, base):
+        zone_name = self.config.get("EPG_TIMEZONE", "Europe/Berlin")
+        key = self.key
+        return {"key_set": bool(key), "key_hint": (key[:2] + "•••" + key[-1:]) if len(key) > 4 else ("•" * len(key)),
+                "host": self.config.get("IPTVX_HOST", "epgx.net"), "fallback": self.config.get("IPTVX_FALLBACK", "iptvx.one"),
+                "hosts": list(HOSTS), "running": self.running, "progress": self.progress,
+                "groups": self.files(base), "status": self.status_json(), "last_run": self.state.get("last_run"),
+                "slot": self.state.get("slot"), "next_at": next_slot(time(), zone_name), "timezone": zone_name,
+                "schedule": "каждый день в %s (часовой пояс %s)" % (" и ".join(f"{h}:00" for h in SLOT_HOURS), zone_name)}
+
+    # ---------- проверки ----------
+    def head(self, url):
+        """Заголовки файла без скачивания: когда перезаписан, размер."""
+        request = Request(url, method="HEAD", headers={"User-Agent": "miptv-panel/1.103"})
+        try:
+            response = self.opener(request, timeout=15)
+        except HTTPError as error:
+            if error.code not in (405, 501):
+                raise
+            response = self.opener(Request(url, headers={"User-Agent": "miptv-panel/1.103"}), timeout=15)
+        with response:
+            modified = response.headers.get("Last-Modified")
+            return {"modified": parsedate_to_datetime(modified).timestamp() if modified else None,
+                    "size": int(response.headers.get("Content-Length") or 0) or None, "etag": response.headers.get("ETag")}
+
+    def check_mlist(self):
+        result = {"url": MLIST_URL, "checked_at": time()}
+        try:
+            result.update(self.head(MLIST_URL), ok=True)
+        except Exception as error:  # noqa: BLE001
+            result.update(ok=False, error=self.explain(error))
+        return result
+
+    def check_site(self):
+        """Дата «Последнее обновление файла EPG» на бесплатной странице epg.iptvx.one (время московское)."""
+        result = {"url": FREE_PAGE, "checked_at": time()}
+        try:
+            with self.opener(Request(FREE_PAGE, headers={"User-Agent": "miptv-panel/1.103"}), timeout=20) as response:
+                page = response.read(400000).decode("utf-8", "replace")
+            found = SITE_DATE.search(page)
+            if not found:
+                raise ExtEpgError("на странице не найдена строка «Последнее обновление файла EPG»")
+            day, month, year, hour, minute = map(int, found.groups())
+            moment = datetime(year, month, day, hour, minute, tzinfo=zone("Europe/Moscow"))
+            result.update(ok=True, site_at=moment.timestamp())
+        except Exception as error:  # noqa: BLE001
+            result.update(ok=False, error=self.explain(error))
+        entry = self.state["files"].get("free/epg.xml.gz", {})
+        result["ours_at"], result["ours_modified"] = entry.get("at"), entry.get("modified")
+        if result.get("ok") and entry.get("at"):
+            result["fresh"] = entry["at"] >= result["site_at"]
+        return result

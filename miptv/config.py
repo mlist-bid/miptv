@@ -11,12 +11,12 @@ SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}", re.ASCII)
 SEGMENT = re.compile(r"seg_[0-9]+\.ts", re.ASCII)
 PRIVATE_SETTINGS = {
     "PORTAL_URL", "PLAYLIST_URL", "SERVICE_DEVICES", "TELEGRAM_TOKEN",
-    "TELEGRAM_CHAT_ID", "LIVE_SECRET", "PREVIEW_TOKEN",
+    "TELEGRAM_CHAT_ID", "LIVE_SECRET", "PREVIEW_TOKEN", "IPTVX_KEY",
 }
 SETTINGS = PRIVATE_SETTINGS | {
     "EPG_URL", "CATEGORIES", "MAC_LIMIT", "LIVE_IPS", "LIVE_CORS",
     "PAYMENT_MESSAGE", "UPDATE_VERSION", "UPDATE_URL", "SESSION_HOURS", "APP_REPO", "SCAN_DEVICE", "EPG_TIMEZONE", "PUBLIC_URL", "MLIST_READONLY",
-    "MLIST_PUBLIC_URL", "APP_DEFAULT_TARIFF", "APP_PLAYLIST_CONNECTIONS",
+    "MLIST_PUBLIC_URL", "APP_DEFAULT_TARIFF", "APP_PLAYLIST_CONNECTIONS", "IPTVX_HOST", "IPTVX_FALLBACK",
 }
 DEFAULTS = {
     "CATEGORIES": '["Мировое кино"]', "MAC_LIMIT": "1", "SESSION_HOURS": "24",
@@ -24,7 +24,7 @@ DEFAULTS = {
     "PAYMENT_MESSAGE": "Срок подписки заканчивается. Обратитесь к оператору.",
     # адреса, которые получает приложение miptv (меняются тут — у всех абонентов меняются при следующем входе/запуске)
     "PORTAL_URL": "http://miptv.in.ua/stalker_portal/c/", "MLIST_PUBLIC_URL": "https://mlist.bid",
-    "APP_PLAYLIST_CONNECTIONS": "3",
+    "APP_PLAYLIST_CONNECTIONS": "3", "IPTVX_HOST": "epgx.net", "IPTVX_FALLBACK": "iptvx.one",
 }
 
 

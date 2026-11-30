@@ -582,15 +582,13 @@ function channelForm(c, genres, packages, reload) {
 }
 
 // ---------- ЭПГ портала ----------
-async function epgView() {
-  const {node: offline} = await connection();
-  if (offline) return {node: el('div', {className: 'stack'}, heading('ЭПГ портала'), offline)};
+async function epgBody() {
   const data = await api(base + '/epg');
   const now = Date.now();
   const age = text => text ? (now - new Date(text.replace(' ', 'T')).getTime()) / 3600000 : Infinity;
   const fresh = data.sources.filter(s => !s.disabled && age(s.updated) < 48).length;
-  const node = el('div', {className: 'stack'}, heading('ЭПГ портала'),
-    muted('Источники телепрограммы, которые собирает сам Stalker (таблица epg_setting), и какие каналы остались без программы. Только просмотр; данные обновляются раз в 10 минут.'),
+  return [
+    muted('Источники телепрограммы, которые собирает сам Stalker (таблица epg_setting), и какие каналы остались без программы. Только просмотр; данные обновляются раз в 10 минут. На Stalker ничего не меняется.'),
     el('div', {className: 'metrics'},
       metric('Источников', num(data.sources.length), 'обновлялись за 2 дня: ' + num(fresh)),
       metric('Каналов с ID ЭПГ', num(data.coverage.with_id), 'из ' + num(data.coverage.total)),
@@ -600,8 +598,20 @@ async function epgView() {
       el('code', {}, s.uri), s.id_prefix || '—', num(s.channels), when(s.updated),
       s.disabled ? badge('выключен') : age(s.updated) > 48 ? badge('давно не обновлялся', 'alert') : badge('обновляется', 'success')]))),
     card(el('h2', {}, 'Включённые каналы без программы на сутки вперёд'),
-      data.missing.length ? table(['№', 'Канал', 'ID ЭПГ'], data.missing.map(c => [String(c.number), plainName(c.name), c.xmltv_id])) : empty('Таких нет')));
-  return {node};
+      data.missing.length ? table(['№', 'Канал', 'ID ЭПГ'], data.missing.map(c => [String(c.number), plainName(c.name), c.xmltv_id])) : empty('Таких нет')),
+  ];
+}
+
+async function epgView() {
+  const {node: offline} = await connection();
+  if (offline) return {node: el('div', {className: 'stack'}, heading('ЭПГ портала'), offline)};
+  return {node: el('div', {className: 'stack'}, heading('ЭПГ портала'), ...await epgBody())};
+}
+
+// Тот же блок для раздела «EPG → EPG для Сталкер портала»
+export async function stalkerEpgBlock() {
+  const {node: offline} = await connection();
+  return el('div', {className: 'stack'}, offline || await epgBody());
 }
 
 // ---------- Популярное ----------

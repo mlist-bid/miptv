@@ -43,3 +43,22 @@ fetch('/api/health', {cache: 'no-store'}).then(r => r.json()).then(data => {
   if (box) box.textContent = 'v' + (data.version || '?');
 }).catch(() => {});
 
+
+
+// Сворачиваемые группы меню («Кинозалы», «EPG», «Свои плейлисты», «Сталкер портал», «Приложение»):
+// что оператор открыл или закрыл руками — запоминается в браузере; группа с открытой страницей разворачивается сама и не запоминается.
+const FOLDS = 'miptv-nav-open';
+const folds = () => { try { return JSON.parse(localStorage.getItem(FOLDS) || '{}'); } catch { return {}; } };
+export function openGroup(box) {
+  if (box && !box.open) { box.dataset.auto = '1'; box.open = true; }
+}
+document.querySelectorAll('details[data-fold]').forEach(box => {
+  const saved = folds()[box.id];
+  if (typeof saved === 'boolean') box.open = saved;
+  box.addEventListener('toggle', () => {
+    if (box.dataset.auto) { delete box.dataset.auto; return; }
+    const now = folds();
+    now[box.id] = box.open;
+    try { localStorage.setItem(FOLDS, JSON.stringify(now)); } catch { /* Storage unavailable */ }
+  });
+});

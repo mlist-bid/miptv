@@ -4,6 +4,8 @@ from pathlib import Path
 from threading import Event, Thread
 
 from .epgauto import AutoUpdate
+from .extepg import ExtEpg
+from .extepg_api import extepg_router, public_routes as extepg_public
 from .newfilms import distribute
 from .epgimport import Importer
 from . import __version__
@@ -59,6 +61,7 @@ class Services:
         self.scanner.on_done = lambda mode, started: distribute(self, started - 5)
         self.engine = Supervisor(self.db, cfg, self.schedule, self.pool, self.media, self.notify)
         self.epg = EpgSnapshot(self.db, cfg.root / "data/epg")
+        self.extepg = ExtEpg(cfg, cfg.root / "data/extepg")
         self.viewers = Viewers(self.db)
         self.importer = Importer(self.db)
         self.autoupdate = AutoUpdate(self)
@@ -134,6 +137,14 @@ def create_app(root="/opt/miptv", services=None):
                 except Exception as exc:
                     LOG.error("Сбой автообновления EPG (%s)", type(exc).__name__)
 
+        def external_epg():
+            # раз в минуту: пора ли забрать внешние EPG (IPTVX в 9:00 и 18:00); качает по одному файлу и с низким приоритетом
+            while not finished.wait(60):
+                try:
+                    s.extepg.tick()
+                except Exception as exc:
+                    LOG.error("Сбой обновления внешних EPG (%s)", type(exc).__name__)
+
         def playlist_notifications():
             while not finished.is_set():
                 try:
@@ -174,6 +185,7 @@ def create_app(root="/opt/miptv", services=None):
             thread.start()
             reminders.start()
             autoupdater.start()
+            Thread(target=external_epg, daemon=True, name="extepg-tick").start()
             sampler.start()
             Thread(target=app_versions, daemon=True, name="app-versions").start()
             yield
@@ -199,6 +211,8 @@ def create_app(root="/opt/miptv", services=None):
     app.include_router(mlist_router(s.playlists, require_admin))
     app.include_router(stalker_router(s.stalker, require_admin))
     app.include_router(app_router(s))
+    app.include_router(extepg_router(s, require_admin))
+    app.include_router(extepg_public(s))
     app.include_router(live_routes(s.config, require_admin, s.viewers))
 
     @app.middleware("http")
@@ -237,7 +251,7 @@ def create_app(root="/opt/miptv", services=None):
     @app.get("/admin/static/{asset}")
     def static(asset: str, request: Request):
         if asset not in {"logo.jpg", "app.js", "common.js", "login.js", "style.css", "hls.min.js", "hls.LICENSE", "player.js",
-                         "playlists.js", "countries.js", "channels.js", "viewers.js", "tvsettings.js", "series.js", "epgimport.js", "newfilms.js", "journal.js", "stalker.js", "shell.js", "icons.svg", "i18n.js", "uk.json"}:
+                         "playlists.js", "countries.js", "channels.js", "viewers.js", "tvsettings.js", "series.js", "epgimport.js", "newfilms.js", "journal.js", "stalker.js", "epg.js", "shell.js", "icons.svg", "i18n.js", "uk.json"}:
             return Response(status_code=404)
         return serve(asset, request)
 

@@ -1,0 +1,202 @@
+// Раздел «EPG»: наши каналы (плейлист панели), файл mlist_epg на Stalker, IPTVX (подписка и Free), EPG портала.
+import {action, api, bar, card, copy, el, field, select, table, tell} from './common.js';
+import {stalkerEpgBlock} from './stalker.js';
+
+const num = value => value == null ? '—' : Number(value).toLocaleString('ru-RU');
+const muted = text => el('p', {className: 'muted'}, text);
+const heading = (title, ...actions) => el('div', {className: 'bar spread'}, el('h1', {}, title), bar(...actions));
+const bytes = value => {
+  if (value == null) return '—';
+  const units = ['Б', 'КБ', 'МБ', 'ГБ'];
+  let n = Number(value), i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return (n >= 100 || i === 0 ? n.toFixed(0) : n.toFixed(1)) + ' ' + units[i];
+};
+const FULL = {day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit'};
+const stamp = value => value ? new Date(typeof value === 'number' ? value * 1000 : value).toLocaleString('ru-RU', FULL) : '—';
+const ago = seconds => {
+  if (seconds == null) return '';
+  const s = Math.max(0, Math.round(Date.now() / 1000 - seconds));
+  if (s < 90) return 'только что';
+  if (s < 5400) return Math.round(s / 60) + ' мин назад';
+  if (s < 172800) return Math.round(s / 3600) + ' ч назад';
+  return Math.round(s / 86400) + ' дн. назад';
+};
+// 20261130123800 (UTC, как в XMLTV) → местное время браузера
+const xmlTime = text => {
+  const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(text || '');
+  return m ? stamp(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) / 1000) : '—';
+};
+const ok = text => el('span', {className: 'ok'}, text);
+const bad = text => el('span', {className: 'bad'}, text);
+const urlCell = url => el('div', {className: 'bar'}, el('code', {}, url), action('Копировать', () => copy(url)));
+const line = (label, value) => [el('strong', {}, label), value];
+const statusLine = (state, text) => { const box = el('div', {className: 'epg-status'}, text); box.dataset.state = state; return box; };
+
+// ---------- наши телеканалы: плейлист панели ----------
+async function ownView() {
+  const data = await api('/extepg/own');
+  const info = data.info;
+  const rebuild = action('Пересобрать сейчас', async () => {
+    await api('/epg/rebuild', 'POST');
+    tell('EPG пересобран');
+    location.reload();
+  }, true);
+  const refresh = action('Обновить данные', () => { location.reload(); });
+  const state = info.error ? statusLine('late', '✗ Ошибка последней пересборки: ' + info.error)
+    : info.all_at ? statusLine('done', '✓ EPG обновлён ' + stamp(info.all_at) + ' (' + ago(info.all_at) + ')')
+      : statusLine('wait', 'EPG ещё не собран');
+  const st = data.stats;
+  const rows = [
+    line('Общий файл записан', stamp(info.all_at)),
+    line('Последняя пересборка начата', stamp(info.built_at)),
+    line('Последняя пересборка закончена', stamp(data.last_done)),
+    line('Ждёт пересборки', data.pending ? 'да, запланирована' : 'нет'),
+    line('Следующая плановая (воскресенье)', stamp(data.weekly_at)),
+    line('Каналов в общем файле', num(st.channels)),
+    line('Передач в файле', num(st.programmes)),
+    line('Период передач (ваше время)', st.first ? xmlTime(st.first) + ' — ' + xmlTime(st.last) : '—'),
+    line('Размер xml / gz', bytes(st.size) + ' / ' + bytes(st.size_gz)),
+    line('Часовой пояс расписания', data.timezone),
+  ];
+  const node = el('div', {className: 'stack'}, heading('EPG наших телеканалов', refresh, rebuild),
+    muted('Это EPG плейлиста панели (кинозалы): плеер и Stalker берут его по адресу ниже. Здесь видно, когда он собран и из чего состоит.'),
+    state,
+    card(el('h2', {}, 'Адреса для плеера'), table(['Файл', 'Адрес'], [
+      ['Общий EPG (gz, он указан в плейлисте)', urlCell(data.urls.gz)], ['Общий EPG (xml)', urlCell(data.urls.xml)]])),
+    card(el('h2', {}, 'Данные'), table(['Показатель', 'Значение'], rows)),
+    card(el('h2', {}, 'Когда EPG пересобирается'), el('ul', {}, data.rules.map(text => el('li', {}, text)))),
+    card(el('h2', {}, 'По каналам (' + data.channels.length + ')'), table(['Канал', 'ID в EPG', 'В эфире', 'Файл канала обновлён', 'Адрес'],
+      data.channels.map(c => [c.name, el('code', {}, c.epg_id), c.running ? ok('да') : 'нет', c.updated ? stamp(c.updated) : '—',
+        el('a', {href: c.url, target: '_blank', rel: 'noopener'}, 'epg/' + c.id + '.xml')]))));
+  return {node};
+}
+
+// ---------- файл mlist_epg.xml.gz на сервере Stalker ----------
+async function mlistView() {
+  const data = await api('/extepg/mlist');
+  const state = !data.ok ? statusLine('late', '✗ Файл не отвечает: ' + data.error)
+    : data.modified ? statusLine('done', '✓ Файл перезаписан ' + stamp(data.modified) + ' (' + ago(data.modified) + ')')
+      : statusLine('wait', 'Сервер не сообщает, когда файл перезаписан');
+  const node = el('div', {className: 'stack'}, heading('Файл mlist_epg.xml.gz', action('Проверить ещё раз', () => location.reload(), true)),
+    muted('Этот файл собирается на сервере «Сталкер». Панель только запрашивает его заголовки (HEAD) — ничего не скачивает и ничего не меняет на Stalker.'),
+    state,
+    card(el('h2', {}, 'Данные файла'), table(['Показатель', 'Значение'], [
+      line('Адрес', urlCell(data.url)),
+      line('Перезаписан', data.modified ? stamp(data.modified) + ' · ' + ago(data.modified) : '—'),
+      line('Размер', bytes(data.size)),
+      line('ETag', data.etag || '—'),
+      line('Проверено панелью', stamp(data.checked_at)),
+    ])));
+  return {node};
+}
+
+// ---------- IPTVX и IPTVX Free ----------
+async function iptvxView() {
+  let data = await api('/extepg/state');
+  const holder = el('div', {className: 'stack'});
+  let timer = null;
+
+  const run = (group, name) => action(name ? 'Обновить файл' : group === 'all' ? 'Обновить всё (подписка и Free)' : 'Обновить только подписку', async () => {
+    data = await api('/extepg/refresh', 'POST', {group, ...(name ? {name} : {})});
+    tell('Скачиваю в фоне, по одному файлу — эфир не нагружается');
+    paint();
+  }, !name);
+
+  function keyBox() {
+    const keyInput = field('Новый ключ', 'key', '', {autocomplete: 'off', maxlength: 64, placeholder: 'ключ из личного кабинета epgx.net'});
+    const host = select('Основной сервер', 'host', data.hosts.map(h => [h, h]), data.host);
+    const fallback = select('Запасной сервер (если основной не отвечает)', 'fallback', [...data.hosts.map(h => [h, h]), ['none', 'нет']], data.fallback);
+    return card(el('h2', {}, 'Ключ и серверы'),
+      data.key_set ? el('p', {}, ok('✓ Ключ задан: ' + data.key_hint)) : el('p', {}, bad('✗ Ключ не задан — введите его ниже')),
+      muted('Ключ работает только с одного IP — поэтому качает один наш сервер, а оператор подключает в Stalker и плейлисты адреса панели из таблицы ниже.'),
+      el('details', {open: !data.key_set}, el('summary', {}, 'Заменить ключ'),
+        el('div', {className: 'stack'}, keyInput, bar(action('Сохранить ключ и скачать', async () => {
+          const value = keyInput.querySelector('input').value.trim();
+          if (!value) throw new Error('Введите ключ');
+          data = await api('/extepg/settings', 'PUT', {key: value});
+          keyInput.querySelector('input').value = '';
+          data = await api('/extepg/refresh', 'POST', {group: 'iptvx'});
+          tell('Ключ сохранён, файлы скачиваются');
+          paint();
+        }, true)))),
+      el('div', {className: 'grid'}, host, fallback),
+      bar(action('Сохранить серверы', async () => {
+        data = await api('/extepg/settings', 'PUT', {host: host.querySelector('select').value, fallback: fallback.querySelector('select').value});
+        tell('Серверы сохранены');
+        paint();
+      })));
+  }
+
+  function runBox() {
+    const last = data.last_run;
+    const state = data.running ? statusLine('wait', '⏳ Идёт обновление: ' + (data.progress || 'запуск…'))
+      : !last ? statusLine('wait', 'Обновление ещё не запускалось')
+        : last.ok ? statusLine('done', '✓ Последнее обновление: ' + stamp(last.at) + ' (' + ago(last.at) + ')' + (last.scheduled ? ' · по расписанию' : ' · вручную'))
+          : statusLine('late', '✗ Последнее обновление с ошибками: ' + stamp(last.at) + (last.error ? ' — ' + last.error : ' — смотрите строки с ✗ ниже'));
+    return card(el('h2', {}, 'Расписание'), state,
+      el('p', {}, 'Панель скачивает файлы ' + data.schedule + '. Следующее обновление: ' + stamp(data.next_at) + '.'),
+      muted('Качает по одному файлу, с паузой и низким приоритетом — трансляция каналов не страдает. Если файл битый или обрезан, прежний остаётся на месте.'),
+      bar(run('all'), run('iptvx')));
+  }
+
+  function filesBox(group) {
+    const block = data.groups[group];
+    const rows = block.files.map(f => [
+      el('div', {className: 'stack'}, el('strong', {}, f.name), el('div', {className: 'muted'}, f.text), run(group, f.name)),
+      urlCell(f.url),
+      f.error ? el('div', {}, bad('✗ ' + f.error), f.at ? el('div', {className: 'muted'}, 'прежний файл от ' + stamp(f.at)) : null)
+        : f.at ? el('div', {}, ok('✓ ' + stamp(f.at)), el('div', {className: 'muted'}, ago(f.at) + (f.host ? ' · ' + f.host : '') + (f.fallback ? ' · запасной сервер' : '')),
+          f.note ? el('div', {className: 'muted'}, f.note) : null) : 'ещё не скачивался',
+      f.modified ? stamp(f.modified) : '—',
+      bytes(f.size) + (f.programmes ? ' · ' + num(f.channels) + ' кан. · ' + num(f.programmes) + ' передач' : '')]);
+    return card(el('h2', {}, 'Файлы: ' + block.title),
+      table(['Файл', 'Адрес на нашей панели', 'Скачан панелью', 'У источника обновлён', 'Размер'], rows));
+  }
+
+  function statusBox() {
+    if (!data.status || typeof data.status !== 'object') return null;
+    const flat = Object.entries(data.status).filter(([, v]) => v === null || typeof v !== 'object').map(([k, v]) => line(k, String(v ?? '—')));
+    return flat.length ? card(el('h2', {}, 'Статус подписки (status.json от IPTVX)'), table(['Поле', 'Значение'], flat)) : null;
+  }
+
+  const siteOut = el('div', {className: 'stack'});
+  const siteBox = () => card(el('h2', {}, 'Сверка с бесплатным сайтом epg.iptvx.one'),
+    muted('Сайт показывает дату последнего обновления бесплатного EPG (московское время). Мы качаем два раза в день, поэтому небольшое отставание — нормально.'),
+    bar(action('Проверить актуальную дату', async () => {
+      const r = await api('/extepg/site');
+      siteOut.replaceChildren(r.ok ? table(['Показатель', 'Значение'], [
+        line('На сайте обновлено', stamp(r.site_at) + ' · ' + ago(r.site_at)),
+        line('У нас скачано', r.ours_at ? stamp(r.ours_at) + ' · ' + ago(r.ours_at) : 'ещё не скачивали'),
+        line('Итог', r.fresh === undefined ? '—' : r.fresh ? ok('✓ у нас не старее сайта') : bad('⚠ на сайте новее — нажмите «Обновить» у Free')),
+      ]) : bad('✗ ' + r.error));
+    }, true)), siteOut);
+
+  function paint() {
+    holder.replaceChildren(...[keyBox(), runBox(), filesBox('iptvx'), statusBox(), filesBox('free'), siteBox()].filter(Boolean));
+    clearInterval(timer);
+    if (data.running) {
+      timer = setInterval(async () => {
+        try { data = await api('/extepg/state'); } catch { return; }
+        if (!data.running) clearInterval(timer);
+        paint();
+      }, 2500);
+    }
+  }
+  paint();
+  return {node: el('div', {className: 'stack'}, heading('IPTVX и IPTVX Free'),
+    muted('Внешние EPG, которые панель забирает у IPTVX и раздаёт со своего адреса. Ключ в Stalker и плеерах не нужен — используйте адреса панели.'), holder),
+  dispose: () => clearInterval(timer)};
+}
+
+async function stalkerView() {
+  return {node: el('div', {className: 'stack'}, heading('EPG для Сталкер портала'), await stalkerEpgBlock())};
+}
+
+export function epgView(page) {
+  const sub = page.split('/')[1] || '';
+  if (sub === 'mlist') return mlistView();
+  if (sub === 'iptvx') return iptvxView();
+  if (sub === 'stalker') return stalkerView();
+  return ownView();
+}
