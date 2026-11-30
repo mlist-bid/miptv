@@ -55,7 +55,7 @@ export function epgImportBox() {
     const q = channelFilter.value.trim().toLowerCase();
     const shown = channelList.filter(item => !q || item.name.toLowerCase().includes(q) || item.channel_id.toLowerCase().includes(q));
     count.textContent = `Показано каналов: ${shown.length} из ${channelList.length}`;
-    channelSelect.replaceChildren(...shown.map(item => el('option', {value: item.channel_id}, `${item.name} · фильмов в программе: ${item.films}`)));
+    channelSelect.replaceChildren(...shown.map(item => el('option', {value: item.channel_id}, `${item.name} · разных фильмов: ${item.titles ?? item.films} · показов в эфире: ${item.films}`)));
   };
   channelFilter.addEventListener('input', paintChannels);
 
@@ -108,7 +108,7 @@ export function epgImportBox() {
       if (target.value) for (const filmId of await api('/channels/' + encodeURIComponent(target.value) + '/pool-ids')) have.add(filmId);
     };
     if (targetChannel) { target.value = targetChannel; await loadHave(); }
-    let order = 'air';
+    let order = 'air', shownKind = 'all';
     const lines = found.map(item => {
       const pick = el('select', {}, ...(item.status === 'ambiguous' || item.status === 'similar' ? [el('option', {value: ''}, item.status === 'similar' ? '— похожее название, выберите —' : '— выберите нужный фильм —')] : []),
         ...item.candidates.map(film => el('option', {value: film.id}, `${film.year || '—'} · ${film.title}`)));
@@ -119,7 +119,8 @@ export function epgImportBox() {
     });
     const rowClass = line => 'found-row' + (have.has(Number(line.pick.value)) ? ' found-in' : '');
     const paint = () => {
-      const view = lines.slice();
+      const kindOf = line => line.item.status === 'found' ? 'found' : line.item.status === 'none' ? 'none' : 'unsure';
+      const view = lines.filter(line => shownKind === 'all' || kindOf(line) === shownKind);
       if (order === 'year') view.sort((a, b) => (a.item.candidates[0]?.year || 9999) - (b.item.candidates[0]?.year || 9999));
       for (const line of lines) {
         if (have.has(Number(line.pick.value))) { line.box.checked = false; line.box.disabled = true; } else line.box.disabled = line.item.status === 'none';
@@ -132,7 +133,13 @@ export function epgImportBox() {
         line.item.status === 'none' ? el('span', {className: 'muted'}, 'В вашей базе не найден. ' ) : line.pick,
         line.item.status === 'none' ? action('Искать вручную', () => manual(line)) : null,
         line.manualBox || null)));
-      summary.textContent = `В программе канала фильмов: ${lines.length}. Найдено в базе: ${count}. Отмечено к добавлению: ${ready}.`;
+      const airings = lines.reduce((sum, line) => sum + line.item.count, 0);
+      const exact = lines.filter(line => line.item.status === 'found').length;
+      const unsure = lines.filter(line => kindOf(line) === 'unsure').length;
+      const missing = lines.filter(line => line.item.status === 'none').length;
+      const merged = lines.reduce((sum, line) => sum + Math.max(0, (line.item.titles || 1) - 1), 0);
+      summary.textContent = `В программе канала: показов в эфире ${airings}, разных фильмов ${lines.length}` + (merged ? ` (одинаковые названия с годом и без объединены: ${merged})` : '') +
+        `. В вашей базе: точно найдено ${exact}, похожих (надо выбрать) ${unsure}, нет в базе ${missing}. Отмечено к добавлению: ${ready}. Показано в списке: ${view.length}.`;
     };
     // Ручной поиск: найденный фильм становится строкой ЭТОГО ЖЕ списка (не отдельным каналом)
     const manual = line => {
@@ -163,6 +170,9 @@ export function epgImportBox() {
     nameInput.hidden = !!target.value;
     const sorter = el('select', {}, el('option', {value: 'air'}, 'Порядок: как шли в эфире'), el('option', {value: 'year'}, 'Порядок: по году выпуска'));
     sorter.addEventListener('change', () => { order = sorter.value; paint(); });
+    const kinds = el('select', {}, el('option', {value: 'all'}, 'Показать: все фильмы'), el('option', {value: 'found'}, 'Показать: найденные в базе'),
+      el('option', {value: 'unsure'}, 'Показать: похожие (выбрать вручную)'), el('option', {value: 'none'}, 'Показать: нет в базе'));
+    kinds.addEventListener('change', () => { shownKind = kinds.value; paint(); });
     const add = action('Добавить отмеченное', async () => {
       const chosen = lines.filter(line => line.box.checked && !line.box.disabled && line.pick.value);
       const ordered = (order === 'year' ? chosen.slice().sort((a, b) => (a.item.candidates.find(c => String(c.id) === a.pick.value)?.year || 9999) - (b.item.candidates.find(c => String(c.id) === b.pick.value)?.year || 9999)) : chosen)
@@ -181,7 +191,7 @@ export function epgImportBox() {
     }, true);
     resultBox.replaceChildren(card(el('h3', {}, `Канал «${name}»`), summary,
       el('p', {className: 'muted'}, 'Где фильм в базе встретился несколько раз (ремейки, разные годы), выберите нужный вариант. Если названия нет в базе, нажмите «Искать вручную» — найдёте его через поиск по актёру или режиссёру.'),
-      bar(target, nameInput, sorter),
+      bar(target, nameInput, sorter, kinds),
       el('label', {}, shuffleBox, ' Перемешать (каждый фильм раз за круг вместо порядка списка; можно переключить позже на странице канала)'),
       el('label', {}, autoBox, ' Раз в неделю сам дописывать новые фильмы из этого EPG (дни и час — на странице канала)'),
       bar(add, action('Сохранить как заготовку', async () => {
@@ -280,7 +290,7 @@ function addSource(channel, repaint) {
     const q = filter.value.trim().toLowerCase();
     const shown = list.filter(item => !q || item.name.toLowerCase().includes(q) || item.channel_id.toLowerCase().includes(q));
     count.textContent = list.length ? `Показано каналов: ${shown.length} из ${list.length}` : '';
-    select.replaceChildren(...shown.map(item => el('option', {value: item.channel_id}, `${item.name} · фильмов в программе: ${item.films}`)));
+    select.replaceChildren(...shown.map(item => el('option', {value: item.channel_id}, `${item.name} · разных фильмов: ${item.titles ?? item.films} · показов в эфире: ${item.films}`)));
   };
   filter.addEventListener('input', paintList);
   select.addEventListener('change', () => preview.replaceChildren());

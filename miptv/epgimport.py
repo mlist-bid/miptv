@@ -290,12 +290,22 @@ def match(database, source, channel):
         for key in keys:
             if key:
                 index.setdefault(key, {})[film["id"]] = film
+    tokens = {}
+    for films in index.values():
+        for film_id, film in films.items():
+            if film_id not in tokens:
+                tokens[film_id] = (film, [{w for w in key.split() if len(w) > 2} for key in (norm(film["title"]), norm(film["original_title"]))])
+    # Один фильм в EPG идёт много раз (повторы) и бывает записан то с годом, то без: объединяем по названию
     groups = {}
     for row in rows:
         year = year_of(row["title"])
         key = norm(row["title"])
-        group = groups.setdefault((key, year), {"title": row["title"], "year": year, "first": row["start"], "count": 0, "key": key})
+        group = groups.setdefault(key, {"title": row["title"], "year": year, "first": row["start"], "count": 0, "key": key, "variants": set()})
         group["count"] += 1
+        group["variants"].add(row["title"])
+        if group["year"] is None and year:
+            group["year"] = year
+            group["title"] = row["title"]
     result = []
     for group in sorted(groups.values(), key=lambda g: g["first"]):
         found = dict(index.get(group["key"], {}))
@@ -310,6 +320,14 @@ def match(database, source, channel):
                 if key.startswith(group["key"] + " ") or group["key"].startswith(key + " ") and len(key) >= 8:
                     found.update(films)
             similar = bool(found)
+        if not found:
+            # Нечёткое совпадение по словам (порядок слов, лишние слова, «и»/«the»): не отмечается само, выбирает пользователь
+            words = {w for w in group["key"].split() if len(w) > 2}
+            if len(words) >= 2:
+                for film_id, (film, variants) in tokens.items():
+                    if any(one and len(words & one) / len(words | one) >= 0.6 for one in variants):
+                        found[film_id] = film
+                similar = bool(found)
         candidates = list(found.values())
         if group["year"] and len(candidates) > 1:
             close = [c for c in candidates if c["year"] and abs(c["year"] - group["year"]) <= 1]
@@ -317,7 +335,7 @@ def match(database, source, channel):
         candidates.sort(key=lambda c: (c["year"] or 9999, c["id"]))
         status = "none" if not candidates else "similar" if similar else "found" if len(candidates) == 1 else "ambiguous"
         result.append({"title": group["title"], "year": group["year"], "first": group["first"], "count": group["count"],
-                       "status": status, "candidates": [{k: c[k] for k in ("id", "title", "year", "minutes", "category")} for c in candidates[:12]]})
+                       "status": status, "titles": len(group["variants"]), "candidates": [{k: c[k] for k in ("id", "title", "year", "minutes", "category")} for c in candidates[:12]]})
     return result
 
 

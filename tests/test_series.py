@@ -399,6 +399,12 @@ def test_epg_import_parse_and_match(tmp_path, monkeypatch):
     assert by["Горячие головы"]["status"] == "found" and by["Горячие головы"]["count"] == 2
     assert by["Титаник (1997)"]["status"] == "found" and by["Титаник (1997)"]["candidates"][0]["year"] == 1997  # год из EPG выбрал нужный
     assert by["Неизвестное кино"]["status"] == "none"
+    with db.write() as c:       # повторы с годом и без — один фильм; порядок слов — «похожее»
+        c.execute("INSERT INTO epg_films(source,channel_id,title,start,stop) VALUES(?,?,?,?,?)", (source, "comedy", "Горячие головы (1991)", 9e9, 9e9 + 6000))
+        c.execute("INSERT INTO epg_films(source,channel_id,title,start,stop) VALUES(?,?,?,?,?)", (source, "comedy", "Головы горячие", 9e9 + 1, 9e9 + 6001))
+    again = {r["title"]: r for r in epgimport.match(db, source, "comedy")}
+    assert again["Горячие головы (1991)"]["count"] == 3 and again["Горячие головы (1991)"]["titles"] == 2 and again["Горячие головы (1991)"]["status"] == "found"
+    assert again["Головы горячие"]["status"] == "similar"
     assert epgimport.Importer(db).load("http://example.invalid/e.xml") == source  # повторная загрузка заменяет, не дублирует
     for bad in ("file:///etc/passwd", "http://127.0.0.1/x", "ftp://x/y"):
         try:

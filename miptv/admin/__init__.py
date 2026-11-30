@@ -819,7 +819,9 @@ def admin_routes(services):
 
     @api.get("/epg-import/channels")
     def epg_import_channels(source: int):
-        return db.all("SELECT channel_id,name,films FROM epg_channels WHERE source=? ORDER BY name COLLATE NOCASE", (source,))
+        return db.all("""SELECT c.channel_id,c.name,c.films,
+                        (SELECT count(DISTINCT f.title) FROM epg_films f WHERE f.source=c.source AND f.channel_id=c.channel_id) AS titles
+                        FROM epg_channels c WHERE c.source=? ORDER BY c.name COLLATE NOCASE""", (source,))
 
     @api.get("/epg-import/match")
     def epg_import_match(source: int, channel_id: str = Query(max_length=200)):
