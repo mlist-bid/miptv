@@ -69,6 +69,9 @@ class Services:
         self.linking = Linking(self.db, cfg, self.subscribers, self.stalker, self.playlists)
 
 
+EPG_MAX_AGE = 900  # секунд: не реже раза в 15 минут EPG пересобирается, даже если событий не было
+
+
 def configure_logs(config):
     handler = RotatingFileHandler(config.root / "logs/miptv.log", maxBytes=2_000_000,
                                   backupCount=4, encoding="utf-8")
@@ -100,6 +103,10 @@ def create_app(root="/opt/miptv", services=None):
                     built = s.epg.info()["built_at"]
                     if built is None or built < last_weekly_slot(time(), s.config.get("EPG_TIMEZONE", "Europe/Berlin")):
                         s.epg.rebuild(s.schedule)
+                    elif time() - built > EPG_MAX_AGE and not s.epg.pending:
+                        # страховка: если событие пересборки потерялось (сбой базы, перезапуск), файл EPG не должен отставать от эфира
+                        # дольше 15 минут (30.11 TOP Comedy: на сайте программа верная, в плейлисте — старая)
+                        s.epg.request(s.schedule, delay=1)
                     hop = s.config.root / "data" / "hop.json"
                     if hop.is_file():
                         # «python -m miptv move-channels» перенёс каналы на другой сервер: идущие переключаем сразу
