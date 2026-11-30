@@ -156,12 +156,20 @@ export function channelForm(item, {info, deviceOptions, busyMacs = 0, saved, clo
   // Всё для канала — в одном месте: настройки, свои фильмы (добавить по названию/актёру/году) и источники EPG
   const own_films = item.id && own && ownFilms ? el('details', {open: true, className: 'filters'}, el('summary', {}, 'Свои фильмы: добавить в список канала'),
     franchiseBox({channel: item, onAdded: async () => { tell('Фильмы добавлены в канал'); recount(); }}).node) : null;
+  // Добавить фильмы списком (от Claude, с сайта, из файла) в ЛЮБОЙ канал: в начало, в конец или вперемешку; и перемешать весь список
+  const listBlock = item.id ? el('details', {open: true, className: 'filters'}, el('summary', {}, 'Добавить фильмы списком (в начало, в конец или вперемешку)'),
+    listChannelBox({channel: item.id, onDone: async () => recount()}).node,
+    bar(action('Перемешать весь список', async () => {
+      const done = await api('/channels/' + encodeURIComponent(item.id) + '/shuffle-list', 'POST');
+      tell(done.manual ? 'Список перемешан: новый порядок сохранён, EPG пересоберётся через 2–3 минуты.' : 'Канал теперь играет вперемешку (каждый круг в новом порядке).');
+      recount();
+    }))) : null;
   const sources = item.id ? epgAutoCard(item) : null;
   const composition = item.id ? compositionBox({channel: item, onChanged: async () => recount()}).node : null;
   // у канала из сериалов состав (сезоны по порядку) — сразу сверху: там чаще всего нужно убрать лишний сезон или сериал
   return isSeriesChannel(item)
-    ? card(el('h2', {}, 'Настройки канала'), composition, node, logoBox, own_films, sources)
-    : card(el('h2', {}, item.id ? 'Настройки канала' : 'Новый канал'), node, logoBox, composition, own_films, sources);
+    ? card(el('h2', {}, 'Настройки канала'), composition, node, logoBox, own_films, listBlock, sources)
+    : card(el('h2', {}, item.id ? 'Настройки канала' : 'Новый канал'), node, logoBox, composition, own_films, listBlock, sources);
 }
 
 // Логотип канала для плейлиста: готовый ShowTime по названию или свой файл с компьютера (хранится на сервере).
