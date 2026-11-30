@@ -16,6 +16,10 @@ LOG = logging.getLogger(__name__)
 PREFETCH_SECONDS = 25
 LOG_KEEP_SECONDS = 72 * 3600
 PORTAL_RETRY_SECONDS = 60  # портал недоступен — пробуем снова раз в минуту, сколько нужно
+# сколько раз подряд продолжаем один и тот же недоигранный фильм с того же места, прежде чем пропустить (30.11 ночью источник
+# моргал 3,5 часа, и фильмы выбрасывались после трёх попыток — программа уезжала от эфира); между попытками пауза
+RETRIES = 8
+RETRY_PAUSE = 15
 STALL_SECONDS = 60  # поток не двигается (плейлист HLS не обновляется) — фильм считается зависшим
 RETRY_DELAYS = (3, 10, 30)
 
@@ -319,7 +323,7 @@ class Channel:
                             # а не обновление панели: фильм пропускаем, а не пробуем с того же места до лимита перезапусков
                             fails = self.early_mux.get(film["film_id"], 0) + 1
                             self.early_mux = {film["film_id"]: fails}
-                            if fails >= 2:
+                            if fails >= 4:
                                 self.early_mux = {}
                                 mux_died = False
                                 self.log(f"«{film['title']}» не принимается в эфир (мультиплексор падает сразу после старта) — пропускаю" + self.errors_text())
@@ -377,17 +381,18 @@ class Channel:
                     else:
                         self.schedule.rewind(self.id, current)
                     offset += elapsed + 0.15
-                elif stalled and elapsed >= 30 and skip + elapsed < info.duration - 90 and crashes.get(film["id"], 0) < 1:
+                elif stalled and elapsed >= 30 and skip + elapsed < info.duration - 90 and crashes.get(film["id"], 0) < RETRIES:
                     # поток завис посреди фильма (сеть/источник моргнули): один раз продолжаем с этого же места, а не выбрасываем фильм
                     crashes[film["id"]] = crashes.get(film["id"], 0) + 1
                     self.log(f"Поток завис на {(skip + elapsed) // 60:.0f}-й минуте «{film['title']}» — продолжаю с этого места" + self.errors_text())
                     self.schedule.suspend(self.id, current)
                     offset += elapsed + 0.15
+                    self.stop.wait(RETRY_PAUSE)
                 elif stalled:
                     self.discard(None, film, f"поток завис: плейлист не обновлялся {STALL_SECONDS} с" + self.errors_text())
                     misses += 1
                     offset += min(info.duration, elapsed) + 0.15
-                elif code == 0 and skip + elapsed < info.duration - 120 and crashes.get(film["id"], 0) < 3:
+                elif code == 0 and skip + elapsed < info.duration - 120 and crashes.get(film["id"], 0) < RETRIES:
                     # ffmpeg вышел «успешно», но фильм не досмотрен (его поток оборвался при обновлении или перезапуске панели
                     # раньше сигнала остановки): это не конец фильма — продолжаем с этого места, иначе фильм считается показанным,
                     # а программа (EPG) уезжает от эфира (30.11 «Американский пирог 3»: «сыгран» за 12 минут из 103)
@@ -395,6 +400,7 @@ class Channel:
                     self.log(f"Поток «{film['title']}» закончился на {(skip + elapsed) // 60:.0f}-й минуте из {info.duration // 60:.0f} — продолжаю с этого места")
                     self.schedule.suspend(self.id, current)
                     offset += elapsed + 0.15
+                    self.stop.wait(RETRY_PAUSE)
                 elif code == 0:
                     self.schedule.finish(self.id, current, "played")
                     misses = 0
@@ -403,13 +409,14 @@ class Channel:
                     self.log("Не удалось продолжить фильм с середины — начинаю сначала")
                     self.schedule.rewind(self.id, current)
                     offset += elapsed + 0.15
-                elif elapsed >= 30 and skip + elapsed < info.duration - 90 and crashes.get(film["id"], 0) < 3:
+                elif elapsed >= 30 and skip + elapsed < info.duration - 90 and crashes.get(film["id"], 0) < RETRIES:
                     # ffmpeg упал посреди фильма (например, код 183 — битый кусок звука в файле): фильм не выбрасываем,
                     # а продолжаем с этого же места; после трёх сбоев одного фильма — пропуск как раньше
                     crashes[film["id"]] = crashes.get(film["id"], 0) + 1
                     self.log(f"Сбой ffmpeg (код {code}) на {(skip + elapsed) // 60:.0f}-й минуте «{film['title']}» — продолжаю с этого места" + self.errors_text())
                     self.schedule.suspend(self.id, current)
                     offset += elapsed + 0.15
+                    self.stop.wait(RETRY_PAUSE)
                 else:
                     self.discard(None, film, f"ffmpeg завершился с кодом {code}" + self.errors_text())
                     misses += 1
