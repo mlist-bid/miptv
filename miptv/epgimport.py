@@ -4,6 +4,7 @@
 Чужие потоки не используются. Файл читается потоком, в памяти остаются только фильмы (длиннее 65 минут).
 """
 import gzip
+from bisect import bisect_left
 import ipaddress
 import json
 import re
@@ -286,10 +287,10 @@ def match(database, source, channel):
 def match_titles(database, titles):
     """То же сопоставление для списка названий (по одному на строку, год можно писать в скобках): список из чата, сайта и т. п."""
     clean = [str(t).strip()[:200] for t in titles if str(t).strip()]
-    return match_rows(database, [{"title": t, "start": float(i)} for i, t in enumerate(clean)])
+    return match_rows(database, [{"title": t, "start": float(i)} for i, t in enumerate(clean)], related=len(clean) <= 300)
 
 
-def match_rows(database, rows):
+def match_rows(database, rows, related=False):
     index = {}
     for film in database.all("SELECT id,title,original_title,year,minutes,category FROM films WHERE missing=0 AND series IS NULL AND COALESCE(suitable,1)=1"):
         keys = {norm(film["title"]), norm(film["original_title"])}
@@ -300,6 +301,7 @@ def match_rows(database, rows):
         for key in keys:
             if key:
                 index.setdefault(key, {})[film["id"]] = film
+    sorted_keys = sorted(index)
     tokens = {}
     for films in index.values():
         for film_id, film in films.items():
@@ -339,13 +341,27 @@ def match_rows(database, rows):
                         found[film_id] = film
                 similar = bool(found)
         candidates = list(found.values())
+        parts = []
+        if related and len(group["key"]) >= 4:
+            # другие части и версии («Терминатор» → «Терминатор 2», «Терминатор: Генезис»…): названия, начинающиеся с этого слова
+            taken = {c["id"] for c in candidates}
+            at = bisect_left(sorted_keys, group["key"])
+            while at < len(sorted_keys) and sorted_keys[at].startswith(group["key"]) and len(parts) < 60:
+                for film in index[sorted_keys[at]].values():
+                    if film["id"] not in taken:
+                        taken.add(film["id"])
+                        parts.append(film)
+                at += 1
+            parts.sort(key=lambda c: (c["year"] or 9999, c["id"]))
+            parts = parts[:40]
         if group["year"] and len(candidates) > 1:
             close = [c for c in candidates if c["year"] and abs(c["year"] - group["year"]) <= 1]
             candidates = close or candidates
         candidates.sort(key=lambda c: (c["year"] or 9999, c["id"]))
         status = "none" if not candidates else "similar" if similar else "found" if len(candidates) == 1 else "ambiguous"
         result.append({"title": group["title"], "year": group["year"], "first": group["first"], "count": group["count"],
-                       "status": status, "titles": len(group["variants"]), "candidates": [{k: c[k] for k in ("id", "title", "year", "minutes", "category")} for c in candidates[:12]]})
+                       "status": status, "titles": len(group["variants"]),
+                       "related": [{k: c[k] for k in ("id", "title", "year", "minutes", "category")} for c in parts], "candidates": [{k: c[k] for k in ("id", "title", "year", "minutes", "category")} for c in candidates[:12]]})
     return result
 
 

@@ -407,40 +407,76 @@ export function listChannelBox(options = {}) {
     nameInput.hidden = !!target.value;
   };
   target.addEventListener('change', () => { nameInput.hidden = !!target.value; });
+  let have = new Set();   // фильмы, которые уже есть в этом канале (только когда блок открыт в карточке канала)
+  const mark = id => have.has(Number(id));
   const paint = () => {
+    for (const line of lines) {   // уже лежащие в канале фильмы отметить нельзя
+      const there = line.item.status !== 'none' && mark(line.pick.value);
+      if (there) { line.box.checked = false; line.box.disabled = true; } else line.box.disabled = line.item.status === 'none';
+      for (const x of line.extras) { x.box.disabled = mark(x.film.id); if (x.box.disabled) x.box.checked = false; }
+    }
     const found = lines.filter(line => line.item.status === 'found').length;
     const unsure = lines.filter(line => ['ambiguous', 'similar'].includes(line.item.status)).length;
     const none = lines.filter(line => line.item.status === 'none').length;
-    summary.textContent = `В списке: ${lines.length}. Нашлось точно: ${found}, надо выбрать вариант: ${unsure}, нет в базе: ${none}. Отмечено: ${lines.filter(line => line.box.checked).length}.`;
-    list.replaceChildren(...lines.map(line => el('div', {className: 'stack found-row'},
-      el('label', {}, line.box, ' ' + line.item.title),
-      line.item.status === 'none' ? el('span', {className: 'muted'}, 'В вашей базе не найден') : line.pick)));
+    const already = lines.filter(line => line.item.status !== 'none' && mark(line.pick.value)).length;
+    const parts = lines.reduce((sum, line) => sum + line.extras.length, 0);
+    const picked = lines.filter(line => line.box.checked && !line.box.disabled).length + lines.reduce((sum, line) => sum + line.extras.filter(x => x.box.checked && !x.box.disabled).length, 0);
+    summary.textContent = `В списке: ${lines.length}. Нашлось точно: ${found}, надо выбрать вариант: ${unsure}, нет в базе: ${none}` + (own ? `, уже в канале: ${already}` : '') +
+      `. Других частей и версий найдено: ${parts}. Отмечено к добавлению: ${picked}.`;
+    list.replaceChildren(...lines.map(line => {
+      const there = line.item.status !== 'none' && mark(line.pick.value);
+      if (there) { line.box.checked = false; line.box.disabled = true; } else line.box.disabled = line.item.status === 'none';
+      return el('div', {className: 'stack found-row' + (there ? ' found-in' : '')},
+        el('label', {}, line.box, ' ' + line.item.title, there ? el('strong', {}, '  ✔ уже в канале') : null),
+        line.item.status === 'none' ? el('span', {className: 'muted'}, 'В вашей базе не найден') : line.pick,
+        ...(line.extras.length ? [el('div', {className: 'bar'}, el('span', {className: 'muted'}, `Другие части и версии: ${line.extras.length}`),
+          action('Отметить все', async () => { for (const x of line.extras) if (!x.box.disabled) x.box.checked = true; paint(); }),
+          action('Снять', async () => { for (const x of line.extras) x.box.checked = false; paint(); }))] : []),
+        ...line.extras.map(x => {
+          const exists = mark(x.film.id);
+          x.box.disabled = exists;
+          if (exists) x.box.checked = false;
+          return el('label', {className: exists ? 'found-in' : ''}, x.box, ` ${x.film.year || '—'} · ${x.film.title}`, exists ? el('strong', {}, '  ✔ уже в канале') : null);
+        }));
+    }));
   };
   const search = async () => {
     const titles = text.value.split(/\r?\n/).map(line => line.replace(/^\s*(?:\d+[.)]\s*|[-•*]\s*)/, '').trim()).filter(Boolean);
     if (!titles.length) throw new Error('Вставьте список названий');
     summary.textContent = 'Ищу фильмы в базе…';
     const found = await api('/franchise/match', 'POST', {titles});
+    have = own ? new Set(await api('/channels/' + encodeURIComponent(own) + '/pool-ids')) : new Set();
     lines = found.map(item => {
       const pick = el('select', {}, ...(item.status === 'ambiguous' || item.status === 'similar' ? [el('option', {value: ''}, '— выберите нужный фильм —')] : []),
-        ...item.candidates.map(film => el('option', {value: film.id}, `${film.year || '—'} · ${film.title}`)));
+        ...item.candidates.map(film => el('option', {value: film.id}, `${film.year || '—'} · ${film.title}` + (mark(film.id) ? ' · ✔ уже в канале' : ''))));
       if (item.status === 'found') pick.value = String(item.candidates[0].id);
       const box = el('input', {type: 'checkbox', checked: item.status === 'found', disabled: item.status === 'none'});
+      const extras = (item.related || []).map(film => {
+        const check = el('input', {type: 'checkbox'});
+        check.addEventListener('change', paint);
+        return {film, box: check};
+      });
       pick.addEventListener('change', () => { box.checked = !!pick.value; paint(); });
       box.addEventListener('change', paint);
-      return {item, pick, box};
+      return {item, pick, box, extras};
     });
     await fillTargets();
     paint();
   };
   const create = async () => {
-    const ids = [...new Set(lines.filter(line => line.box.checked && line.pick.value).map(line => Number(line.pick.value)))];
+    const ids = [...new Set(lines.flatMap(line => [
+      ...(line.box.checked && !line.box.disabled && line.pick.value ? [Number(line.pick.value)] : []),
+      ...line.extras.filter(x => x.box.checked && !x.box.disabled).map(x => x.film.id)]))];
     if (!ids.length) throw new Error('Нечего добавлять: отметьте фильмы');
     if (own) {
       const done = await api('/channels/' + encodeURIComponent(own) + '/pool', 'POST', {film_ids: ids, place: placeSelect.value});
       tell(`Добавлено новых фильмов: ${done.added} (из отмеченных ${ids.length}). EPG канала пересоберётся через 2–3 минуты.`);
       if (options.onDone) await options.onDone();
-    } else if (target.value) {
+      have = new Set(await api('/channels/' + encodeURIComponent(own) + '/pool-ids'));
+      paint();
+      return;
+    }
+    if (target.value) {
       await api('/channels/' + encodeURIComponent(target.value) + '/pool', 'POST', {film_ids: ids});
       tell(`Добавлено фильмов: ${ids.length}. EPG канала пересоберётся через 2–3 минуты.`);
     } else {

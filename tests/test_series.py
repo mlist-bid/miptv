@@ -407,6 +407,10 @@ def test_epg_import_parse_and_match(tmp_path, monkeypatch):
     assert again["Головы горячие"]["status"] == "similar"
     typed = epgimport.match_titles(db, ["Титаник (1997)", "", "Совсем нет такого"])
     assert [r["status"] for r in typed] == ["found", "none"] and typed[0]["candidates"][0]["year"] == 1997
+    with db.write() as c:
+        c.execute("INSERT INTO films(portal_id,title,original_title,year,cmd,hd,category,added,folded_title) VALUES('9','Титаник 2','Titanic II',2010,'x',0,'Мировое кино',0,'титаник 2')")
+    more = epgimport.match_titles(db, ["Титаник"])[0]
+    assert [f["title"] for f in more["related"]] == ["Титаник 2"] and len(more["candidates"]) >= 1
     assert epgimport.Importer(db).load("http://example.invalid/e.xml") == source  # повторная загрузка заменяет, не дублирует
     for bad in ("file:///etc/passwd", "http://127.0.0.1/x", "ftp://x/y"):
         try:
