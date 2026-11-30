@@ -565,13 +565,13 @@ def test_new_films_distribution_and_insert_after(authorized, services, stalker):
     assert orphans["total"] == 0 and orphans["films"] == []           # «авто» берёт всё — вне каналов фильмов нет
     assert client.get("/api/admin/catalog/unsuitable").json() == []
     with services.db.write() as conn:
-        conn.execute("DELETE FROM channels WHERE id='auto'")
+        conn.execute("UPDATE channels SET rules=? WHERE id='auto'", (_json.dumps({"manual_only": True, "categories": []}),))
     orphans = client.get("/api/admin/catalog/orphans").json()
     assert orphans["total"] == 4 and len(orphans["films"]) == 4
     one = client.get("/api/admin/catalog/orphans?q=" + orphans["films"][0]["title"][:3]).json()
     assert one["total"] >= 1
     with services.db.write() as conn:
-        conn.execute("INSERT INTO channels(id,name,rules,mode,position) VALUES('auto','Авто',?,'film_library',10)", (_json.dumps(everything),))
+        conn.execute("UPDATE channels SET rules=? WHERE id='auto'", (_json.dumps(everything),))
     # вставка своего фильма после выбранной серии (канал по порядку)
     for position, title in enumerate(["Первый", "Второй", "Третий"], 1):
         client.post("/api/admin/channels/own/pool", headers=headers, json={"film_ids": [ids[title]]})
