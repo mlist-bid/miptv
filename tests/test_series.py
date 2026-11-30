@@ -405,6 +405,8 @@ def test_epg_import_parse_and_match(tmp_path, monkeypatch):
     again = {r["title"]: r for r in epgimport.match(db, source, "comedy")}
     assert again["Горячие головы (1991)"]["count"] == 3 and again["Горячие головы (1991)"]["titles"] == 2 and again["Горячие головы (1991)"]["status"] == "found"
     assert again["Головы горячие"]["status"] == "similar"
+    typed = epgimport.match_titles(db, ["Титаник (1997)", "", "Совсем нет такого"])
+    assert [r["status"] for r in typed] == ["found", "none"] and typed[0]["candidates"][0]["year"] == 1997
     assert epgimport.Importer(db).load("http://example.invalid/e.xml") == source  # повторная загрузка заменяет, не дублирует
     for bad in ("file:///etc/passwd", "http://127.0.0.1/x", "ftp://x/y"):
         try:

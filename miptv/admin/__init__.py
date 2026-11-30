@@ -827,6 +827,14 @@ def admin_routes(services):
     def epg_import_match(source: int, channel_id: str = Query(max_length=200)):
         return epgimport.match(db, source, channel_id)
 
+    class TitleList(BaseModel):
+        titles: list[str] = Field(default_factory=list, max_length=3000)
+
+    @api.post("/franchise/match")
+    def franchise_match_titles(body: TitleList):
+        """Список названий фильмов (из чата, с сайта) → что нашлось в нашей базе. Дальше канал создаётся как из EPG."""
+        return epgimport.match_titles(db, body.titles)
+
     @api.post("/epg-import/link")
     def epg_import_link(body: EpgLink):
         channel(body.channel)

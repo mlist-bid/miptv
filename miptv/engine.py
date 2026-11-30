@@ -387,6 +387,14 @@ class Channel:
                     self.discard(None, film, f"поток завис: плейлист не обновлялся {STALL_SECONDS} с" + self.errors_text())
                     misses += 1
                     offset += min(info.duration, elapsed) + 0.15
+                elif code == 0 and skip + elapsed < info.duration - 120 and crashes.get(film["id"], 0) < 3:
+                    # ffmpeg вышел «успешно», но фильм не досмотрен (его поток оборвался при обновлении или перезапуске панели
+                    # раньше сигнала остановки): это не конец фильма — продолжаем с этого места, иначе фильм считается показанным,
+                    # а программа (EPG) уезжает от эфира (30.11 «Американский пирог 3»: «сыгран» за 12 минут из 103)
+                    crashes[film["id"]] = crashes.get(film["id"], 0) + 1
+                    self.log(f"Поток «{film['title']}» закончился на {(skip + elapsed) // 60:.0f}-й минуте из {info.duration // 60:.0f} — продолжаю с этого места")
+                    self.schedule.suspend(self.id, current)
+                    offset += elapsed + 0.15
                 elif code == 0:
                     self.schedule.finish(self.id, current, "played")
                     misses = 0

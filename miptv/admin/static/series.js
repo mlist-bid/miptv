@@ -1,5 +1,5 @@
 import {action, api, bar, card, el, form, submit, table, tell} from './common.js';
-import {epgImportBox} from './epgimport.js';
+import {epgImportBox, listChannelBox} from './epgimport.js';
 
 const plural = (n, one, few, many) => {
   const mod10 = n % 10, mod100 = n % 100;
@@ -201,7 +201,7 @@ export async function franchisesView() {
   return {node: el('div', {className: 'stack'}, el('h1', {}, 'Кинофраншизы и свои списки'),
     card(el('p', {className: 'muted'}, 'Здесь собираются каналы из своих списков фильмов: ищете в базе (по названию, актёру, режиссёру, году, жанру, рейтингу), расставляете порядок — канал идёт строго по нему и по кругу. ' +
       'Незавершённые списки лежат в «Заготовках» и не пропадают. Дополнять уже созданные каналы можно здесь же или на странице канала.')),
-    epgImportBox().node, franchiseBox().node)};
+    listChannelBox().node, epgImportBox().node, franchiseBox().node)};
 }
 
 // На странице канала-сериала: найти сериалы и добавить отмеченное в конец этого канала.

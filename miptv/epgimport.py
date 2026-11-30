@@ -280,6 +280,16 @@ class Importer:
 def match(database, source, channel):
     """Сопоставляет фильмы EPG-канала с каталогом. Возвращает список по порядку первого показа."""
     rows = database.all("SELECT title,start FROM epg_films WHERE source=? AND channel_id=? ORDER BY start", (source, channel))
+    return match_rows(database, rows)
+
+
+def match_titles(database, titles):
+    """То же сопоставление для списка названий (по одному на строку, год можно писать в скобках): список из чата, сайта и т. п."""
+    clean = [str(t).strip()[:200] for t in titles if str(t).strip()]
+    return match_rows(database, [{"title": t, "start": float(i)} for i, t in enumerate(clean)])
+
+
+def match_rows(database, rows):
     index = {}
     for film in database.all("SELECT id,title,original_title,year,minutes,category FROM films WHERE missing=0 AND series IS NULL AND COALESCE(suitable,1)=1"):
         keys = {norm(film["title"]), norm(film["original_title"])}

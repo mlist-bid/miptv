@@ -384,3 +384,71 @@ function addSource(channel, repaint) {
     el('p', {className: 'muted'}, 'Просмотр ничего не сохраняет. Когда решите — «Сохранить источник» (дальше фильмы добавляются сами по расписанию):'),
     bar(action('Сохранить источник', () => save(false), true), action('Сохранить и добавить фильмы сейчас', () => save(true))));
 }
+
+
+// «Канал из списка»: вставили названия фильмов (список из чата с Claude, с сайта, из файла) → нашлись в базе → новый канал
+// (не запущен, название можно поменять) или добавление в уже созданный канал-франшизу.
+export function listChannelBox() {
+  const text = el('textarea', {rows: 8, placeholder: 'Названия фильмов, по одному в строке. Год можно в скобках: Матрица (1999)', maxlength: 200000});
+  const nameInput = el('input', {value: 'Канал от Claude', maxlength: 120, autocomplete: 'off'});
+  const target = el('select', {});
+  const shuffleBox = el('input', {type: 'checkbox'});
+  const startBox = el('input', {type: 'checkbox'});
+  const summary = el('p', {className: 'muted'});
+  const list = el('div', {className: 'stack'});
+  let lines = [];
+  const fillTargets = async () => {
+    const channels = await api('/franchise/channels');
+    target.replaceChildren(el('option', {value: ''}, '+ Новый канал'), ...channels.map(item => el('option', {value: item.id}, 'Добавить в канал: ' + item.name)));
+    nameInput.hidden = !!target.value;
+  };
+  target.addEventListener('change', () => { nameInput.hidden = !!target.value; });
+  const paint = () => {
+    const found = lines.filter(line => line.item.status === 'found').length;
+    const unsure = lines.filter(line => ['ambiguous', 'similar'].includes(line.item.status)).length;
+    const none = lines.filter(line => line.item.status === 'none').length;
+    summary.textContent = `В списке: ${lines.length}. Нашлось точно: ${found}, надо выбрать вариант: ${unsure}, нет в базе: ${none}. Отмечено: ${lines.filter(line => line.box.checked).length}.`;
+    list.replaceChildren(...lines.map(line => el('div', {className: 'stack found-row'},
+      el('label', {}, line.box, ' ' + line.item.title),
+      line.item.status === 'none' ? el('span', {className: 'muted'}, 'В вашей базе не найден') : line.pick)));
+  };
+  const search = async () => {
+    const titles = text.value.split(/\r?\n/).map(line => line.replace(/^\s*(?:\d+[.)]\s*|[-•*]\s*)/, '').trim()).filter(Boolean);
+    if (!titles.length) throw new Error('Вставьте список названий');
+    summary.textContent = 'Ищу фильмы в базе…';
+    const found = await api('/franchise/match', 'POST', {titles});
+    lines = found.map(item => {
+      const pick = el('select', {}, ...(item.status === 'ambiguous' || item.status === 'similar' ? [el('option', {value: ''}, '— выберите нужный фильм —')] : []),
+        ...item.candidates.map(film => el('option', {value: film.id}, `${film.year || '—'} · ${film.title}`)));
+      if (item.status === 'found') pick.value = String(item.candidates[0].id);
+      const box = el('input', {type: 'checkbox', checked: item.status === 'found', disabled: item.status === 'none'});
+      pick.addEventListener('change', () => { box.checked = !!pick.value; paint(); });
+      box.addEventListener('change', paint);
+      return {item, pick, box};
+    });
+    await fillTargets();
+    paint();
+  };
+  const create = async () => {
+    const ids = [...new Set(lines.filter(line => line.box.checked && line.pick.value).map(line => Number(line.pick.value)))];
+    if (!ids.length) throw new Error('Нечего добавлять: отметьте фильмы');
+    if (target.value) {
+      await api('/channels/' + encodeURIComponent(target.value) + '/pool', 'POST', {film_ids: ids});
+      tell(`Добавлено фильмов: ${ids.length}. EPG канала пересоберётся через 2–3 минуты.`);
+    } else {
+      const name = nameInput.value.trim();
+      if (name.length < 2) throw new Error('Введите название канала');
+      await api('/franchise/channel', 'POST', {film_ids: ids, name, ordered: true, start: startBox.checked, shuffle: shuffleBox.checked});
+      tell(`Канал «${name}» создан (${ids.length} фильмов). ` + (startBox.checked ? 'Он запущен.' : 'Он не запущен: проверьте фильмы ниже и запустите.'));
+    }
+    await fillTargets();
+  };
+  return {node: card(el('h2', {}, 'Канал из списка (от Claude, с сайта, из файла)'),
+    el('p', {className: 'muted'}, 'Вставьте названия фильмов: список, который вам составил Claude, или скопированный с сайта. Они ищутся в вашей базе, нашедшиеся можно отметить и собрать из них канал. ' +
+      'Канал появится в списке «Кинофраншизы и свои списки»: название потом можно поменять, фильмы добавлять сюда же или из каталога.'),
+    text, bar(action('Найти фильмы в базе', search, true)), summary, list,
+    bar(target, nameInput),
+    el('label', {}, shuffleBox, ' Вперемешку (каждый фильм раз за круг), иначе по порядку списка'),
+    el('label', {}, startBox, ' Сразу запустить канал'),
+    bar(action('Создать канал / добавить отмеченное', create, true))), mount: null};
+}
