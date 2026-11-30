@@ -409,36 +409,27 @@ export function listChannelBox(options = {}) {
   target.addEventListener('change', () => { nameInput.hidden = !!target.value; });
   let have = new Set();   // фильмы, которые уже есть в этом канале (только когда блок открыт в карточке канала)
   const mark = id => have.has(Number(id));
+  // Каждое название из списка → группа одинаковых строк: найденный фильм, другие варианты и другие части. Зелёная только строка фильма, который уже в канале.
   const paint = () => {
-    for (const line of lines) {   // уже лежащие в канале фильмы отметить нельзя
-      const there = line.item.status !== 'none' && mark(line.pick.value);
-      if (there) { line.box.checked = false; line.box.disabled = true; } else line.box.disabled = line.item.status === 'none';
-      for (const x of line.extras) { x.box.disabled = mark(x.film.id); if (x.box.disabled) x.box.checked = false; }
+    for (const line of lines) for (const row of line.rows) {
+      row.box.disabled = mark(row.film.id);
+      if (row.box.disabled) row.box.checked = false;
     }
-    const found = lines.filter(line => line.item.status === 'found').length;
-    const unsure = lines.filter(line => ['ambiguous', 'similar'].includes(line.item.status)).length;
-    const none = lines.filter(line => line.item.status === 'none').length;
-    const already = lines.filter(line => line.item.status !== 'none' && mark(line.pick.value)).length;
-    const parts = lines.reduce((sum, line) => sum + line.extras.length, 0);
-    const picked = lines.filter(line => line.box.checked && !line.box.disabled).length + lines.reduce((sum, line) => sum + line.extras.filter(x => x.box.checked && !x.box.disabled).length, 0);
-    summary.textContent = `В списке: ${lines.length}. Нашлось точно: ${found}, надо выбрать вариант: ${unsure}, нет в базе: ${none}` + (own ? `, уже в канале: ${already}` : '') +
-      `. Других частей и версий найдено: ${parts}. Отмечено к добавлению: ${picked}.`;
-    list.replaceChildren(...lines.map(line => {
-      const there = line.item.status !== 'none' && mark(line.pick.value);
-      if (there) { line.box.checked = false; line.box.disabled = true; } else line.box.disabled = line.item.status === 'none';
-      return el('div', {className: 'stack found-row' + (there ? ' found-in' : '')},
-        el('label', {}, line.box, ' ' + line.item.title, there ? el('strong', {}, '  ✔ уже в канале') : null),
-        line.item.status === 'none' ? el('span', {className: 'muted'}, 'В вашей базе не найден') : line.pick,
-        ...(line.extras.length ? [el('div', {className: 'bar'}, el('span', {className: 'muted'}, `Другие части и версии: ${line.extras.length}`),
-          action('Отметить все', async () => { for (const x of line.extras) if (!x.box.disabled) x.box.checked = true; paint(); }),
-          action('Снять', async () => { for (const x of line.extras) x.box.checked = false; paint(); }))] : []),
-        ...line.extras.map(x => {
-          const exists = mark(x.film.id);
-          x.box.disabled = exists;
-          if (exists) x.box.checked = false;
-          return el('label', {className: exists ? 'found-in' : ''}, x.box, ` ${x.film.year || '—'} · ${x.film.title}`, exists ? el('strong', {}, '  ✔ уже в канале') : null);
-        }));
-    }));
+    const rows = lines.flatMap(line => line.rows);
+    const none = lines.filter(line => !line.item.candidates.length).length;
+    const present = rows.filter(row => mark(row.film.id)).length;
+    const picked = rows.filter(row => row.box.checked && !row.box.disabled).length;
+    summary.textContent = `Названий в списке: ${lines.length}, не найдено в базе: ${none}. Фильмов найдено: ${rows.length}` + (own ? `, из них уже в канале: ${present} (зелёные)` : '') +
+      `. Отмечено к добавлению: ${picked}.`;
+    list.replaceChildren(...lines.map(line => el('div', {className: 'stack'},
+      el('strong', {}, line.item.title), 
+      ...(line.item.candidates.length ? [] : [el('span', {className: 'muted'}, 'В вашей базе не найден')]),
+      ...(line.rows.length > 1 ? [el('div', {className: 'bar'},
+        action('Отметить все', async () => { for (const row of line.rows) if (!row.box.disabled) row.box.checked = true; paint(); }),
+        action('Снять', async () => { for (const row of line.rows) row.box.checked = false; paint(); }))] : []),
+      ...line.rows.map(row => el('label', {className: mark(row.film.id) ? 'found-row found-in' : 'found-row'}, row.box,
+        ` ${row.film.year || '—'} · ${row.film.title}`, el('span', {className: 'muted'}, row.kind ? ' · ' + row.kind : ''),
+        mark(row.film.id) ? el('strong', {}, '  ✔ уже в канале') : null)))));
   };
   const search = async () => {
     const titles = text.value.split(/\r?\n/).map(line => line.replace(/^\s*(?:\d+[.)]\s*|[-•*]\s*)/, '').trim()).filter(Boolean);
@@ -447,26 +438,21 @@ export function listChannelBox(options = {}) {
     const found = await api('/franchise/match', 'POST', {titles});
     have = own ? new Set(await api('/channels/' + encodeURIComponent(own) + '/pool-ids')) : new Set();
     lines = found.map(item => {
-      const pick = el('select', {}, ...(item.status === 'ambiguous' || item.status === 'similar' ? [el('option', {value: ''}, '— выберите нужный фильм —')] : []),
-        ...item.candidates.map(film => el('option', {value: film.id}, `${film.year || '—'} · ${film.title}` + (mark(film.id) ? ' · ✔ уже в канале' : ''))));
-      if (item.status === 'found') pick.value = String(item.candidates[0].id);
-      const box = el('input', {type: 'checkbox', checked: item.status === 'found', disabled: item.status === 'none'});
-      const extras = (item.related || []).map(film => {
-        const check = el('input', {type: 'checkbox'});
-        check.addEventListener('change', paint);
-        return {film, box: check};
-      });
-      pick.addEventListener('change', () => { box.checked = !!pick.value; paint(); });
-      box.addEventListener('change', paint);
-      return {item, pick, box, extras};
+      const make = (film, kind, checked) => {
+        const box = el('input', {type: 'checkbox', checked});
+        box.addEventListener('change', paint);
+        return {film, kind, box};
+      };
+      const exact = item.status === 'found';
+      const rows = [...item.candidates.map(film => make(film, exact ? '' : item.status === 'similar' ? 'похожее название' : 'вариант', exact)),
+        ...(item.related || []).map(film => make(film, 'другая часть или версия', false))];
+      return {item, rows};
     });
     await fillTargets();
     paint();
   };
   const create = async () => {
-    const ids = [...new Set(lines.flatMap(line => [
-      ...(line.box.checked && !line.box.disabled && line.pick.value ? [Number(line.pick.value)] : []),
-      ...line.extras.filter(x => x.box.checked && !x.box.disabled).map(x => x.film.id)]))];
+    const ids = [...new Set(lines.flatMap(line => line.rows.filter(row => row.box.checked && !row.box.disabled).map(row => row.film.id)))];
     if (!ids.length) throw new Error('Нечего добавлять: отметьте фильмы');
     if (own) {
       const done = await api('/channels/' + encodeURIComponent(own) + '/pool', 'POST', {film_ids: ids, place: placeSelect.value});
