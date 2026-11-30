@@ -958,6 +958,20 @@ def admin_routes(services):
         refresh_epg()
         return {"manual": bool(rules.get("manual_only"))}
 
+    @api.get("/channels/{channel_id}/order")
+    def channel_order(channel_id: str, ids: str = Query("", max_length=4000), head: int = Query(12, ge=0, le=100)):
+        """Порядок фильмов канала так, как они идут в списке: начало, конец и места выбранных фильмов (ids через запятую)."""
+        record = channel(channel_id)
+        rules = json.loads(record["rules"])
+        with db.read() as connection:
+            order = [row["id"] for row in Schedule.pool(connection, channel_id, rules)]
+        wanted = [int(x) for x in ids.split(",") if x.strip().isdigit()][:200]
+        show = list(dict.fromkeys(order[:head] + order[-head:] + [i for i in wanted if i in order])) if head else [i for i in wanted if i in order]
+        names = {row["id"]: row for row in db.all("SELECT id,title,year FROM films WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(show),))}
+        place = {film_id: n for n, film_id in enumerate(order, 1)}
+        items = [{"n": place[i], "id": i, "title": names[i]["title"], "year": names[i]["year"]} for i in sorted(show, key=place.get) if i in names]
+        return {"total": len(order), "shuffle": bool(rules.get("shuffle", True)) and not rules.get("sequential"), "items": items}
+
     @api.get("/channels/{channel_id}/pool-ids")
     def channel_pool_ids(channel_id: str):
         record = channel(channel_id)

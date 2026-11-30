@@ -601,6 +601,8 @@ def test_new_films_distribution_and_insert_after(authorized, services, stalker):
     with services.db.read() as conn:
         assert [r["id"] for r in Schedule.pool(conn, "own", rules)][-2:] == [ids["Первый"], ids["Четвёртый"]]   # Четвёртый привязан после Первого
     client.post("/api/admin/channels/own/pool", headers=headers, json={"film_ids": [ids["Второй"]], "place": "shuffle"})
+    order_info = client.get(f"/api/admin/channels/own/order?ids={ids['Первый']}").json()
+    assert order_info["total"] == 4 and order_info["shuffle"] is False and any(i["id"] == ids["Первый"] for i in order_info["items"])
     done = client.post("/api/admin/channels/own/shuffle-list", headers=headers).json()
     assert done == {"manual": True}
     with services.db.read() as conn:

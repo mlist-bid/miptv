@@ -157,12 +157,15 @@ export function channelForm(item, {info, deviceOptions, busyMacs = 0, saved, clo
   const own_films = item.id && own && ownFilms ? el('details', {open: true, className: 'filters'}, el('summary', {}, 'Свои фильмы: добавить в список канала'),
     franchiseBox({channel: item, onAdded: async () => { tell('Фильмы добавлены в канал'); recount(); }}).node) : null;
   // Добавить фильмы списком (от Claude, с сайта, из файла) в ЛЮБОЙ канал: в начало, в конец или вперемешку; и перемешать весь список
+  const listPart = item.id ? listChannelBox({channel: item.id, onDone: async () => recount()}) : null;
   const listBlock = item.id ? el('details', {open: true, className: 'filters'}, el('summary', {}, 'Добавить фильмы списком (в начало, в конец или вперемешку)'),
-    listChannelBox({channel: item.id, onDone: async () => recount()}).node,
+    listPart.node,
     bar(action('Перемешать весь список', async () => {
       const done = await api('/channels/' + encodeURIComponent(item.id) + '/shuffle-list', 'POST');
-      tell(done.manual ? 'Список перемешан: новый порядок сохранён, EPG пересоберётся через 2–3 минуты.' : 'Канал теперь играет вперемешку (каждый круг в новом порядке).');
+      const note = done.manual ? 'Список перемешан: новый порядок сохранён.' : 'Канал теперь играет вперемешку (каждый круг в новом порядке).';
+      tell(note + ' EPG пересоберётся через 2–3 минуты.');
       recount();
+      await listPart.showOrder([], note);
     }))) : null;
   const sources = item.id ? epgAutoCard(item) : null;
   const composition = item.id ? compositionBox({channel: item, onChanged: async () => recount()}).node : null;

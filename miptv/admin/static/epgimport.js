@@ -399,7 +399,28 @@ export function listChannelBox(options = {}) {
     el('option', {value: 'shuffle'}, 'Вставить вперемешку по всему списку'));
   const summary = el('p', {className: 'muted'});
   const list = el('div', {className: 'stack'});
+  const orderBox = el('div', {className: 'stack'});
   let lines = [];
+  // Порядок фильмов канала после изменения: начало и конец списка и места выбранных фильмов (видно, что добавилось и куда встало)
+  const showOrder = async (ids = [], note = '') => {
+    if (!own) return;
+    const found = await api('/channels/' + encodeURIComponent(own) + '/order?ids=' + ids.join(','));
+    const mine = new Set(ids);
+    const rows = [];
+    let last = 0;
+    for (const item of found.items) {
+      if (last && item.n - last > 1) rows.push(el('div', {className: 'muted'}, `… (ещё ${item.n - last - 1})`));
+      rows.push(el('div', {className: 'found-row' + (mine.has(item.id) ? ' found-in' : '')},
+        el('strong', {}, '№ ' + item.n), ` · ${item.title}${item.year ? ' (' + item.year + ')' : ''}`, mine.has(item.id) ? el('strong', {}, '  ← ваш фильм') : null));
+      last = item.n;
+    }
+    orderBox.replaceChildren(el('h3', {}, 'Список канала (порядок фильмов)'),
+      el('p', {}, (note ? note + ' ' : '') + `Всего в списке: ${found.total}. Всё сохранено сразу, кнопка «Сохранить» не нужна.`),
+      ...(found.shuffle ? [el('p', {className: 'bad'}, 'У канала включено «Перемешивать»: он играет вперемешку, каждый круг в новом порядке, поэтому место «в начало» или «в конец» не определяет, когда фильм сыграет. ' +
+        'Чтобы канал шёл строго по этому списку, снимите галочку «Перемешивать» в настройках канала выше и нажмите «Сохранить».')] : []),
+      ...rows);
+    orderBox.scrollIntoView({block: 'nearest'});
+  };
   const fillTargets = async () => {
     if (own) return;
     const channels = await api('/franchise/channels');
@@ -453,10 +474,12 @@ export function listChannelBox(options = {}) {
     if (!ids.length) throw new Error('Нечего добавлять: отметьте фильмы');
     if (own) {
       const done = await api('/channels/' + encodeURIComponent(own) + '/pool', 'POST', {film_ids: ids, place: placeSelect.value});
-      tell(`Добавлено новых фильмов: ${done.added}` + (done.moved ? `, переставлено уже имевшихся: ${done.moved}` : '') + '. EPG канала пересоберётся через 2–3 минуты.');
+      const text2 = `Добавлено новых фильмов: ${done.added}` + (done.moved ? `, переставлено уже имевшихся: ${done.moved}` : '') + '.';
+      tell(text2 + ' EPG канала пересоберётся через 2–3 минуты.');
       if (options.onDone) await options.onDone();
       have = new Set(await api('/channels/' + encodeURIComponent(own) + '/pool-ids'));
       paint();
+      await showOrder(ids, text2);
       return;
     }
     if (target.value) {
@@ -478,6 +501,6 @@ export function listChannelBox(options = {}) {
   const tailParts = own ? [bar(placeSelect), bar(action('Добавить отмеченное в этот канал', create, true))]
     : [bar(target, nameInput), el('label', {}, shuffleBox, ' Вперемешку (каждый фильм раз за круг), иначе по порядку списка'),
       el('label', {}, startBox, ' Сразу запустить канал'), bar(action('Создать канал / добавить отмеченное', create, true))];
-  const body = [...head, text, bar(action('Найти фильмы в базе', search, true)), summary, list, ...tailParts];
-  return {node: own ? el('div', {className: 'stack'}, ...body) : card(...body), mount: null};
+  const body = [...head, text, bar(action('Найти фильмы в базе', search, true)), summary, list, ...tailParts, orderBox];
+  return {node: own ? el('div', {className: 'stack'}, ...body) : card(...body), mount: null, showOrder};
 }
