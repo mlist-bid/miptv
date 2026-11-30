@@ -327,7 +327,8 @@ class Channel:
                                 self.early_mux = {}
                                 mux_died = False
                                 self.log(f"«{film['title']}» не принимается в эфир (мультиплексор падает сразу после старта) — пропускаю" + self.errors_text())
-                        raise MediaError("HLS-мультиплексор завершился")
+                        # с причиной (хвост ffmpeg): 30.11 ночью причина обрывов осталась неизвестной, журнал ffmpeg перезаписывается
+                        raise MediaError("HLS-мультиплексор завершился" + self.errors_text())
                     if film["film_id"] in self.skip_ids:
                         removed = True
                         end_process(process)
