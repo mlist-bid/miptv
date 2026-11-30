@@ -2,6 +2,7 @@ from hashlib import md5
 from hmac import compare_digest
 from ipaddress import ip_network
 import json
+import random
 import os
 import re
 from pathlib import Path
@@ -57,6 +58,7 @@ class PoolInput(BaseModel):
     film_ids: list[int] = Field(default_factory=list, max_length=5000)
     source: str = Field(default="", max_length=64)
     after: int | None = None   # канал-сериал: вставить фильмы после этой серии (id фильма-серии)
+    place: Literal["end", "start", "shuffle"] = "end"   # куда встают добавленные: в конец, в начало или вперемешку со всем списком
 
 
 class ChannelInput(BaseModel):
@@ -376,14 +378,36 @@ def admin_routes(services):
                 ids = [row["id"] for row in Schedule.pool(conn, body.source, json.loads(source["rules"]))]
             else:
                 ids = body.film_ids
-            start = conn.execute("SELECT COALESCE(MAX(position),0) FROM channel_films WHERE channel=?", (channel_id,)).fetchone()[0]
+            ids = [i for i in dict.fromkeys(ids) if conn.execute("SELECT 1 FROM films WHERE id=? AND missing=0", (i,)).fetchone()]
             added = 0
-            for film_id in ids:
-                if not conn.execute("SELECT 1 FROM films WHERE id=? AND missing=0", (film_id,)).fetchone():
-                    continue
-                start += 1
-                added += conn.execute("INSERT OR IGNORE INTO channel_films(channel,film_id,position,after_film) VALUES(?,?,?,?)",
-                                      (channel_id, film_id, start, body.after)).rowcount
+            if body.place == "start" and ids:
+                low = min(0, conn.execute("SELECT COALESCE(MIN(position),0) FROM channel_films WHERE channel=?", (channel_id,)).fetchone()[0])
+                for index, film_id in enumerate(ids):
+                    place = low - len(ids) + index
+                    if conn.execute("UPDATE channel_films SET position=?,after_film=? WHERE channel=? AND film_id=?", (place, body.after, channel_id, film_id)).rowcount:
+                        continue
+                    added += conn.execute("INSERT OR IGNORE INTO channel_films(channel,film_id,position,after_film) VALUES(?,?,?,?)", (channel_id, film_id, place, body.after)).rowcount
+            elif body.place == "shuffle" and ids:
+                rules = json.loads(channel(channel_id)["rules"])
+                have = [row["id"] for row in Schedule.pool(conn, channel_id, rules)] if rules.get("manual_only") else \
+                    [row[0] for row in conn.execute("SELECT film_id FROM channel_films WHERE channel=? ORDER BY position", (channel_id,))]
+                new = [i for i in ids if i not in have]
+                added = len(new)
+                order = [i for i in have if i not in ids]
+                for film_id in new:
+                    order.insert(random.randint(0, len(order)), film_id)
+                for film_id in ids:
+                    if film_id in have and film_id not in order:
+                        order.insert(random.randint(0, len(order)), film_id)
+                conn.execute("DELETE FROM channel_films WHERE channel=?", (channel_id,))
+                for place, film_id in enumerate(order, 1):
+                    conn.execute("INSERT INTO channel_films(channel,film_id,position,after_film) VALUES(?,?,?,NULL)", (channel_id, film_id, place))
+            else:
+                start = conn.execute("SELECT COALESCE(MAX(position),0) FROM channel_films WHERE channel=?", (channel_id,)).fetchone()[0]
+                for film_id in ids:
+                    start += 1
+                    added += conn.execute("INSERT OR IGNORE INTO channel_films(channel,film_id,position,after_film) VALUES(?,?,?,?)",
+                                          (channel_id, film_id, start, body.after)).rowcount
             queue.invalidate_auto(channel_id, conn, "добавлены фильмы")
         refresh_epg()
         return {"added": added}
@@ -912,6 +936,26 @@ def admin_routes(services):
             queue.invalidate_auto(channel_id, conn, "список перемешан заново")
         refresh_epg()
         return {"ok": True}
+
+    @api.post("/channels/{channel_id}/shuffle-list")
+    def channel_shuffle_list(channel_id: str):
+        """Перемешать весь список канала. Канал со своим списком — порядок списка меняется навсегда; канал по правилам
+        начинает играть вперемешку (каждый круг в новом порядке)."""
+        record = channel(channel_id)
+        rules = json.loads(record["rules"])
+        with db.write() as conn:
+            if rules.get("manual_only"):
+                order = [row["id"] for row in Schedule.pool(conn, channel_id, rules)]
+                random.shuffle(order)
+                conn.execute("DELETE FROM channel_films WHERE channel=?", (channel_id,))
+                for place, film_id in enumerate(order, 1):
+                    conn.execute("INSERT INTO channel_films(channel,film_id,position,after_film) VALUES(?,?,?,NULL)", (channel_id, film_id, place))
+            else:
+                rules["shuffle"] = True
+                conn.execute("UPDATE channels SET rules=? WHERE id=?", (json.dumps(rules, ensure_ascii=False), channel_id))
+            queue.invalidate_auto(channel_id, conn, "список перемешан")
+        refresh_epg()
+        return {"manual": bool(rules.get("manual_only"))}
 
     @api.get("/channels/{channel_id}/pool-ids")
     def channel_pool_ids(channel_id: str):

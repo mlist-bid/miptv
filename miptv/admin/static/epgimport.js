@@ -388,16 +388,20 @@ function addSource(channel, repaint) {
 
 // «Канал из списка»: вставили названия фильмов (список из чата с Claude, с сайта, из файла) → нашлись в базе → новый канал
 // (не запущен, название можно поменять) или добавление в уже созданный канал-франшизу.
-export function listChannelBox() {
+export function listChannelBox(options = {}) {
+  const own = options.channel || null;   // задан — блок встроен в карточку канала: добавляет фильмы именно в него
   const text = el('textarea', {rows: 8, placeholder: 'Названия фильмов, по одному в строке. Год можно в скобках: Матрица (1999)', maxlength: 200000});
   const nameInput = el('input', {value: 'Канал от Claude', maxlength: 120, autocomplete: 'off'});
   const target = el('select', {});
   const shuffleBox = el('input', {type: 'checkbox'});
   const startBox = el('input', {type: 'checkbox'});
+  const placeSelect = el('select', {}, el('option', {value: 'end'}, 'Добавить в конец списка'), el('option', {value: 'start'}, 'Добавить в начало списка'),
+    el('option', {value: 'shuffle'}, 'Вставить вперемешку по всему списку'));
   const summary = el('p', {className: 'muted'});
   const list = el('div', {className: 'stack'});
   let lines = [];
   const fillTargets = async () => {
+    if (own) return;
     const channels = await api('/franchise/channels');
     target.replaceChildren(el('option', {value: ''}, '+ Новый канал'), ...channels.map(item => el('option', {value: item.id}, 'Добавить в канал: ' + item.name)));
     nameInput.hidden = !!target.value;
@@ -432,7 +436,11 @@ export function listChannelBox() {
   const create = async () => {
     const ids = [...new Set(lines.filter(line => line.box.checked && line.pick.value).map(line => Number(line.pick.value)))];
     if (!ids.length) throw new Error('Нечего добавлять: отметьте фильмы');
-    if (target.value) {
+    if (own) {
+      const done = await api('/channels/' + encodeURIComponent(own) + '/pool', 'POST', {film_ids: ids, place: placeSelect.value});
+      tell(`Добавлено новых фильмов: ${done.added} (из отмеченных ${ids.length}). EPG канала пересоберётся через 2–3 минуты.`);
+      if (options.onDone) await options.onDone();
+    } else if (target.value) {
       await api('/channels/' + encodeURIComponent(target.value) + '/pool', 'POST', {film_ids: ids});
       tell(`Добавлено фильмов: ${ids.length}. EPG канала пересоберётся через 2–3 минуты.`);
     } else {
@@ -443,12 +451,14 @@ export function listChannelBox() {
     }
     await fillTargets();
   };
-  return {node: card(el('h2', {}, 'Канал из списка (от Claude, с сайта, из файла)'),
+  const head = own ? [el('h3', {}, 'Добавить фильмы списком'),
+    el('p', {className: 'muted'}, 'Вставьте названия фильмов (список от Claude, с сайта, из файла): они найдутся в вашей базе. Отметьте нужные и выберите, куда их поставить: в начало, в конец или вперемешку со всем списком.')]
+    : [el('h2', {}, 'Канал из списка (от Claude, с сайта, из файла)'),
     el('p', {className: 'muted'}, 'Вставьте названия фильмов: список, который вам составил Claude, или скопированный с сайта. Они ищутся в вашей базе, нашедшиеся можно отметить и собрать из них канал. ' +
-      'Канал появится в списке «Кинофраншизы и свои списки»: название потом можно поменять, фильмы добавлять сюда же или из каталога.'),
-    text, bar(action('Найти фильмы в базе', search, true)), summary, list,
-    bar(target, nameInput),
-    el('label', {}, shuffleBox, ' Вперемешку (каждый фильм раз за круг), иначе по порядку списка'),
-    el('label', {}, startBox, ' Сразу запустить канал'),
-    bar(action('Создать канал / добавить отмеченное', create, true))), mount: null};
+      'Канал появится в списке «Кинофраншизы и свои списки»: название потом можно поменять, фильмы добавлять сюда же или из каталога.')];
+  const tailParts = own ? [bar(placeSelect), bar(action('Добавить отмеченное в этот канал', create, true))]
+    : [bar(target, nameInput), el('label', {}, shuffleBox, ' Вперемешку (каждый фильм раз за круг), иначе по порядку списка'),
+      el('label', {}, startBox, ' Сразу запустить канал'), bar(action('Создать канал / добавить отмеченное', create, true))];
+  const body = [...head, text, bar(action('Найти фильмы в базе', search, true)), summary, list, ...tailParts];
+  return {node: own ? el('div', {className: 'stack'}, ...body) : card(...body), mount: null};
 }

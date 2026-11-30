@@ -1,5 +1,5 @@
 import {compositionBox, filmIntoSeriesBox, franchiseBox, seriesAddBox} from './series.js';
-import {epgAutoCard} from './epgimport.js';
+import {epgAutoCard, listChannelBox} from './epgimport.js';
 import {action, api, bar, card, check, copy, displayTime, el, field, form, grid, select, states, submit, table, tell, upload} from './common.js';
 
 const keysOfRules = ['min_year', 'max_year', 'min_minutes', 'max_minutes', 'min_rating', 'max_rating'];
@@ -349,7 +349,13 @@ export async function channelPage(id, reload) {
         const result = await api(channelPath(id) + '/pool', 'POST', {source: importSelect.value});
         tell('Добавлено фильмов: ' + result.added);
         await paintPool();
-      }), poolSearch), poolBox, seasonsBox);
+      }), poolSearch),
+    listChannelBox({channel: id, onDone: paintPool}).node,
+    bar(action('Перемешать весь список', async () => {
+      const done = await api(channelPath(id) + '/shuffle-list', 'POST');
+      tell(done.manual ? 'Список перемешан: новый порядок сохранён, EPG пересоберётся через 2–3 минуты.' : 'Канал теперь играет вперемешку (каждый круг в новом порядке).');
+      await paintPool();
+    })), poolBox, seasonsBox);
   const control = key => action(controlLabels[key], async () => {
     const result = await api(channelPath(id) + '/control/' + key, 'POST');
     item = {...item, ...result};

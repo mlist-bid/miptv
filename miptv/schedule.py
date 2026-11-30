@@ -92,10 +92,17 @@ class Schedule:
     @classmethod
     def pool(cls, db, channel, rules):
         """Все фильмы канала: отбор по правилам + свои фильмы, добавленные вручную. «Только мои» — без отбора."""
-        found = {} if rules.get("manual_only") else {row["id"]: row for row in cls.rules_candidates(db, rules)}
-        for row in db.execute(
-            """SELECT f.id,f.minutes FROM channel_films c JOIN films f ON f.id=c.film_id
-               WHERE c.channel=? AND f.missing=0 AND COALESCE(f.suitable,1)=1 ORDER BY c.position,f.folded_title""", (channel,)).fetchall():
+        extras = db.execute(
+            """SELECT f.id,f.minutes,c.position FROM channel_films c JOIN films f ON f.id=c.film_id
+               WHERE c.channel=? AND f.missing=0 AND COALESCE(f.suitable,1)=1 ORDER BY c.position,f.folded_title""", (channel,)).fetchall()
+        found = {}
+        for row in extras:
+            if row["position"] < 0:   # «в начало списка»: свои фильмы с отрицательным местом идут раньше отбора по правилам
+                found.setdefault(row["id"], row)
+        if not rules.get("manual_only"):
+            for row in cls.rules_candidates(db, rules):
+                found.setdefault(row["id"], row)
+        for row in extras:
             found.setdefault(row["id"], row)
         for (gone,) in db.execute("SELECT e.film_id FROM channel_exclude e WHERE e.channel=? AND NOT EXISTS "
                                  "(SELECT 1 FROM channel_films c WHERE c.channel=e.channel AND c.film_id=e.film_id)", (channel,)).fetchall():
