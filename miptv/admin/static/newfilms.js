@@ -35,12 +35,24 @@ export function recentFilmsCard() {
         el('div', {}, film.channels.length ? '→ попал в: ' + film.channels.map(item => item.name).join(', ') : 'в каналы по правилам не попал (или ещё не распределён)'));
     }));
     // Предложения новых каналов: фильмы без канала по основному жанру
+    // Фильмы из категорий без своего канала («Кино для взрослых» и т.п.): один канал на всю категорию
+    const byCategory = new Map();
+    for (const film of free) byCategory.set(film.category, [...(byCategory.get(film.category) || []), film]);
+    const lonely = [...byCategory.entries()].filter(([category]) => category && category !== 'Мировое кино');
+    const lonelyIds = new Set(lonely.flatMap(([, items]) => items.map(item => item.id)));
     const groups = new Map();
-    for (const film of free) {
+    for (const film of free.filter(item => !lonelyIds.has(item.id))) {
       const genre = (film.genres || 'Разное').split(',')[0].trim();
       groups.set(genre, [...(groups.get(genre) || []), film]);
     }
-    suggest.replaceChildren(...(groups.size ? [el('h3', {}, 'Можно создать новые каналы из фильмов, которым не нашлось канала'),
+    const categoryBars = lonely.map(([category, items]) => el('div', {className: 'bar'},
+      el('span', {}, `Категория «${category}» без своего канала: ${items.length}`),
+      action(`Создать канал «${category} (всё)»`, async () => {
+        await api('/channels/preset-category', 'POST', {category});
+        tell(`Канал «${category} (всё)» создан. Он не запущен: проверьте и запустите в «ТВ-кинозалах».`);
+        await paint();
+      })));
+    suggest.replaceChildren(...categoryBars, ...(groups.size ? [el('h3', {}, 'Можно создать новые каналы из фильмов, которым не нашлось канала'),
       ...[...groups.entries()].map(([genre, items]) => el('div', {className: 'bar'},
         el('span', {}, `${genre}: ${items.length}`),
         action(`Создать канал «ShowTime ${genre}»`, async () => {
