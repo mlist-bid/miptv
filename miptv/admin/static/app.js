@@ -44,7 +44,7 @@ async function channelView() {
   const paintEpg = () => {
     epgTotal.dataset.state = epg.error ? 'late' : epg.all_at ? 'done' : 'wait';
     epgTotal.textContent = epg.error ? '✗ Общий EPG: ошибка пересборки — ' + epg.error
-      : epg.all_at ? '✓ Общий EPG обновлён ' + epgTime(epg.all_at) : 'Общий EPG: ещё не собран';
+      : epg.all_at ? '✓ EPG в панели обновлён ' + epgTime(epg.all_at) : 'Общий EPG: ещё не собран';
     rows.forEach(row => paintEpgRow(row));
   };
   function paintEpgRow(row) {
@@ -162,14 +162,14 @@ async function channelView() {
         String(s.channels) + (s.assigned !== s.channels ? ' (назначено ' + s.assigned + ')' : ''),
         s.ours_cpu != null ? (s.ours_cpu / 100).toFixed(1) + ' ядра' + (s.per_channel ? ' · ≈' + s.per_channel + '% ядра на канал' : '') : '—',
         key === 'stalker' ? (!s.ready ? 'не подключён' : !s.online ? 'нет связи' : 'подключён · можно до ' + s.limit_cores + ' ядер') : 'этот сервер'];
-      serversBox.replaceChildren(el('h2', {}, 'Серверы эфира'),
+      serversBox.replaceChildren(...[el('h2', {}, 'Серверы эфира'),
         el('p', {className: 'muted'}, 'Тяжёлая часть эфира каждого канала (чтение фильма и звук) идёт на своём сервере. На «Сталкере» наши каналы работают в отдельном срезе с потолком ядер и низким приоритетом — портал всегда получает своё. Ссылки на потоки не меняются. «Каналов сейчас» — где каналы идут на самом деле.'),
         table(['Сервер', 'Загрузка процессора', 'Ядер', 'Нагрузка 1/5/15 мин', 'Каналов сейчас', 'Наши каналы берут', 'Состояние'],
           [line('operator', data.operator), line('stalker', data.stalker)]),
         data.tips.length ? el('ul', {className: 'stack'}, data.tips.map(tip => el('li', {}, tip))) : null,
         data.stalker.failing.length ? el('p', {className: 'bad'}, 'Не идут на «Сталкере»: ' + data.stalker.failing.map(f => (rows.get(f.id)?.item.name || f.id)).join(', ')) : null,
         el('p', {className: 'muted'}, 'Перенос — сразу: текущий фильм продолжается с того же места на новом сервере, пауза 1–3 секунды, как на стыке фильмов. Обновляется само раз в 15 секунд.'),
-        bar(action('Перенести каналы…', () => moveDialog(data), true)));
+        bar(action('Перенести каналы…', () => moveDialog(data), true))].filter(Boolean));
     } catch (error) { serversBox.replaceChildren(el('h2', {}, 'Серверы эфира'), el('p', {className: 'bad'}, error.message)); }
   };
   const moveDialog = data => dialog('Перенести каналы на другой сервер', close => {
