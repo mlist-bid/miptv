@@ -37,6 +37,9 @@ def reflow(db, channel, now):
     return cursor
 
 
+MOVED_TO_END = 1_000_000   # место в channel_films от этого числа — фильм поставлен «в конец списка» вручную
+
+
 class Schedule:
     def __init__(self, database, clock=time):
         self.db, self.clock = database, clock
@@ -96,13 +99,19 @@ class Schedule:
             """SELECT f.id,f.minutes,c.position FROM channel_films c JOIN films f ON f.id=c.film_id
                WHERE c.channel=? AND f.missing=0 AND COALESCE(f.suitable,1)=1 ORDER BY c.position,f.folded_title""", (channel,)).fetchall()
         found = {}
+        tail = [row for row in extras if row["position"] >= MOVED_TO_END]
+        gone_to_end = {row["id"] for row in tail}
         for row in extras:
             if row["position"] < 0:   # «в начало списка»: свои фильмы с отрицательным местом идут раньше отбора по правилам
                 found.setdefault(row["id"], row)
         if not rules.get("manual_only"):
             for row in cls.rules_candidates(db, rules):
-                found.setdefault(row["id"], row)
+                if row["id"] not in gone_to_end:
+                    found.setdefault(row["id"], row)
         for row in extras:
+            if row["position"] < MOVED_TO_END:
+                found.setdefault(row["id"], row)
+        for row in tail:   # «в конец списка»: переставленные в конец, даже если подходят и под правила
             found.setdefault(row["id"], row)
         for (gone,) in db.execute("SELECT e.film_id FROM channel_exclude e WHERE e.channel=? AND NOT EXISTS "
                                  "(SELECT 1 FROM channel_films c WHERE c.channel=e.channel AND c.film_id=e.film_id)", (channel,)).fetchall():

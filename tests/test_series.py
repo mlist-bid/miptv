@@ -593,9 +593,13 @@ def test_new_films_distribution_and_insert_after(authorized, services, stalker):
         order = [r["id"] for r in Schedule.pool(conn, "own", rules)]
     assert order == [ids["Первый"], ids["Четвёртый"], ids["Второй"], ids["Третий"]]
     # «в начало списка», «вперемешку» и «перемешать весь список» для канала со своим списком
-    client.post("/api/admin/channels/own/pool", headers=headers, json={"film_ids": [ids["Третий"]], "place": "start"})
+    answer = client.post("/api/admin/channels/own/pool", headers=headers, json={"film_ids": [ids["Третий"]], "place": "start"}).json()
+    assert answer == {"added": 0, "moved": 1}          # фильм уже был в канале: переставлен, а не добавлен второй раз
     with services.db.read() as conn:
         assert [r["id"] for r in Schedule.pool(conn, "own", rules)] == [ids["Третий"], ids["Первый"], ids["Четвёртый"], ids["Второй"]]
+    client.post("/api/admin/channels/own/pool", headers=headers, json={"film_ids": [ids["Первый"]], "place": "end"})
+    with services.db.read() as conn:
+        assert [r["id"] for r in Schedule.pool(conn, "own", rules)][-2:] == [ids["Первый"], ids["Четвёртый"]]   # Четвёртый привязан после Первого
     client.post("/api/admin/channels/own/pool", headers=headers, json={"film_ids": [ids["Второй"]], "place": "shuffle"})
     done = client.post("/api/admin/channels/own/shuffle-list", headers=headers).json()
     assert done == {"manual": True}

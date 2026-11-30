@@ -411,25 +411,22 @@ export function listChannelBox(options = {}) {
   const mark = id => have.has(Number(id));
   // Каждое название из списка → группа одинаковых строк: найденный фильм, другие варианты и другие части. Зелёная только строка фильма, который уже в канале.
   const paint = () => {
-    for (const line of lines) for (const row of line.rows) {
-      row.box.disabled = mark(row.film.id);
-      if (row.box.disabled) row.box.checked = false;
-    }
     const rows = lines.flatMap(line => line.rows);
     const none = lines.filter(line => !line.item.candidates.length).length;
     const present = rows.filter(row => mark(row.film.id)).length;
-    const picked = rows.filter(row => row.box.checked && !row.box.disabled).length;
+    const picked = rows.filter(row => row.box.checked).length;
+    const again = rows.filter(row => row.box.checked && mark(row.film.id)).length;
     summary.textContent = `Названий в списке: ${lines.length}, не найдено в базе: ${none}. Фильмов найдено: ${rows.length}` + (own ? `, из них уже в канале: ${present} (зелёные)` : '') +
-      `. Отмечено к добавлению: ${picked}.`;
+      `. Отмечено: ${picked}` + (again ? ` (из них уже в канале, будут переставлены вместе с остальными: ${again})` : '') + '.';
     list.replaceChildren(...lines.map(line => el('div', {className: 'stack'},
       el('strong', {}, line.item.title), 
       ...(line.item.candidates.length ? [] : [el('span', {className: 'muted'}, 'В вашей базе не найден')]),
       ...(line.rows.length > 1 ? [el('div', {className: 'bar'},
-        action('Отметить все', async () => { for (const row of line.rows) if (!row.box.disabled) row.box.checked = true; paint(); }),
+        action('Отметить все', async () => { for (const row of line.rows) row.box.checked = true; paint(); }),
         action('Снять', async () => { for (const row of line.rows) row.box.checked = false; paint(); }))] : []),
       ...line.rows.map(row => el('label', {className: mark(row.film.id) ? 'found-row found-in' : 'found-row'}, row.box,
         ` ${row.film.year || '—'} · ${row.film.title}`, el('span', {className: 'muted'}, row.kind ? ' · ' + row.kind : ''),
-        mark(row.film.id) ? el('strong', {}, '  ✔ уже в канале') : null)))));
+        mark(row.film.id) ? el('strong', {}, '  ✔ уже в канале (отметьте, чтобы переставить вместе с остальными)') : null)))));
   };
   const search = async () => {
     const titles = text.value.split(/\r?\n/).map(line => line.replace(/^\s*(?:\d+[.)]\s*|[-•*]\s*)/, '').trim()).filter(Boolean);
@@ -444,7 +441,7 @@ export function listChannelBox(options = {}) {
         return {film, kind, box};
       };
       const exact = item.status === 'found';
-      const rows = [...item.candidates.map(film => make(film, exact ? '' : item.status === 'similar' ? 'похожее название' : 'вариант', exact)),
+      const rows = [...item.candidates.map(film => make(film, exact ? '' : item.status === 'similar' ? 'похожее название' : 'вариант', exact && !mark(film.id))),
         ...(item.related || []).map(film => make(film, 'другая часть или версия', false))];
       return {item, rows};
     });
@@ -452,11 +449,11 @@ export function listChannelBox(options = {}) {
     paint();
   };
   const create = async () => {
-    const ids = [...new Set(lines.flatMap(line => line.rows.filter(row => row.box.checked && !row.box.disabled).map(row => row.film.id)))];
+    const ids = [...new Set(lines.flatMap(line => line.rows.filter(row => row.box.checked).map(row => row.film.id)))];
     if (!ids.length) throw new Error('Нечего добавлять: отметьте фильмы');
     if (own) {
       const done = await api('/channels/' + encodeURIComponent(own) + '/pool', 'POST', {film_ids: ids, place: placeSelect.value});
-      tell(`Добавлено новых фильмов: ${done.added} (из отмеченных ${ids.length}). EPG канала пересоберётся через 2–3 минуты.`);
+      tell(`Добавлено новых фильмов: ${done.added}` + (done.moved ? `, переставлено уже имевшихся: ${done.moved}` : '') + '. EPG канала пересоберётся через 2–3 минуты.');
       if (options.onDone) await options.onDone();
       have = new Set(await api('/channels/' + encodeURIComponent(own) + '/pool-ids'));
       paint();

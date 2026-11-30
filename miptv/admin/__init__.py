@@ -20,6 +20,7 @@ from ..auth import Login, hash_password, login_key, peer, verify_password
 from ..catalog import catalog_query
 from .. import epgimport
 from ..newfilms import distribute
+from ..schedule import MOVED_TO_END
 from ..config import SETTINGS, SLUG
 from ..media import MediaError
 from ..portal import Device, PortalError, http_url
@@ -379,38 +380,38 @@ def admin_routes(services):
             else:
                 ids = body.film_ids
             ids = [i for i in dict.fromkeys(ids) if conn.execute("SELECT 1 FROM films WHERE id=? AND missing=0", (i,)).fetchone()]
-            added = 0
+            rules = json.loads(channel(channel_id)["rules"])
+            inside = {row["id"] for row in Schedule.pool(conn, channel_id, rules)}
+            if body.source:   # перенос из другого канала: уже имеющиеся не переставляются
+                ids = [i for i in ids if i not in inside]
+            added = len([i for i in ids if i not in inside])   # новые для канала
+            moved = len(ids) - added                          # уже были в канале: переставляются вместе с новыми
+            def upsert(film_id, place, after=None):
+                if not conn.execute("UPDATE channel_films SET position=?,after_film=? WHERE channel=? AND film_id=?", (place, after, channel_id, film_id)).rowcount:
+                    conn.execute("INSERT OR IGNORE INTO channel_films(channel,film_id,position,after_film) VALUES(?,?,?,?)", (channel_id, film_id, place, after))
+                conn.execute("DELETE FROM channel_exclude WHERE channel=? AND film_id=?", (channel_id, film_id))
             if body.place == "start" and ids:
                 low = min(0, conn.execute("SELECT COALESCE(MIN(position),0) FROM channel_films WHERE channel=?", (channel_id,)).fetchone()[0])
                 for index, film_id in enumerate(ids):
-                    place = low - len(ids) + index
-                    if conn.execute("UPDATE channel_films SET position=?,after_film=? WHERE channel=? AND film_id=?", (place, body.after, channel_id, film_id)).rowcount:
-                        continue
-                    added += conn.execute("INSERT OR IGNORE INTO channel_films(channel,film_id,position,after_film) VALUES(?,?,?,?)", (channel_id, film_id, place, body.after)).rowcount
+                    upsert(film_id, low - len(ids) + index, body.after)
             elif body.place == "shuffle" and ids:
-                rules = json.loads(channel(channel_id)["rules"])
                 have = [row["id"] for row in Schedule.pool(conn, channel_id, rules)] if rules.get("manual_only") else \
                     [row[0] for row in conn.execute("SELECT film_id FROM channel_films WHERE channel=? ORDER BY position", (channel_id,))]
-                new = [i for i in ids if i not in have]
-                added = len(new)
                 order = [i for i in have if i not in ids]
-                for film_id in new:
-                    order.insert(random.randint(0, len(order)), film_id)
                 for film_id in ids:
-                    if film_id in have and film_id not in order:
-                        order.insert(random.randint(0, len(order)), film_id)
+                    order.insert(random.randint(0, len(order)), film_id)
                 conn.execute("DELETE FROM channel_films WHERE channel=?", (channel_id,))
                 for place, film_id in enumerate(order, 1):
                     conn.execute("INSERT INTO channel_films(channel,film_id,position,after_film) VALUES(?,?,?,NULL)", (channel_id, film_id, place))
             else:
-                start = conn.execute("SELECT COALESCE(MAX(position),0) FROM channel_films WHERE channel=?", (channel_id,)).fetchone()[0]
+                base = conn.execute("SELECT COALESCE(MAX(position),0) FROM channel_films WHERE channel=?", (channel_id,)).fetchone()[0]
+                start = base if rules.get("manual_only") else max(base, MOVED_TO_END)
                 for film_id in ids:
                     start += 1
-                    added += conn.execute("INSERT OR IGNORE INTO channel_films(channel,film_id,position,after_film) VALUES(?,?,?,?)",
-                                          (channel_id, film_id, start, body.after)).rowcount
+                    upsert(film_id, start, body.after)
             queue.invalidate_auto(channel_id, conn, "добавлены фильмы")
         refresh_epg()
-        return {"added": added}
+        return {"added": added, "moved": moved}
 
     @api.delete("/channels/{channel_id}/pool/{film_id}", status_code=204)
     def pool_remove(channel_id: str, film_id: int):
