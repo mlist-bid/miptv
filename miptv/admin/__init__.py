@@ -1018,6 +1018,40 @@ def admin_routes(services):
             row["channels"] = news.get(row["id"], [])
         return rows
 
+    @api.get("/catalog/unsuitable")
+    def catalog_unsuitable(limit: int = Query(500, ge=1, le=2000)):
+        """Фильмы, признанные несовместимыми при проверке пригодности (не попадают ни в один канал)."""
+        return db.all("""SELECT id,title,year,category,media FROM films WHERE suitable=0 AND missing=0 AND series IS NULL
+                         ORDER BY title LIMIT ?""", (limit,))
+
+    @api.get("/catalog/orphans")
+    def catalog_orphans(category: str = Query("", max_length=120), q: str = Query("", max_length=120),
+                        limit: int = Query(300, ge=1, le=1000), offset: int = Query(0, ge=0)):
+        """Фильмы из базы, которые не входят ни в один канал (ни по правилам, ни вручную); category='-' — без категории."""
+        used = set()
+        with db.read() as conn:
+            for record in db.all("SELECT id,rules FROM channels"):
+                try:
+                    rules = json.loads(record["rules"])
+                except ValueError:
+                    continue
+                used.update(row["id"] for row in services.schedule.pool(conn, record["id"], rules))
+        rows = db.all("""SELECT f.id,f.title,f.year,f.category,f.added,COALESCE(f.rating_imdb,f.rating_kp) AS rating,
+                         (SELECT group_concat(g.name, ', ') FROM film_genres fg JOIN genres g ON g.id=fg.genre_id WHERE fg.film_id=f.id) AS genres
+                         FROM films f WHERE f.missing=0 AND f.series IS NULL AND COALESCE(f.suitable,1)=1 ORDER BY f.folded_title,f.id""")
+        rows = [row for row in rows if row["id"] not in used]
+        counts = {}
+        for row in rows:
+            key = row["category"] or "-"
+            counts[key] = counts.get(key, 0) + 1
+        if category:
+            rows = [row for row in rows if (row["category"] or "-") == category]
+        needle = q.strip().casefold()
+        if needle:
+            rows = [row for row in rows if needle in (row["title"] or "").casefold()]
+        return {"total": len(rows), "categories": [{"name": k, "films": v} for k, v in sorted(counts.items())],
+                "films": rows[offset:offset + limit]}
+
     @api.post("/catalog/recent/distribute")
     def catalog_recent_distribute(days: int = Query(30, ge=1, le=365)):
         """Распределить недавние фильмы по подходящим каналам (то же, что делается после каждого сканирования)."""

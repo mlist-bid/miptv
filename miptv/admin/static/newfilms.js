@@ -89,3 +89,62 @@ export function recentFilmsCard() {
   paint().catch(error => tell(error.message, true));
   return box;
 }
+
+// «Фильмы вне каналов и несовместимые»: всё, что есть в базе, но не входит ни в один канал, и что отбраковала проверка пригодности.
+export function orphanFilmsCard() {
+  const box = el('div', {className: 'stack'});
+  const category = el('select', {});
+  const search = el('input', {placeholder: 'Поиск по названию', maxlength: 120, autocomplete: 'off'});
+  const summary = el('p', {className: 'muted'});
+  const list = el('div', {className: 'list-box'});
+  const target = el('select', {});
+  const unsuitable = el('div', {className: 'list-box'});
+  const checks = new Map();
+  let films = [];
+  const label = name => name === '-' ? 'Без категории' : name;
+  const paint = async () => {
+    const found = await api('/catalog/orphans?limit=500&category=' + encodeURIComponent(category.value) + '&q=' + encodeURIComponent(search.value));
+    films = found.films;
+    const keep = category.value;
+    category.replaceChildren(el('option', {value: ''}, 'Все категории'),
+      ...found.categories.map(item => el('option', {value: item.name}, `${label(item.name)} (${item.films})`)));
+    category.value = keep;
+    const channels = await api('/channels');
+    const picked = target.value;
+    target.replaceChildren(el('option', {value: ''}, 'Выберите канал…'), ...channels.map(item => el('option', {value: item.id}, item.name)));
+    target.value = picked;
+    checks.clear();
+    summary.textContent = `Фильмов вне каналов: ${found.total}` + (found.total > films.length ? ` (показано ${films.length}, сузьте поиск или категорию)` : '') + '.';
+    list.replaceChildren(...films.map(film => {
+      const box = el('input', {type: 'checkbox'});
+      checks.set(film.id, box);
+      return el('div', {className: 'found-row'}, el('label', {}, box, ` ${film.title}${film.year ? ' (' + film.year + ')' : ''}`),
+        el('span', {className: 'muted'}, ` · ${film.category || 'без категории'} · ${film.genres || 'без жанра'}${film.rating ? ' · ★ ' + film.rating : ''}`));
+    }));
+  };
+  const chosen = () => films.filter(film => checks.get(film.id)?.checked).map(film => film.id);
+  const showUnsuitable = async () => {
+    const rows = await api('/catalog/unsuitable');
+    unsuitable.replaceChildren(...(rows.length ? rows.map(film => el('div', {className: 'found-row'},
+      el('span', {}, `${film.title}${film.year ? ' (' + film.year + ')' : ''}`),
+      el('span', {className: 'muted'}, ` · ${film.category || 'без категории'}`))) : [el('p', {className: 'muted'}, 'Несовместимых фильмов нет.')]));
+  };
+  box.replaceChildren(card(el('h2', {}, 'Фильмы вне каналов'),
+    el('p', {className: 'muted'}, 'Все фильмы базы, которые не входят ни в один канал: ни по правилам, ни добавленные вручную. Отметьте нужные и добавьте в любой уже созданный канал (драма, комедия, эротика…).'),
+    bar(category, search, action('Показать', paint)), summary, list,
+    bar(action('Отметить все показанные', async () => { for (const item of checks.values()) item.checked = true; }),
+      action('Снять отметки', async () => { for (const item of checks.values()) item.checked = false; })),
+    bar(target, action('Добавить отмеченное в канал', async () => {
+      const ids = chosen();
+      if (!ids.length) throw new Error('Отметьте фильмы в списке');
+      if (!target.value) throw new Error('Выберите канал');
+      await api('/channels/' + encodeURIComponent(target.value) + '/pool', 'POST', {film_ids: ids});
+      tell(`Добавлено в канал: ${ids.length}. EPG пересоберётся через 2–3 минуты.`);
+      await paint();
+    }, true)),
+    el('h3', {}, 'Несовместимые фильмы'),
+    el('p', {className: 'muted'}, 'Проверка пригодности признала их негодными для эфира (формат, кодеки, ошибка файла) — в каналы они не попадают.'),
+    bar(action('Показать список несовместимых', showUnsuitable)), unsuitable));
+  paint().catch(error => tell(error.message, true));
+  return box;
+}

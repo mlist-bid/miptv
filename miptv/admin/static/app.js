@@ -6,7 +6,7 @@ import {channelForm, channelPage, deviceChoices, dot, loadMacState, macLabel} fr
 import {tvSettingsView} from './tvsettings.js';
 import {filmIntoSeriesBox, franchiseBox, franchisesView, seriesAddBox, seriesView} from './series.js';
 import {scheduleControls} from './epgimport.js';
-import {recentFilmsCard} from './newfilms.js';
+import {orphanFilmsCard, recentFilmsCard} from './newfilms.js';
 import {journalView} from './journal.js';
 import {viewersCard} from './viewers.js';
 import {auditView, dialog, overview, playlistPicker, playlistView} from './playlists.js';
@@ -327,7 +327,7 @@ async function catalogView() {
     bar(...actions.map(([key, title]) => action(title, async () => {
       await api('/catalog/scan/' + key, 'POST');
       update(await api('/catalog/info'));
-    }, key === 'new'))), progress, live), card(autoBox), recentFilmsCard(), card(summary), card(catalog.node)), dispose: () => clearInterval(timer)};
+    }, key === 'new'))), progress, live), card(autoBox), recentFilmsCard(), orphanFilmsCard(), card(summary), card(catalog.node)), dispose: () => clearInterval(timer)};
 }
 
 const isSeries = item => !!item?.rules?.sequential && !item.rules.franchise && (item.rules.categories || []).length > 0 &&
