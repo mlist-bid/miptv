@@ -11,7 +11,7 @@ TABLES = {
               "blocked", "geo_block", "group_hide", "DelDeviceOne"),
     "channels": ("id", "name", "url", "id_group", "hd", "adult", "catchup", "catchup_source",
                  "catchup_days", "arc_time", "enable_tv_archive", "tvg_id", "tvg_logo", "group_logo",
-                 "hide", "geo_block", "request", "add_date", "last_mod", "hide_group"),
+                 "hide", "geo_block", "request", "add_date", "last_mod", "hide_group", "sort_order"),
     "portals": ("id", "name", "name_file", "s", "e", "url"),
     "categories": ("id", "name", "sort_order"),
     "session": ("id", "user_id", "login", "session_id", "ip", "channel", "country", "agent"),
@@ -102,6 +102,19 @@ class Repository:
         self.connection = connection
         self.sqlite = sqlite
         self.readonly = readonly
+        self._sorted = False
+
+    def has_sort_order(self):
+        """Есть ли в channels столбец sort_order (его добавляет скрипт run-miptv-plsort.bat)."""
+        if not self._sorted:
+            try:
+                self.run("SELECT sort_order FROM channels LIMIT 1", read=True)
+                self._sorted = True
+            except HTTPException:
+                raise
+            except Exception:
+                return False
+        return self._sorted
 
     def run(self, sql, args=(), *, read=False):
         # MLIST_READONLY=1: база старой админки только читается (первый запуск на сервере оператора).
@@ -119,8 +132,15 @@ class Repository:
             finally:
                 cursor.close()
 
+    PLAYLIST_ORDER = ("(SELECT sort_order FROM categories WHERE id=channels.id_group), "
+                      "(SELECT name FROM categories WHERE id=channels.id_group), id_group, ")
+
     def select(self, table, where="1=1", args=(), *, sort="id", desc=False, limit=50, offset=0):
-        order = ident(sort) + (" DESC" if desc else " ASC")
+        if table == "channels" and sort == "playlist":
+            # как в плейлисте у абонентов: категории по порядку, внутри — свой порядок, затем по названию
+            order = self.PLAYLIST_ORDER + ("sort_order, " if self.has_sort_order() else "") + "name"
+        else:
+            order = ident(sort) + (" DESC" if desc else " ASC")
         rows = self.run(
             f"SELECT * FROM {ident(table)} WHERE {where} ORDER BY {order}, id LIMIT ? OFFSET ?",
             (*args, limit, offset), read=True,
@@ -169,7 +189,7 @@ class Repository:
         clauses = []
         args = []
         for name in TABLES[table]:
-            if name == "request":
+            if name == "request" or name not in row:
                 continue
             column = ident(name)
             value = row[name]

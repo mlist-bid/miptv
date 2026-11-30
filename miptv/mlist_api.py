@@ -51,7 +51,8 @@ class CategoryOrder(BaseModel):
 
 
 class Move(BaseModel):
-    direction: Literal["up", "down"]
+    direction: Literal["up", "down"] | None = None
+    position: int | None = Field(None, ge=1, le=100000)
 
 
 class Bulk(BaseModel):
@@ -191,7 +192,11 @@ def mlist_router(service, require):
 
     @router.post("/channels/{row_id}/move")
     def move_channel(row_id: int, body: Move, admin=Depends(require)):
-        return service.move_channel(row_id, body.direction, admin["owner"])
+        return service.place_channel(row_id, admin["owner"], direction=body.direction, position=body.position)
+
+    @router.get("/channels/{row_id}/position")
+    def channel_position(row_id: int):
+        return service.channel_position(row_id)
 
     @router.post("/logo")
     async def upload_logo(request: Request):

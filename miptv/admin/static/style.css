@@ -354,3 +354,6 @@ details.filters > summary { cursor: pointer; font-weight: 600; margin-bottom: .4
 .picker summary { cursor: pointer; font-weight: 600; }
 .pick-list { max-height: 280px; overflow: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: .25rem .75rem; }
 .pick-row { display: flex; gap: .5rem; align-items: center; padding: .15rem 0; }
+
+.playlist-list .scroll { max-height: none; overflow: visible; border: 0; }
+.playlist-list .scroll .table { width: 100%; }

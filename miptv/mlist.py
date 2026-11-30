@@ -32,7 +32,7 @@ DEFAULTS = {
         "name": "Не заполнено", "url": "", "id_group": 0, "hd": 0,
         "adult": 0, "catchup": "default", "catchup_source": "None", "catchup_days": 0, "arc_time": 0,
         "enable_tv_archive": 0, "tvg_id": "None", "tvg_logo": "None", "group_logo": "None",
-        "hide": 0, "geo_block": "0", "hide_group": 0,
+        "hide": 0, "geo_block": "0", "hide_group": 0, "sort_order": 0,
     },
     "portals": {"name": "None", "name_file": "'None'", "s": 0, "e": 0, "url": "None"},
 }
@@ -218,13 +218,23 @@ class Playlists:
             if request.geo is not None:
                 where.append("geo_block NOT IN ('', '0')" if request.geo else "geo_block IN ('', '0')")
         clause = " AND ".join(where) or "1=1"
-        sort = request.sort or ("session_id" if table == "session" else "id" if table == "channels" else NAMES[table])
-        if sort not in TABLES[table]:
+        sort = request.sort or ("session_id" if table == "session" else "playlist" if table == "channels" else NAMES[table])
+        if sort not in TABLES[table] and not (table == "channels" and sort == "playlist"):
             raise HTTPException(422, "Неизвестное поле сортировки")
         total = self.repo.count(table, clause, args)
         rows = self.repo.select(table, clause, args, sort=sort, desc=request.desc if request.sort else table == "session",
                                 limit=request.limit, offset=request.offset)
         items = [decode(row) for row in rows]
+        if table == "channels" and sort == "playlist":
+            ready = self.repo.has_sort_order()
+            for item, row in zip(items, rows):
+                before = ("(sort_order<? OR (sort_order=? AND (name<? OR (name=? AND id<?))))" if ready
+                          else "(name<? OR (name=? AND id<?))")
+                keys = ((row["sort_order"],) * 2 + (row["name"],) * 2 + (row["id"],)) if ready else \
+                    ((row["name"],) * 2 + (row["id"],))
+                item["position"] = self.repo.run(
+                    f"SELECT COUNT(*) AS n FROM channels WHERE id_group=? AND {before}", (row["id_group"], *keys),
+                    read=True)[0]["n"] + 1
         if table == "users":
             threshold = now()
             for item in items:
@@ -262,6 +272,10 @@ class Playlists:
             values["data_reg"] = timestamp
         elif table == "channels":
             values.update(add_date=timestamp, last_mod=timestamp)
+            if not any(row["id"] == values["id_group"] for row in self.repo.categories()):
+                raise HTTPException(422, "Выберите категорию: канал без категории не попадает в плейлист")
+            if not self.repo.has_sort_order():
+                values.pop("sort_order", None)
         row_id = self.repo.insert(table, values)
         row = {"id": row_id, **values}
         self.audit(admin, table, "create", [(None, row)])
@@ -292,29 +306,40 @@ class Playlists:
             return decode(self.repo.get(table, row_id))
         return decode(before)
 
-    def move_channel(self, row_id, direction, admin):
-        """Меняет канал местами с соседом по порядку (внутри его категории): порядок в плейлисте идёт по ID."""
+    def category_channels(self, group):
+        """Каналы категории в порядке плейлиста (свой порядок, затем название)."""
+        order = "sort_order, name, id" if self.repo.has_sort_order() else "name, id"
+        return [row["id"] for row in self.repo.run(
+            f"SELECT id FROM channels WHERE id_group=? ORDER BY {order}", (group,), read=True)]
+
+    def place_channel(self, row_id, admin, *, direction=None, position=None):
+        """Переставляет канал внутри категории: на шаг вверх/вниз или на номер position (1 — первый)."""
+        if not self.repo.has_sort_order():
+            raise HTTPException(409, "Сначала запустите run-miptv-plsort.bat: в базе нет столбца порядка каналов")
         current = self.repo.get("channels", row_id)
-        step = direction == "down"
-        rows = self.repo.run(
-            "SELECT id FROM channels WHERE id_group=? AND id " + (">" if step else "<") + " ? "
-            "ORDER BY id " + ("ASC" if step else "DESC") + " LIMIT 1", (current["id_group"], row_id), read=True)
-        if not rows:
-            raise HTTPException(409, "Канал уже " + ("последний" if step else "первый") + " в своей категории")
-        other = self.repo.get("channels", rows[0]["id"])
-        spare = -row_id
+        order = self.category_channels(current["id_group"])
+        index = order.index(row_id)
+        if direction:
+            target = index + (1 if direction == "down" else -1)
+        else:
+            target = max(1, min(int(position), len(order))) - 1
+        if not 0 <= target < len(order):
+            raise HTTPException(409, "Канал уже " + ("последний" if direction == "down" else "первый") + " в своей категории")
+        if target == index:
+            return {"position": index + 1, "total": len(order)}
+        order.insert(target, order.pop(index))
         stamp = int(time())
-        try:
-            self.repo.run("UPDATE channels SET id=? WHERE id=?", (spare, row_id))
-            self.repo.run("UPDATE channels SET id=? WHERE id=?", (row_id, other["id"]))
-            self.repo.run("UPDATE channels SET id=?, last_mod=? WHERE id=?", (other["id"], stamp, spare))
-        except Exception:
-            # возвращаем всё, как было, чтобы не потерять канал с временным номером
-            self.repo.run("UPDATE channels SET id=? WHERE id=?", (row_id, spare))
-            raise
+        cases = " ".join("WHEN ? THEN ?" for _ in order)
+        args = [value for number, channel in enumerate(order, 1) for value in (channel, number)]
+        self.repo.run(f"UPDATE channels SET sort_order=CASE id {cases} END WHERE id_group=?", (*args, current["id_group"]))
         self.repo.run("UPDATE channels SET last_mod=? WHERE id=?", (stamp, row_id))
-        self.audit(admin, "channels", "move", [(current, current | {"id": other["id"]})])
-        return {"id": other["id"], "swapped_with": row_id}
+        self.audit(admin, "channels", "move", [(current, current | {"sort_order": target + 1})])
+        return {"position": target + 1, "total": len(order)}
+
+    def channel_position(self, row_id):
+        current = self.repo.get("channels", row_id)
+        order = self.category_channels(current["id_group"])
+        return {"position": order.index(row_id) + 1, "total": len(order), "ready": self.repo.has_sort_order()}
 
     # ---- категории (таблица categories): те же правила, что в PHP-админке оператора ----
     def category_name(self, value):

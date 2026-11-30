@@ -34,7 +34,7 @@ CREATE TABLE channels (
     arc_time INTEGER NOT NULL DEFAULT 0, enable_tv_archive INTEGER NOT NULL DEFAULT 0,
     tvg_id TEXT NOT NULL DEFAULT 'None', tvg_logo TEXT NOT NULL DEFAULT 'None', group_logo TEXT NOT NULL DEFAULT 'None',
     hide INTEGER NOT NULL DEFAULT 0, geo_block TEXT NOT NULL DEFAULT '0', add_date INTEGER NOT NULL DEFAULT 0,
-    last_mod INTEGER NOT NULL DEFAULT 0, hide_group INTEGER NOT NULL DEFAULT 0
+    last_mod INTEGER NOT NULL DEFAULT 0, hide_group INTEGER NOT NULL DEFAULT 0, sort_order INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE portals (
     id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL DEFAULT 'None',
@@ -389,16 +389,18 @@ def test_token_only_goes_to_operator_hosts(monkeypatch):
     assert mlist_probe.with_token("http://other.example/a.m3u8", "T") == "http://other.example/a.m3u8"
 
 
-def test_move_channel_swaps_ids_inside_category(playlists):
-    playlists.repo.run("INSERT INTO channels(name,url,id_group) VALUES('a','http://x/a',7)")
-    playlists.repo.run("INSERT INTO channels(name,url,id_group) VALUES('b','http://x/b',7)")
-    first, second = [row["id"] for row in playlists.repo.run("SELECT id FROM channels WHERE id_group=7 ORDER BY id", read=True)]
-    result = playlists.move_channel(first, "down", "operator")
-    assert result["id"] == second
-    names = [row["name"] for row in playlists.repo.run("SELECT name FROM channels WHERE id_group=7 ORDER BY id", read=True)]
-    assert names == ["b", "a"]
+def test_place_channel_inside_category(playlists):
+    for name in ("a", "b", "c"):
+        playlists.repo.run("INSERT INTO channels(name,url,id_group) VALUES(?,?,7)", (name, "http://x/" + name))
+    ids = {row["name"]: row["id"] for row in playlists.repo.run("SELECT id,name FROM channels WHERE id_group=7", read=True)}
+    playlists.place_channel(ids["c"], "operator", direction="up")
+    names = [row["name"] for row in playlists.repo.select("channels", "id_group=7", sort="playlist")]
+    assert names == ["a", "c", "b"]
+    playlists.place_channel(ids["b"], "operator", position=1)
+    names = [row["name"] for row in playlists.repo.select("channels", "id_group=7", sort="playlist")]
+    assert names == ["b", "a", "c"] and playlists.channel_position(ids["b"])["position"] == 1
     with pytest.raises(HTTPException):
-        playlists.move_channel(first, "up", "operator")
+        playlists.place_channel(ids["b"], "operator", direction="up")
 
 
 def test_category_crud_and_reorder(playlists):

@@ -14,7 +14,7 @@ const labels = {
   catchup: 'Тип архива', catchup_source: 'URL архива', catchup_days: 'Глубина, дней',
   arc_time: 'Глубина, часов', enable_tv_archive: 'Архив включён', tvg_id: 'ID ЭПГ',
   tvg_logo: 'Логотип канала', group_logo: 'Логотип группы', hide: 'Скрытый канал', hide_group: 'Скрытая группа',
-  name_file: 'Имя файла', s: 'Сезон', e: 'Серия', request: 'Запросов', last_mod: 'Обновлён', id: 'Порядок (ID)',
+  name_file: 'Имя файла', s: 'Сезон', e: 'Серия', request: 'Запросов', last_mod: 'Обновлён', id: 'ID', playlist: 'Как в плейлисте',
 };
 const keys = {
   users: ['login', 'fio', 'key', 'time', 'device', 'email', 'telegram', 'note', 'geo_block', 'group_hide', 'DelDeviceOne', 'blocked'],
@@ -32,7 +32,7 @@ const badge = (text, kind = '') => el('span', {className: 'badge ' + kind}, text
 const heading = (title, ...actions) => el('div', {className: 'bar spread'}, el('h1', {}, title), bar(actions));
 const search = (tableName, data) => api(root + tableName + '/search', 'POST', data);
 const dateText = value => value && Number(value) > 0 ? displayTime(value) : '—';
-const pageSize = 25;
+const pageSize = 75;
 let dialogId = 0;
 
 export function dialog(title, build) {
@@ -387,6 +387,28 @@ async function moveChannel(row, direction, close, reload) {
   } catch (error) { tell(error.message, true); }
 }
 
+function placeControls(row, close, reload) {
+  const info = el('span', {className: 'muted', role: 'status'}, 'Загружаем место…');
+  const number = el('input', {type: 'number', min: 1, step: 1, name: 'position', 'aria-label': 'Место в категории'});
+  const go = action('Переставить', async () => {
+    try {
+      const result = await api(root + 'channels/' + row.id + '/move', 'POST', {position: Number(number.value)});
+      info.textContent = 'Теперь канал на месте ' + result.position + ' из ' + result.total;
+      tell('Порядок изменён — в плейлисте абонентов он уже новый');
+      await reload();
+    } catch (error) { tell(error.message, true); }
+  });
+  api(root + 'channels/' + row.id + '/position').then(result => {
+    number.value = result.position;
+    number.max = result.total;
+    info.textContent = result.ready ? 'Место в категории «' + row.group_name + '»: ' + result.position + ' из ' + result.total +
+      '. Порядок плейлиста: категории по очереди, внутри — как здесь.' :
+      'Порядок каналов ещё не включён на сервере: запустите run-miptv-plsort.bat';
+    go.disabled = !result.ready;
+  }).catch(() => { info.textContent = ''; });
+  return bar(el('strong', {}, 'Место в плейлисте'), number, go, info);
+}
+
 function logoControls(form, row) {
   const input = form.elements.tvg_logo;
   const picture = el('img', {className: 'logo-preview', alt: 'Логотип канала', width: 96, height: 96});
@@ -487,6 +509,7 @@ async function record(tableName, item, reload) {
       action('▲ Выше', () => moveChannel(row, 'up', close, reload)),
       action('▼ Ниже', () => moveChannel(row, 'down', close, reload)), probeStatus) : null;
     const logoBox = tableName === 'channels' ? logoControls(save, row) : null;
+    const placeBox = row.id && tableName === 'channels' ? placeControls(row, close, reload) : null;
     const toggle = row.id && tableName !== 'portals' ? action(
       tableName === 'users' ? (row.blocked ? 'Разблокировать' : 'Заблокировать') : (row.hide ? 'Показать' : 'Скрыть'),
       async () => {
@@ -512,7 +535,7 @@ async function record(tableName, item, reload) {
         close();
         await reload();
       })))) : null;
-    return [meta, bar(toggle, userActions, channelActions), extend, save, logoBox, extra, deletion];
+    return [meta, bar(toggle, userActions, channelActions), placeBox, extend, save, logoBox, extra, deletion];
   });
   if (row.id && tableName === 'users') {
     try { await sessions(); }
@@ -569,7 +592,7 @@ function groupsPanel(groups, choose, top, refresh, open) {
 export async function playlistView(tableName) {
   const configured = await api(root + 'status');
   if (!configured.configured) return {node: card(heading(titles[tableName]), empty('База плейлистов не подключена'))};
-  const content = el('section', {className: 'stack'});
+  const content = el('section', {className: 'stack playlist-list'});
   const controls = el('section', {className: 'stack'});
   const chosen = new Set();
   const selectable = ['users', 'channels'].includes(tableName);
@@ -581,7 +604,7 @@ export async function playlistView(tableName) {
 
   const sortFields = {
     users: ['login', 'fio', 'time', 'device', 'id'],
-    channels: ['id', 'name', 'id_group', 'request', 'last_mod'],
+    channels: ['playlist', 'name', 'id_group', 'request', 'last_mod', 'id'],
     portals: ['name', 'name_file', 's', 'e', 'id'],
     session: ['session_id', 'login', 'country', 'ip', 'channel'],
   };
@@ -687,8 +710,8 @@ export async function playlistView(tableName) {
         result.items.map(row => [selectRow(row), el('div', {}, el('strong', {}, row.login),
           row.fio !== 'None' ? el('div', {className: 'muted'}, row.fio) : null), row.time, row.device,
           badge(statusLabels[row.status], row.status === 'active' ? 'success' : 'alert'), open(row)])),
-      channels: () => table([all, 'Канал', 'Группа', 'Статус', 'Запросов', 'Действия'],
-        result.items.map(row => [selectRow(row), el('strong', {}, row.name), row.group_name,
+      channels: () => table([all, '№', 'Канал', 'Группа', 'Статус', 'Запросов', 'Действия'],
+        result.items.map(row => [selectRow(row), row.position ?? '', el('strong', {}, row.name), row.group_name,
           bar(badge(row.hide ? 'Скрыт' : 'В плейлисте', row.hide ? 'alert' : 'success'),
             row.hd ? badge('HD') : null, row.adult ? badge('18+') : null, row.enable_tv_archive ? badge('Архив') : null),
           row.request, bar(open(row),
