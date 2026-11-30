@@ -3,6 +3,7 @@ from base64 import b64encode
 import json
 import math
 import re
+import os
 import subprocess
 
 from .portal import UA
@@ -169,8 +170,10 @@ class Media:
         binary = self.config.get("FFMPEG", str(self.config.root / "bin/ffmpeg"))
         defaults = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
+            extra = {"preexec_fn": lambda: os.nice(10)} if self.spawn is subprocess.Popen else {}
+            # ffmpeg идёт с пониженным приоритетом: сайт, портал и база оператора не должны ждать эфир
             return self.spawn([binary, "-hide_banner", "-loglevel", "warning", "-nostdin", *args],
-                              env=self.config.media_env(), **(defaults | streams))
+                              env=self.config.media_env(), **(defaults | streams | extra))
         except OSError:
             raise MediaError("Не удалось запустить ffmpeg") from None
 

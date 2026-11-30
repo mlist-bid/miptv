@@ -440,7 +440,7 @@ class Supervisor:
         self.lock = RLock()
         self.on_change = lambda: None
 
-    def restore(self, spacing=1.0, batch=4):
+    def restore(self, spacing=4.0, batch=2):
         """После перезапуска панели каналы запускаются по очереди (раньше — все разом, и 43 канала на 4 ядрах
         одновременно открывали фильмы: 28.11 сервер ушёл в нагрузку 70)."""
         self.schedule.recover()
@@ -453,9 +453,10 @@ class Supervisor:
         if len(ids) > batch:
             Thread(target=self.restore_rest, args=(ids[batch:], spacing, batch), daemon=True, name="restore-channels").start()
 
-    def restore_rest(self, ids, spacing, batch=4):
+    def restore_rest(self, ids, spacing, batch=2):
         """Остальные каналы — группами по batch раз в spacing секунд (44 канала ≈ 10 с): быстро для зрителей,
-        но без одновременного старта всех ffmpeg."""
+        но без одновременного старта всех ffmpeg. 30.11: после обновления 1.88 при группах по 4 раз в секунду нагрузка дошла до 61
+        на 4 ядрах, поэтому теперь по 2 канала раз в 4 секунды (32 канала ≈ минута)."""
         self.restoring = Event()
         for start in range(0, len(ids), batch):
             if self.restoring.wait(spacing) or getattr(self, "closing", False):
