@@ -35,9 +35,12 @@ def build_xmltv_bytes(store: KitStore, pack: dict, now: float | None = None) -> 
     channels, programmes = store.get_pack_programmes(pack["id"], now=now)
 
     root = Element("tv", {"generator-info-name": "miptv-epgkit"})
+    prefix = (pack.get("stalker_prefix") or "").strip()
     id_to_slug = {}
     for ch in channels:
         slug = ch["slug"]
+        if prefix and not slug.startswith(prefix):
+            slug = prefix + slug  # префикс набора добавляется к ID каждого канала на выходе
         id_to_slug[ch["id"]] = slug
         ch_el = SubElement(root, "channel", id=slug)
         SubElement(ch_el, "display-name").text = clean_xml_text(ch["name"])

@@ -71,7 +71,7 @@ async function packsListView() {
         field('Короткое имя файла (латиницей, можно пусто)', 'slug', '', {placeholder: 'ukraine'}),
         field('Часовой пояс', 'tz', 'Europe/Kyiv', {placeholder: 'Europe/Kyiv'}),
         field('Час ежедневного сбора (0–23, можно несколько через запятую)', 'schedule_hours', '9', {placeholder: '9'}),
-        field('Префикс этого набора на «Сталкере» (для справки)', 'stalker_prefix', '', {placeholder: 'UA_'}),
+        field('Префикс ID каналов на выходе (добавится к каждому каналу в XML, например UA_)', 'stalker_prefix', '', {placeholder: 'UA_'}),
       ),
       bar(submit('Создать набор'), action('Отмена', () => modalHost.replaceChildren()))),
     ));
@@ -182,7 +182,7 @@ function howItWorks(open) {
       el('ul', {},
         li(el('strong', {}, 'Набор'), ' — одна страна, категория или кинозал = один готовый файл (Украина, Италия, «Кино» …). Название задаёте вы.'),
         li(el('strong', {}, 'Источник'), ' — сайт, откуда берётся программа (скрипт из KIT) или готовый XMLTV по ссылке. В одном наборе их может быть несколько.'),
-        li(el('strong', {}, 'Канал'), ' — привязан к источнику, у него есть номер на сайте и латинский ID в XML (его не меняйте без нужды: по нему Сталкер находит канал).')),
+        li(el('strong', {}, 'Канал'), ' — привязан к источнику, у него есть номер на сайте и латинский ID в XML. Если в «Настройках набора» задан префикс (UA_), он добавляется к ID каждого канала на выходе: UA_1plus1-ukraina. ID не меняйте без нужды: по нему Сталкер находит канал.')),
       el('p', {}, el('strong', {}, 'Как загрузить из KIT:'), ' кнопка «Импорт KIT» → ZIP с тремя вещами из папки KIT: settings.xml, epg.db и папка Providers (exe и Chromium не нужны). Всё останется в панели насовсем; повторный импорт дополняет набор, не дублируя.'),
       el('p', {}, el('strong', {}, 'Что нажимать:')),
       el('ul', {},
@@ -232,7 +232,7 @@ async function packDetailView(packId, initialTab = 'sources') {
         el('a', {href: '#epg/kit', className: 'button'}, '← Все наборы')),
       bar(
         el('code', {}, pack.slug),
-        pack.stalker_prefix ? el('span', {className: 'muted'}, 'на «Сталкере»: ' + pack.stalker_prefix) : null,
+        pack.stalker_prefix ? el('span', {className: 'muted'}, 'префикс в XML: ' + pack.stalker_prefix) : null,
         freshnessBadge(pack),
         el('span', {className: 'muted'}, `Каналов: ${num(st.channels)} · Передач: ${num(st.programmes)}`),
         st.missing ? el('span', {className: 'bad'}, `Без программы: ${st.missing}`) : null,
@@ -257,7 +257,7 @@ async function packDetailView(packId, initialTab = 'sources') {
           field('Slug файла', 'slug', pack.slug, {required: true}),
           field('Часовой пояс', 'tz', pack.tz),
           field('Час автосбора (0–23, можно несколько через запятую)', 'schedule_hours', pack.schedule_hours),
-          field('Префикс на «Сталкере» (для справки, Сталкер не меняется)', 'stalker_prefix', pack.stalker_prefix || ''),
+          field('Префикс ID каналов на выходе (добавляется к каждому каналу в XML, например UA_; пусто — без префикса)', 'stalker_prefix', pack.stalker_prefix || ''),
         ),
         check('Включён автосбор по расписанию', 'enabled', pack.enabled),
         bar(submit('Сохранить'), action('Удалить набор', async () => {
@@ -406,7 +406,7 @@ async function packDetailView(packId, initialTab = 'sources') {
         : shortProg ? el('span', {className: 'bad'}, 'до ' + until + ' (<3 дн.)')
           : el('span', {className: 'ok'}, 'до ' + until);
       return [
-        el('div', {className: 'stack'}, slugInput, prefix ? el('span', {className: 'muted'}, 'на Сталкере: ' + prefix + c.slug) : null),
+        el('div', {className: 'stack'}, slugInput, prefix ? el('span', {className: 'muted'}, 'в XML: ' + prefix + c.slug) : null),
         nameInput,
         el('div', {className: 'stack'}, c.source_name || '—', el('span', {className: 'muted'}, 'на сайте: ' + (c.source_number || '—'))),
         noProg ? el('span', {className: 'bad'}, '0') : num(c.programmes_count),

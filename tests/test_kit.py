@@ -440,3 +440,20 @@ def test_empty_channel_is_reported(tmp_path):
     store.upsert_channel(pack["id"], src["id"], "Пустой", source_number="1")
     res = collect_source(store, pack, store.get_source(src["id"]), fetcher=lambda url, **kw: "<html></html>", min_interval=0)
     assert res["ok"] is False and "не отдал ни одной передачи" in res["errors"][0]["error"]
+
+
+def test_output_channel_ids_get_pack_prefix():
+    from miptv.kit.xmltv import build_xmltv_bytes
+
+    class FakeStore:
+        def get_pack_programmes(self, pack_id, now=None):
+            ch = [{"id": 1, "slug": "1plus1", "name": "1+1"}, {"id": 2, "slug": "UA_tet", "name": "ТЕТ"}]
+            pr = [{"channel_id": 1, "start_utc": 1_800_000_000, "stop_utc": 1_800_003_600, "title": "Новини"}]
+            return ch, pr
+
+    xml, nch, _ = build_xmltv_bytes(FakeStore(), {"id": 1, "tz": "Europe/Kyiv", "stalker_prefix": "UA_"})
+    text = xml.decode("utf-8")
+    assert 'id="UA_1plus1"' in text and 'channel="UA_1plus1"' in text
+    assert 'id="UA_tet"' in text and "UA_UA_" not in text
+    xml2, _, _ = build_xmltv_bytes(FakeStore(), {"id": 1, "tz": "Europe/Kyiv", "stalker_prefix": ""})
+    assert 'id="1plus1"' in xml2.decode("utf-8")
