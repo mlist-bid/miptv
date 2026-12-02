@@ -629,3 +629,11 @@ def test_trunc_and_weird_header_method():
     from miptv.kit import dsl
     ctx = dsl._EvalContext({}, {}, None, dsl.RegionItem("1", ""))
     assert ctx.eval(dsl.parse_expr("Trunc(3.9)")) == 3
+
+
+def test_now_and_total_milliseconds():
+    from datetime import datetime
+    from miptv.kit import dsl
+    ctx = dsl._EvalContext({}, {}, None, dsl.RegionItem("1", ""), now_dt=datetime(2026, 12, 3, 1, 0))
+    assert ctx.eval(dsl.parse_expr('Num(Trunc(Date.TotalMilliseconds(Now, Date.Parse("01.01.1970"))))')) == 1796259600000
+    assert ctx.eval(dsl.parse_expr('Date(AddDays(Now, 1), "yyyy-MM-dd")')) == "2026-12-04"

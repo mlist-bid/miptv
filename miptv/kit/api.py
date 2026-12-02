@@ -91,7 +91,15 @@ class _RecordingFetcher:
                                     cookie_jar=cookie_jar, blacklist=blacklist)
         except Exception as exc:  # noqa: BLE001
             entry["error"] = str(exc)[:300]
+            resp = getattr(exc, "response", None)
+            if resp is not None:
+                try:
+                    entry["head"] = resp.text[:600]
+                except Exception:  # noqa: BLE001
+                    pass
             raise
+        finally:
+            entry["sent"] = {k: ("***" if k.lower() == "authorization" else str(v)[:80]) for k, v in (headers or {}).items()}
         entry["bytes"] = len(body)
         entry["head"] = body[:600]
         return body

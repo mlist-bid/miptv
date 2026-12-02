@@ -1069,7 +1069,7 @@ async function scriptsView() {
         {what: what.value, region: region.value.trim() || '1', number: number.value.trim(), name: 'Тест'});
       const reqs = (r.requests || []).map(q => el('details', {},
         el('summary', {}, (q.error ? '✗ ' : '✓ ') + q.method + ' ' + q.url + (q.bytes != null ? '  (' + q.bytes + ' байт)' : '')),
-        q.error ? el('p', {className: 'error'}, q.error) : el('pre', {className: 'kit-code-view'}, 'Начало ответа:\n' + (q.head || ''))));
+        (q.error ? el('p', {className: 'error'}, q.error) : null), el('pre', {className: 'kit-code-view'}, 'Заголовки запроса: ' + JSON.stringify(q.sent || {}) + '\nНачало ответа:\n' + (q.head || ''))));
       const rows = (r.items || []).map(i => what.value === 'channels' ? [i.number, i.name] : [i.start, i.title]);
       testOut.replaceChildren(card(
         el('h3', {}, r.ok && r.count ? 'Найдено: ' + r.count : 'Ничего не получилось'),

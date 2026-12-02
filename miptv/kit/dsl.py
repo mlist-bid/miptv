@@ -572,9 +572,10 @@ class HttpxFetcher:
             import ssl
             ctx = ssl.create_default_context()
             try:  # старые сайты с короткими ключами DH (ошибка DH_KEY_TOO_SMALL)
-                ctx.set_ciphers("DEFAULT:@SECLEVEL=1")
+                ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
             except ssl.SSLError:
                 pass
+            ctx.options |= getattr(ssl, "OP_LEGACY_SERVER_CONNECT", 0x4)
             self.clients[cookie_jar] = httpx.Client(follow_redirects=True, verify=ctx, headers={"User-Agent": self.user_agent})
         return self.clients[cookie_jar]
 
@@ -660,7 +661,7 @@ class _EvalContext:
                 return self.idx_url
             if low == "idx.container":
                 return self.idx_container
-            if low == "date.now":
+            if low in ("date.now", "now"):
                 return self.now_dt
             if low in ("date.current", "current"):
                 return self.current_dt
@@ -753,7 +754,15 @@ class _EvalContext:
                     return int(v)
                 except ValueError:
                     return int(float(v)) if v else 0
-            if fn == "date.adddays":
+            if fn in ("date.totalmilliseconds", "date.totalseconds", "date.totalminutes", "date.totalhours", "date.totaldays"):
+                a, b = self.eval(args[0]), self.eval(args[1])
+                secs = (a - b).total_seconds()
+                div = {"date.totalmilliseconds": 0.001, "date.totalseconds": 1, "date.totalminutes": 60,
+                       "date.totalhours": 3600, "date.totaldays": 86400}[fn]
+                return secs / div
+            if fn in ("date.addminutes", "addminutes"):
+                return self.eval(args[0]) + timedelta(minutes=float(str(self.eval(args[1])) or 0))
+            if fn in ("date.adddays", "adddays"):
                 dt = self.eval(args[0])
                 n = int(float(str(self.eval(args[1])) or 0))
                 return dt + timedelta(days=n)
@@ -762,7 +771,7 @@ class _EvalContext:
                 raw = str(self.eval(args[1])).strip()
                 n = float(raw) if raw else 0.0
                 return dt + timedelta(hours=n)
-            if fn == "date.addseconds":
+            if fn in ("date.addseconds", "addseconds"):
                 dt = self.eval(args[0])
                 n = float(str(self.eval(args[1])).strip() or 0)
                 return dt + timedelta(seconds=n)

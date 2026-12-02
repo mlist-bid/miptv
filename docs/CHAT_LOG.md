@@ -35,3 +35,8 @@
 - Редактор скриптов сайтов: #epg/kit/scripts («Скрипты сайтов» на главной) — список, правка файлов ini, новый скрипт из шаблона, удаление, «Проверить» (адреса, начало ответа сайта, найденные каналы/передачи). API /kit/providers (GET/POST/PUT/DELETE, /test).
 - Окна «Расписание»/«Параметры» прокручивают страницу к себе (раньше открывались вне экрана).
 - По аудиту: функция Trunc; заголовок "method"=POST в [url]; SSL DH_KEY_TOO_SMALL (уровень безопасности 1) — для telemach/sportklub и m.tv.sms.cz.
+
+## 1.120 (03.12)
+- Скрипты: идентификатор `Now`, Date.TotalMilliseconds/Seconds/Minutes/Hours/Days, AddDays/AddMinutes/AddSeconds без префикса Date; SSL SECLEVEL=0 + legacy renegotiation (m.tv.sms.cz).
+- «Проверить» в редакторе скриптов показывает заголовки запроса (Authorization скрыт) и тело ответа при ошибке сайта (для разбора 400 у telemach/sportklub).
+- Не лечится на сервере: rte.ie (schedule ходит на локальный 127.0.0.1:8088 — вспомогательная программа КИТ на ПК), meo.pt (410 Gone — адрес закрыт), Duo Media (нет DNS).
