@@ -409,3 +409,7 @@ h1 + .muted { margin-top: 0; }
 details.kit-group > summary { cursor: pointer; list-style: none; }
 details.kit-group > summary::before { content: '▸'; margin-right: .3rem; }
 details.kit-group[open] > summary::before { content: '▾'; }
+
+/* редактор скриптов сайтов */
+.kit-code { width: 100%; font-family: ui-monospace, Consolas, monospace; font-size: 13px; line-height: 1.45; white-space: pre; tab-size: 4; resize: vertical; }
+.kit-code-view { max-height: 220px; overflow: auto; font-size: 12px; white-space: pre-wrap; word-break: break-all; }

@@ -13,6 +13,128 @@ from ..viewers import base_url
 from .store import resolve_zone
 
 
+class ProviderCreate(BaseModel):
+    key: str = Field(min_length=1, max_length=80)
+    title: str = Field(default="", max_length=120)
+
+
+class ProviderSave(BaseModel):
+    title: str | None = Field(default=None, max_length=120)
+    files: dict[str, str | None] = Field(default_factory=dict)
+
+
+class ProviderTest(BaseModel):
+    what: Literal["channels", "schedule"] = "channels"
+    region: str = Field(default="1", max_length=200)
+    number: str = Field(default="", max_length=200)
+    name: str = Field(default="", max_length=200)
+    days: int = Field(default=1, ge=1, le=3)
+
+
+PROVIDER_TEMPLATE_CHANNELS = """version="1.00"
+[settings]
+\tchar set = "UTF-8"
+[url]
+[page] arr[name]
+\tvar = "Первый канал;Второй канал"
+\tsplit = ";"
+[page] arr[number]
+\tvar = "1;2"
+\tsplit = ";"
+[container]
+\tcycle = Arr.Length[name]
+[number]
+\tresult = Arr[number, Idx.Container]
+[name]
+\tresult = Arr[name, Idx.Container]
+"""
+
+PROVIDER_TEMPLATE_SCHEDULE = """version="1.00"
+[settings]
+\tupdate all days
+\tchar set = "UTF-8"
+[url]
+\turl = "https://example.com/schedule/" + Channel.Number + "/" + Date(Date.Current, "yyyy-MM-dd")
+[global]
+\tstart = "<table"
+[container] all
+\tstart = "<tr"
+[container] var[time]
+\t!begin = "<td class=\\"time\\">"
+\t!end = "</td>"
+\ttrim spaces
+[time]
+\tresult = Date.Parse(Var[time], "HH:mm")
+[container] var[title]
+\t!begin = "<td class=\\"title\\">"
+\t!end = "</td>"
+\tremove xml tags
+\tdecode html
+\ttrim spaces
+[title]
+\tresult = Var[title]
+"""
+
+
+class _RecordingFetcher:
+    """Обёртка над HttpxFetcher: запоминает адреса, коды/размеры и начало ответа — для окна «Проверить» в редакторе скриптов."""
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.log: list[dict] = []
+
+    def fetch(self, url, method="GET", headers=None, data=None, timeout=30.0, charset="utf-8", cookie_jar="default", blacklist=None, **kw):
+        entry = {"url": url, "method": method}
+        self.log.append(entry)
+        try:
+            body = self.inner.fetch(url, method=method, headers=headers, data=data, timeout=timeout, charset=charset,
+                                    cookie_jar=cookie_jar, blacklist=blacklist)
+        except Exception as exc:  # noqa: BLE001
+            entry["error"] = str(exc)[:300]
+            raise
+        entry["bytes"] = len(body)
+        entry["head"] = body[:600]
+        return body
+
+    def close(self):
+        self.inner.close()
+
+
+def _provider_view(prov: dict) -> dict:
+    from .dsl import is_chromium_provider
+    return {
+        "key": prov["key"], "title": prov["title"], "version": prov.get("version") or "",
+        "files": prov["files"], "chromium": is_chromium_provider(prov["key"], prov["files"]),
+    }
+
+
+def run_provider_test(prov: dict, what: str, region: str, number: str, name: str, days: int) -> dict:
+    """Пробный запуск скрипта: ничего не сохраняет, показывает какие адреса открывались и что получилось."""
+    from .dsl import HttpxFetcher, KitScriptRunner
+    rec = _RecordingFetcher(HttpxFetcher())
+    runner = KitScriptRunner(prov["key"], prov["files"], fetcher=rec)
+    result: dict = {"what": what, "ok": True, "error": "", "items": [], "count": 0}
+    try:
+        if what == "channels":
+            items = runner.run_channels(region=region or "1")
+            result["count"] = len(items)
+            result["items"] = [{"number": c.number, "name": c.name} for c in items[:60]]
+        else:
+            items = runner.run_schedule(channel={"number": number, "name": name, "region": region or "1"}, days=days)
+            result["count"] = len(items)
+            result["items"] = [{"start": datetime.fromtimestamp(p.start_utc).strftime("%d.%m %H:%M") + " UTC",
+                                "title": p.title} for p in items[:80]]
+    except Exception as exc:  # noqa: BLE001
+        result["ok"] = False
+        result["error"] = str(exc)[:500]
+    finally:
+        runner.close()
+    result["requests"] = rec.log[:12]
+    if result["ok"] and not result["count"]:
+        result["error"] = "Скрипт отработал, но ничего не нашёл. Посмотрите «Начало ответа» у адреса ниже: совпадают ли в нём ваши start/begin."
+    return result
+
+
 class PackCreate(BaseModel):
     title: str = Field(min_length=1, max_length=120)
     slug: str | None = Field(default=None, max_length=64)
@@ -115,7 +237,66 @@ def kit_router(services, require):
 
     @router.get("/providers")
     def list_providers():
-        return {"providers": store.list_providers()}
+        out = store.list_providers()
+        for pr in out:
+            pr["used"] = store.provider_usage(pr["key"])
+        return {"providers": out}
+
+
+    @router.post("/providers")
+    def create_provider(body: ProviderCreate):
+        key = body.key.strip()
+        if not key or any(c in key for c in "/\\"):
+            raise HTTPException(422, "Имя скрипта: без слэшей, например mysite.com")
+        if store.get_provider(key):
+            raise HTTPException(409, "Скрипт с таким именем уже есть")
+        files = {"channels.ini": PROVIDER_TEMPLATE_CHANNELS, "schedule.ini": PROVIDER_TEMPLATE_SCHEDULE}
+        return _provider_view(store.upsert_provider(key, body.title or key, files, version="1.00"))
+
+    @router.get("/providers/{key}")
+    def get_provider(key: str):
+        prov = store.get_provider(key)
+        if not prov:
+            raise HTTPException(404, "Скрипт не найден")
+        return _provider_view(prov)
+
+    @router.put("/providers/{key}")
+    def save_provider(key: str, body: ProviderSave):
+        from .dsl import parse_ini
+        prov = store.get_provider(key)
+        if not prov:
+            raise HTTPException(404, "Скрипт не найден")
+        files = dict(prov["files"])
+        for name, text in body.files.items():
+            if not name or "/" in name or "\\" in name or len(name) > 64:
+                raise HTTPException(422, f"Недопустимое имя файла: {name}")
+            if text is None:
+                files.pop(name, None)
+                continue
+            if len(text) > 400_000:
+                raise HTTPException(422, f"Файл {name} слишком большой")
+            if name.lower().endswith(".ini"):
+                try:
+                    parse_ini(text)
+                except Exception as exc:  # noqa: BLE001
+                    raise HTTPException(422, f"{name}: ошибка разбора — {exc}") from None
+            files[name] = text
+        saved = store.upsert_provider(key, body.title or prov["title"], files, version=prov.get("version") or "")
+        return _provider_view(saved)
+
+    @router.delete("/providers/{key}")
+    def delete_provider(key: str):
+        if store.provider_usage(key):
+            raise HTTPException(409, "Скрипт используется источниками — сначала удалите их")
+        store.delete_provider(key)
+        return {"ok": True}
+
+    @router.post("/providers/{key}/test")
+    def test_provider(key: str, body: ProviderTest):
+        prov = store.get_provider(key)
+        if not prov:
+            raise HTTPException(404, "Скрипт не найден")
+        return run_provider_test(prov, body.what, body.region, body.number, body.name, body.days)
 
     @router.get("/packs")
     def list_packs(request: Request):

@@ -315,6 +315,14 @@ class KitStore:
             row["files"] = json.loads(row["files_json"])
         return row
 
+    def provider_usage(self, key: str) -> int:
+        r = self.one("SELECT COUNT(*) AS n FROM sources WHERE provider_key=?", (key,))
+        return r["n"] if r else 0
+
+    def delete_provider(self, key: str) -> None:
+        with self.write() as db:
+            db.execute("DELETE FROM providers WHERE key=?", (key,))
+
     def upsert_provider(self, key: str, title: str, files: dict[str, str], version: str = "", imported_at: float | None = None):
         now = imported_at if imported_at is not None else time()
         payload = json.dumps(files, ensure_ascii=False)

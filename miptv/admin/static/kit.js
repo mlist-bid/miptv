@@ -93,6 +93,7 @@ function scheduleDialog(host, title, days, hours, onSave, allowEmptyHours = fals
     return {i: i + 1, input, node: el('label', {className: 'kit-day'}, input, n)};
   });
   const hoursInput = el('input', {value: hours || '', placeholder: allowEmptyHours ? 'как у набора' : '9'});
+  setTimeout(() => host.scrollIntoView({block: 'center', behavior: 'smooth'}), 30);
   host.replaceChildren(card(
     el('h2', {}, title),
     muted('Отметьте дни недели, когда обновлять, и часы (0–23, можно несколько через запятую: 4,16). Все дни отмечены = каждый день. Время — по часовому поясу набора.'),
@@ -134,6 +135,7 @@ async function packsListView() {
     const chosen = new Set(String(o.default_days || '').split(',').map(x => Number(x)).filter(Boolean));
     const dayBoxes = DAY_NAMES.map((n, i) => ({i: i + 1, input: el('input', {type: 'checkbox', checked: !chosen.size || chosen.has(i + 1)}), name: n}));
     const val = (name, v, attrs = {}) => field(name, 'f_' + name, v, attrs);
+    setTimeout(() => modalHost.scrollIntoView({block: 'start', behavior: 'smooth'}), 30);
     modalHost.replaceChildren(card(
       el('h2', {}, 'Параметры EPG KIT'),
       muted('Общие настройки, как в окне «Параметры» программы КИТ. Часы, дни и пояс ниже подставляются в НОВЫЕ наборы; у существующих наборов своё расписание (кнопка «Расписание»).'),
@@ -385,6 +387,7 @@ async function packsListView() {
         action('Импорт KIT', openImport, true),
         action('Новый набор', openNewPack),
         action('Параметры', openOptions),
+        el('a', {href: '#epg/kit/scripts', className: 'button'}, 'Скрипты сайтов'),
         action('Новая группа', newGroup),
         action('Обновить', async () => { data = await api('/kit/packs'); paint(); })),
       muted('Автоматический сбор телепрограммы с сайтов по скриптам KIT или готовых XMLTV и раздача файлов для Stalker-портала.'),
@@ -1023,9 +1026,102 @@ async function packDetailView(packId, initialTab = 'guide') {
   };
 }
 
+// ---------- редактор скриптов сайтов (#epg/kit/scripts) ----------
+async function scriptsView() {
+  const root = el('div', {className: 'stack'});
+  const FILES = ['channels.ini', 'schedule.ini', 'regions.ini', 'icons.ini', 'provider.ini'];
+  let list = (await api('/kit/providers')).providers;
+  let current = null;   // {key, title, files, chromium}
+  let fileName = 'schedule.ini';
+  let area = null;
+  const testOut = el('div', {className: 'stack'});
+
+  async function open(key) {
+    current = await api('/kit/providers/' + encodeURIComponent(key));
+    if (!(fileName in current.files)) fileName = Object.keys(current.files).find(n => n.endsWith('.ini')) || 'schedule.ini';
+    testOut.replaceChildren();
+    paint();
+  }
+
+  async function createNew() {
+    const key = (window.prompt('Имя нового скрипта (например mysite.com):') || '').trim();
+    if (!key) return;
+    const created = await api('/kit/providers', 'POST', {key, title: key});
+    list = (await api('/kit/providers')).providers;
+    await open(created.key);
+    tell('Создан шаблон скрипта «' + key + '». Замените адреса и правила на свои и нажмите «Проверить».');
+  }
+
+  async function saveFile() {
+    if (!current) return;
+    const saved = await api('/kit/providers/' + encodeURIComponent(current.key), 'PUT', {files: {[fileName]: area.value}});
+    current = saved;
+    tell('Сохранено: ' + fileName + '. Новый скрипт сработает при следующем сборе.');
+  }
+
+  function testBox() {
+    const what = el('select', {}, el('option', {value: 'channels'}, 'Список каналов сайта'), el('option', {value: 'schedule'}, 'Программа одного канала'));
+    const region = el('input', {value: '1', placeholder: 'регион (Region.Number)'});
+    const number = el('input', {placeholder: 'номер канала (Channel.Number) для программы'});
+    const run = async () => {
+      testOut.replaceChildren(muted('Проверяю…'));
+      const r = await api('/kit/providers/' + encodeURIComponent(current.key) + '/test', 'POST',
+        {what: what.value, region: region.value.trim() || '1', number: number.value.trim(), name: 'Тест'});
+      const reqs = (r.requests || []).map(q => el('details', {},
+        el('summary', {}, (q.error ? '✗ ' : '✓ ') + q.method + ' ' + q.url + (q.bytes != null ? '  (' + q.bytes + ' байт)' : '')),
+        q.error ? el('p', {className: 'error'}, q.error) : el('pre', {className: 'kit-code-view'}, 'Начало ответа:\n' + (q.head || ''))));
+      const rows = (r.items || []).map(i => what.value === 'channels' ? [i.number, i.name] : [i.start, i.title]);
+      testOut.replaceChildren(card(
+        el('h3', {}, r.ok && r.count ? 'Найдено: ' + r.count : 'Ничего не получилось'),
+        r.error ? el('p', {className: 'error'}, r.error) : null,
+        rows.length ? table(what.value === 'channels' ? ['Номер', 'Канал'] : ['Время', 'Передача'], rows) : null,
+        el('h3', {}, 'Какие адреса открывались'), ...reqs));
+    };
+    return card(
+      el('h3', {}, 'Проверить скрипт'),
+      muted('Запускает скрипт на сервере, ничего не сохраняет. Сначала сохраните файл, затем проверьте.'),
+      el('div', {className: 'bar'}, el('label', {}, 'Что проверить', what), el('label', {}, 'Регион', region), el('label', {}, 'Канал', number)),
+      bar(action('Проверить', run, true)),
+      testOut);
+  }
+
+  function paint() {
+    const sel = el('select', {onchange: e => { if (e.target.value) open(e.target.value); }},
+      el('option', {value: ''}, '— выберите скрипт —'),
+      list.map(p => el('option', {value: p.key, selected: current && current.key === p.key}, p.key + (p.used ? ' (источников: ' + p.used + ')' : ''))));
+    const parts = [
+      heading('Скрипты сайтов',
+        el('a', {href: '#epg/kit', className: 'button'}, '← К наборам'),
+        action('Новый скрипт', createNew, true)),
+      muted('Скрипт — это правила, по которым панель читает сайт телепрограммы (тот же формат, что в программе КИТ: файлы channels.ini — каналы, schedule.ini — программа). Здесь можно править импортированные скрипты и писать свои.'),
+      card(el('label', {}, 'Скрипт', sel))];
+    if (current) {
+      const tabs = Array.from(new Set([...FILES.filter(n => n in current.files), ...Object.keys(current.files).filter(n => n.endsWith('.ini'))]));
+      area = el('textarea', {className: 'kit-code', value: current.files[fileName] ?? '', spellcheck: false});
+      area.setAttribute('rows', '22');
+      parts.push(card(
+        el('h2', {}, current.key),
+        current.chromium ? el('p', {className: 'error'}, 'Этому скрипту нужен браузер Chromium (секции [web]). На сервере его нет — такой источник будет помечен «нужен Chromium» и не соберётся. Если сайт можно прочитать обычным запросом, перепишите скрипт без [web]; если нет — Chromium ставится на сервер отдельно и только с вашего слова (с бэкапом).') : null,
+        el('div', {className: 'bar'}, tabs.map(n => action(n + (n === fileName ? ' •' : ''), () => { fileName = n; paint(); }))),
+        area,
+        bar(action('Сохранить файл', saveFile, true),
+          action('Удалить скрипт', async () => {
+            if (!window.confirm('Удалить скрипт «' + current.key + '»? Источники с ним удалить нужно заранее.')) return;
+            await api('/kit/providers/' + encodeURIComponent(current.key), 'DELETE');
+            list = (await api('/kit/providers')).providers; current = null; paint();
+          }))),
+        testBox());
+    }
+    root.replaceChildren(...parts);
+  }
+  paint();
+  return {node: root, dispose: () => {}};
+}
+
 export function kitView(page) {
   const parts = page.split('/');
   const packId = parts[2] ? Number(parts[2]) : null;
+  if (parts[2] === 'scripts') return scriptsView();
   if (packId) return packDetailView(packId, parts[3] || 'guide');
   return packsListView();
 }

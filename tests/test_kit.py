@@ -606,3 +606,26 @@ def test_import_maps_region_id_to_number(tmp_path):
     # переимпорт с заменой не плодит дубли
     res = import_directory(store, root, title="Armenia", replace=True)
     assert len(store.list_channels(pid)) == 1 and len(store.list_sources(pid)) == 1
+
+
+def test_provider_editor_api(authorized, monkeypatch):
+    client, csrf = authorized
+    base = "/api/admin/kit/providers"
+    r = client.post(base, json={"key": "my.site", "title": "Мой сайт"}, headers=csrf)
+    assert r.status_code == 200 and "channels.ini" in r.json()["files"]
+    assert client.post(base, json={"key": "my.site"}, headers=csrf).status_code == 409
+    # пробный запуск шаблона: статические каналы, сеть не нужна
+    t = client.post(base + "/my.site/test", json={"what": "channels"}, headers=csrf).json()
+    assert t["ok"] and t["count"] == 2 and t["items"][0]["name"] == "Первый канал"
+    # сохранение с проверкой разбора и удаление
+    r = client.put(base + "/my.site", json={"files": {"regions.ini": "[region]\n"}}, headers=csrf)
+    assert r.status_code == 200 and "regions.ini" in r.json()["files"]
+    assert client.get(base + "/my.site").json()["chromium"] is False
+    assert client.delete(base + "/my.site", headers=csrf).status_code == 200
+    assert client.get(base + "/my.site").status_code == 404
+
+
+def test_trunc_and_weird_header_method():
+    from miptv.kit import dsl
+    ctx = dsl._EvalContext({}, {}, None, dsl.RegionItem("1", ""))
+    assert ctx.eval(dsl.parse_expr("Trunc(3.9)")) == 3

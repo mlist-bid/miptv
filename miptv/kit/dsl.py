@@ -569,7 +569,13 @@ class HttpxFetcher:
         if httpx is None:
             raise DslError("Модуль httpx не установлен")
         if cookie_jar not in self.clients:
-            self.clients[cookie_jar] = httpx.Client(follow_redirects=True, headers={"User-Agent": self.user_agent})
+            import ssl
+            ctx = ssl.create_default_context()
+            try:  # старые сайты с короткими ключами DH (ошибка DH_KEY_TOO_SMALL)
+                ctx.set_ciphers("DEFAULT:@SECLEVEL=1")
+            except ssl.SSLError:
+                pass
+            self.clients[cookie_jar] = httpx.Client(follow_redirects=True, verify=ctx, headers={"User-Agent": self.user_agent})
         return self.clients[cookie_jar]
 
     def fetch(self, url: str, method: str = "GET", headers: dict[str, str] | None = None,
@@ -729,6 +735,11 @@ class _EvalContext:
                 cond = self.eval(args[0])
                 truthy = cond if isinstance(cond, bool) else str(cond).lower() not in ("", "false", "0")
                 return self.eval(args[1] if truthy else args[2])
+            if fn in ("trunc", "int", "floor"):
+                try:
+                    return int(float(str(self.eval(args[0])).replace(",", ".")))
+                except ValueError:
+                    return 0
             if fn == "str":
                 v = self.eval(args[0])
                 if isinstance(v, bool):
@@ -1286,6 +1297,7 @@ class KitScriptRunner:
         timeout = settings["default_timeout"]
         headers = dict(settings["default_headers"])
         post_data = None
+        forced_method = ""
         cookie_jar = sec.target_name if sec.target_kind in ("cookie", "name") and sec.target_name else settings["default_cookie"]
         for raw_k, k, expr in sec.lines:
             if k == "url" and expr:
@@ -1298,14 +1310,18 @@ class KitScriptRunner:
                 post_data = str(ctx.eval(parse_expr(expr)))
             elif raw_k.startswith('"') and expr:
                 hname = raw_k.strip('"')
-                if hname.lower() not in ("authority", "method", "accept-encoding"):
+                if hname.lower() == "method":
+                    forced_method = str(ctx.eval(parse_expr(expr))).strip().upper()
+                elif hname.lower() not in ("authority", "accept-encoding"):
                     headers[hname] = str(ctx.eval(parse_expr(expr)))
         if not url_expr:
             return ""
         url = str(ctx.eval(parse_expr(url_expr))).strip()
         if not url:
             return ""
-        method = "POST" if post_data is not None else "GET"
+        method = "POST" if post_data is not None else (forced_method if forced_method == "POST" else "GET")
+        if method != "GET" and post_data is None:
+            post_data = ""
         return self._fetch_resource(url, method, headers, post_data, timeout, settings["charset"], cookie_jar, settings["blacklist"], wait_s)
 
     def _run_url_pipeline(self, sections: list[IniSection], settings: dict, ctx: _EvalContext) -> list[tuple[str, _EvalContext]]:
