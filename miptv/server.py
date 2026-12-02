@@ -10,7 +10,7 @@ from .health import Health
 from .health_api import health_router
 from .newfilms import distribute
 from .epgimport import Importer
-from . import __version__
+from . import __version__, broken
 import logging
 from time import time
 from logging.handlers import RotatingFileHandler
@@ -192,6 +192,13 @@ def create_app(root="/opt/miptv", services=None):
         autoupdater = Thread(target=epg_auto, daemon=True, name="epg-auto")
         try:
             s.notify.thread.start()
+            try:  # отметка перезапуска: по ней видно, что волна «упал мультиплексор» была из-за перезапуска панели
+                last = s.db.one("SELECT MAX(at) AS at FROM health_samples")
+                gap = time() - last["at"] if last and last["at"] else None
+                note = ("с прошлого замера прошло %d с" % gap) if gap else "первый запуск"
+                broken.record(s.db, "—", {}, "restart", detail="версия %s, %s" % (__version__, note))
+            except Exception:
+                LOG.warning("Не удалось записать перезапуск панели")
             s.engine.restore()
             thread.start()
             reminders.start()

@@ -131,7 +131,7 @@ def report(db, days=7, now=None):
         h["stale_max"] = max(h["stale_max"], r["stale"] or 0)
         h["lag_max"] = max(h["lag_max"], r["lag"] or 0)
         h["playing"] = max(h["playing"], r["playing"] or 0)
-    for r in db.all("SELECT at,kind FROM incidents WHERE at>?", (since,)):
+    for r in db.all("SELECT at,kind FROM incidents WHERE kind!='restart' AND at>?", (since,)):
         key = int(r["at"]) // 3600 * 3600
         h = hours.setdefault(key, {"hour": key, "samples": 0, "load": [], "idle": [], "wait": [], "steal": [], "link": [], "link_lost": 0,
                                    "stale_max": 0, "lag_max": 0, "playing": 0, "incidents": 0, "films": 0, "mux": 0, "kinds": {}})
@@ -195,7 +195,7 @@ def timeline(db, days=1, now=None):
             b["link"] = max(b["link"] or 0, r["link_ms"])
         b["stale"] = max(b["stale"], r["stale"] or 0)
         b["lag"] = max(b["lag"], r["lag"] or 0)
-    for r in db.all("SELECT at,kind FROM incidents WHERE at>=?", (since,)):
+    for r in db.all("SELECT at,kind FROM incidents WHERE kind!='restart' AND at>=?", (since,)):
         b = out.setdefault(int(r["at"]) // BUCKET * BUCKET, blank(int(r["at"]) // BUCKET * BUCKET))
         b["inc"] += 1
         b["mux"] += r["kind"] == "mux"
