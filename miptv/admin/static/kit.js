@@ -196,18 +196,18 @@ function howItWorks(open) {
 }
 
 // ---------- страница одного набора (#epg/kit/<id>[/<tab>]) ----------
-async function packDetailView(packId, initialTab = 'sources') {
+async function packDetailView(packId, initialTab = 'guide') {
   let pack = await api('/kit/packs/' + packId);
-  let tab = initialTab || 'sources';
+  let tab = initialTab || 'guide';
   let onlyBad = false;
   const body = el('div', {className: 'stack'});
   const topBox = el('div', {className: 'stack'});
   let timer = null;
 
   const tabsList = [
+    ['guide', 'Телепрограмма'],
     ['sources', 'Источники'],
-    ['channels', 'Каналы'],
-    ['guide', 'Программа'],
+    ['channels', 'Каналы и ID'],
     ['runs', 'Сборы'],
     ['file', 'Файл'],
   ];
@@ -281,7 +281,12 @@ async function packDetailView(packId, initialTab = 'sources') {
         : ok ? el('span', {className: 'ok'}, '✓ работает')
           : bad ? el('span', {className: 'bad'}, '✗ ошибка')
             : el('span', {className: 'muted'}, 'ещё не запускался');
-      const errText = s.last_error ? el('div', {className: 'bad', style: 'white-space:pre-line'}, s.last_error, el('div', {className: 'muted'}, 'Подробно по каждому каналу — вкладка «Сборы».')) : null;
+      const errLines = s.last_error ? String(s.last_error).split('\n').filter(Boolean) : [];
+      const shortLine = errLines.length ? (errLines[0].length > 110 ? errLines[0].slice(0, 110) + '…' : errLines[0]) : '';
+      const errText = errLines.length ? el('details', {},
+        el('summary', {className: 'bad', style: 'cursor:pointer'}, shortLine + (errLines.length > 1 ? `  (+ ещё причин: ${errLines.length - 1})` : '')),
+        el('div', {className: 'bad', style: 'white-space:pre-line;max-height:12rem;overflow:auto;font-size:.85em'}, errLines.join('\n')),
+        el('div', {className: 'muted'}, 'По каждому каналу — вкладка «Сборы».')) : null;
       return [
         el('div', {className: 'stack'}, el('strong', {}, s.name),
           el('span', {className: 'muted'}, s.kind === 'kit' ? 'Сайт (KIT): ' + (s.provider_key || '—') : 'Готовый XMLTV: ' + (s.config?.url || '—'))),
@@ -445,53 +450,127 @@ async function packDetailView(packId, initialTab = 'sources') {
   }
 
   async function renderGuide() {
+    // Экран «как в КИТ»: слева источники и каналы с отметками Ok/Er, сверху день и категория, справа программа дня, внизу описание.
+    const tz = pack.tz || 'Europe/Kyiv';
     const chRes = await api('/kit/packs/' + packId + '/channels');
-    const channels = chRes.channels || [];
-    if (!channels.length) {
-      body.replaceChildren(card(el('p', {className: 'empty'}, 'В этом наборе пока нет каналов.')));
+    const allChannels = chRes.channels || [];
+    if (!allChannels.length) {
+      body.replaceChildren(card(el('p', {className: 'empty'}, 'В этом наборе пока нет каналов. Импортируйте папку KIT или добавьте источник.')));
       return;
     }
-    let channelId = channels[0].id;
-    let day = new Date().toLocaleDateString('sv-SE');
-    const chSel = el('select', {}, channels.map(c => el('option', {value: String(c.id)}, c.name + ' (' + c.slug + ')')));
-    const dayInput = el('input', {type: 'date', value: day});
-    const listBox = el('div', {className: 'stack'});
+    const todayIn = () => new Date().toLocaleDateString('sv-SE', {timeZone: tz});
+    const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+    const dayLabel = iso => {
+      const d = new Date(iso + 'T12:00:00Z');
+      const dd = String(d.getUTCDate()).padStart(2, '0');
+      const mon = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'][d.getUTCMonth()];
+      const wd = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'][d.getUTCDay()];
+      return `${dd} ${mon} (${wd})`;
+    };
+    const hhmm = ts => new Date(ts * 1000).toLocaleTimeString('ru-RU', {hour: '2-digit', minute: '2-digit', timeZone: tz});
+    const chip = c => {
+      if (!c.enabled) return el('span', {className: 'badge', style: 'min-width:2.4rem;text-align:center'}, 'выкл');
+      if (c.no_programmes) return el('span', {className: 'badge alert', style: 'min-width:2.4rem;text-align:center'}, 'Er');
+      if (c.short_programmes) return el('span', {className: 'badge', style: 'min-width:2.4rem;text-align:center;color:#e0a800'}, 'мало');
+      return el('span', {className: 'badge success', style: 'min-width:2.4rem;text-align:center'}, 'Ok');
+    };
 
-    async function loadDay() {
-      const g = await api(`/kit/channels/${channelId}/guide?day=${encodeURIComponent(day)}`);
-      const progs = g.programmes || [];
-      if (!progs.length) {
-        listBox.replaceChildren(el('p', {className: 'empty'}, 'На выбранный день передач нет.'));
-        return;
-      }
-      const rows = progs.map(p => [
-        `${new Date(p.start_utc * 1000).toLocaleTimeString('ru-RU', TIME_ONLY)} – ${new Date(p.stop_utc * 1000).toLocaleTimeString('ru-RU', TIME_ONLY)}`,
-        el('div', {className: 'stack'}, el('strong', {}, p.title + (p.series ? ' ' + p.series : '')),
-          p.description ? el('span', {className: 'muted'}, p.description) : null),
-        p.category || '—',
-      ]);
-      listBox.replaceChildren(table(['Время', 'Передача', 'Категория'], rows));
+    let sourceId = 0;          // 0 = все источники
+    let channelId = allChannels[0].id;
+    let day = todayIn();
+    let category = '';
+    let filter = '';
+    let programmes = [];
+    let selected = -1;
+
+    const sources = pack.sources || [];
+    const sourceSel = el('select', {style: 'width:100%'},
+      el('option', {value: '0'}, 'Все источники (' + allChannels.length + ')'),
+      sources.map(sr => el('option', {value: String(sr.id)}, sr.name)));
+    const filterInput = el('input', {placeholder: 'Фильтр по названию', style: 'width:100%'});
+    const channelBox = el('div', {style: 'max-height:62vh;overflow:auto;border:1px solid var(--border,#2a3350);border-radius:8px'});
+    const daySel = el('select', {});
+    const catSel = el('select', {});
+    const progBox = el('div', {style: 'max-height:46vh;overflow:auto;border:1px solid var(--border,#2a3350);border-radius:8px;font-variant-numeric:tabular-nums'});
+    const descBox = el('div', {style: 'min-height:6rem;max-height:18vh;overflow:auto;border:1px solid var(--border,#2a3350);border-radius:8px;padding:.6rem .8rem'});
+    const infoLine = el('div', {className: 'muted'});
+
+    function fillDays() {
+      const t = todayIn();
+      const opts = [];
+      for (let i = -1; i <= 9; i++) { const iso = addDays(t, i); opts.push(el('option', {value: iso}, dayLabel(iso))); }
+      daySel.replaceChildren(...opts);
+      daySel.value = day;
     }
 
-    const shiftDay = delta => {
-      const dt = new Date(day + 'T12:00:00Z');
-      dt.setUTCDate(dt.getUTCDate() + delta);
-      day = dt.toISOString().slice(0, 10);
-      dayInput.value = day;
-      loadDay();
-    };
-    chSel.addEventListener('change', () => { channelId = Number(chSel.value); loadDay(); });
-    dayInput.addEventListener('change', () => { if (dayInput.value) { day = dayInput.value; loadDay(); } });
+    function visibleChannels() {
+      const q = filter.trim().toLowerCase();
+      return allChannels.filter(c => (!sourceId || c.source_id === sourceId) && (!q || (c.name || '').toLowerCase().includes(q) || (c.slug || '').toLowerCase().includes(q)));
+    }
 
+    function paintChannels() {
+      const list = visibleChannels();
+      channelBox.replaceChildren(...list.map(c => el('div', {
+        style: 'display:flex;gap:.5rem;align-items:center;padding:.3rem .6rem;cursor:pointer;' + (c.id === channelId ? 'background:rgba(99,102,241,.35);' : ''),
+        onclick: () => { channelId = c.id; selected = -1; paintChannels(); loadDay(); },
+      }, chip(c), el('span', {}, c.name))));
+      if (!list.length) channelBox.replaceChildren(el('p', {className: 'empty', style: 'padding:.6rem'}, 'Нет каналов по фильтру.'));
+    }
+
+    function paintDesc() {
+      const p = selected >= 0 ? shown()[selected] : null;
+      if (!p) { descBox.replaceChildren(el('span', {className: 'muted'}, 'Выберите передачу — здесь появится её описание.')); return; }
+      const meta = [p.category, p.year, p.country, p.rating].filter(Boolean).join(' · ');
+      descBox.replaceChildren(
+        el('div', {}, el('strong', {}, `${hhmm(p.start_utc)}–${hhmm(p.stop_utc)}  ${p.title}${p.series ? ' ' + p.series : ''}`)),
+        meta ? el('div', {className: 'muted'}, meta) : null,
+        el('div', {style: 'margin-top:.4rem;white-space:pre-line'}, p.description || 'Описания нет.'));
+    }
+
+    const shown = () => programmes.filter(p => !category || p.category === category);
+
+    function paintProgrammes() {
+      const list = shown();
+      if (!list.length) {
+        progBox.replaceChildren(el('p', {className: 'empty', style: 'padding:.6rem'}, 'На выбранный день передач нет.'));
+        paintDesc();
+        return;
+      }
+      progBox.replaceChildren(...list.map((p, i) => el('div', {
+        style: 'display:flex;gap:1rem;padding:.25rem .6rem;cursor:pointer;' + (i === selected ? 'background:rgba(99,102,241,.35);' : ''),
+        onclick: () => { selected = i; paintProgrammes(); },
+      }, el('span', {className: 'muted', style: 'white-space:nowrap'}, dayLabel(day)), el('span', {style: 'white-space:nowrap'}, hhmm(p.start_utc)), el('span', {}, p.title + (p.series ? ' ' + p.series : '')))));
+      paintDesc();
+    }
+
+    async function loadDay() {
+      const c = allChannels.find(x => x.id === channelId);
+      infoLine.textContent = c ? `${c.name} · передач в наборе: ${num(c.programmes_count)}` + (c.last_programme_at ? ' · программа есть до ' + new Date(c.last_programme_at * 1000).toLocaleString('ru-RU', {timeZone: tz, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'}) : ' · программы нет') : '';
+      progBox.replaceChildren(el('p', {className: 'empty', style: 'padding:.6rem'}, 'Загрузка…'));
+      const g = await api(`/kit/channels/${channelId}/guide?day=${encodeURIComponent(day)}`);
+      programmes = g.programmes || [];
+      const cats = [...new Set(programmes.map(p => p.category).filter(Boolean))];
+      catSel.replaceChildren(el('option', {value: ''}, '<Категория>'), ...cats.map(x => el('option', {value: x}, x)));
+      if (!cats.includes(category)) category = '';
+      catSel.value = category;
+      paintProgrammes();
+    }
+
+    sourceSel.addEventListener('change', () => { sourceId = Number(sourceSel.value); const l = visibleChannels(); if (l.length && !l.some(c => c.id === channelId)) { channelId = l[0].id; loadDay(); } paintChannels(); });
+    filterInput.addEventListener('input', () => { filter = filterInput.value; paintChannels(); });
+    daySel.addEventListener('change', () => { day = daySel.value; selected = -1; loadDay(); });
+    catSel.addEventListener('change', () => { category = catSel.value; selected = -1; paintProgrammes(); });
+    const shift = n => { day = addDays(day, n); fillDays(); if (![...daySel.options].some(o => o.value === day)) { day = daySel.options[daySel.options.length - 1].value; } daySel.value = day; selected = -1; loadDay(); };
+
+    fillDays();
     body.replaceChildren(card(
-      bar(
-        el('label', {}, 'Канал', chSel),
-        el('label', {}, 'День', dayInput),
-        action('← Предыдущий день', () => shiftDay(-1)),
-        action('Следующий день →', () => shiftDay(1)),
-      ),
-      listBox,
+      el('div', {style: 'display:grid;grid-template-columns:minmax(220px,300px) 1fr;gap:1rem;align-items:start'},
+        el('div', {className: 'stack'}, sourceSel, filterInput, channelBox),
+        el('div', {className: 'stack'},
+          bar(action('◀', () => shift(-1)), daySel, action('▶', () => shift(1)), catSel),
+          infoLine, progBox, descBox)),
     ));
+    paintChannels();
     await loadDay();
   }
 
@@ -561,6 +640,6 @@ async function packDetailView(packId, initialTab = 'sources') {
 export function kitView(page) {
   const parts = page.split('/');
   const packId = parts[2] ? Number(parts[2]) : null;
-  if (packId) return packDetailView(packId, parts[3] || 'sources');
+  if (packId) return packDetailView(packId, parts[3] || 'guide');
   return packsListView();
 }
