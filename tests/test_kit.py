@@ -1,0 +1,442 @@
+"""Тесты раздела EPG KIT: DSL-интерпретатор, импорт, сбор, XMLTV, API и раздача."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import gzip
+import io
+import json
+from pathlib import Path
+import sqlite3
+import zipfile
+
+import pytest
+
+from miptv.kit import KitService, KitStore, transliterate_slug
+from miptv.kit.collect import collect_pack, collect_source
+from miptv.kit.dsl import (
+    DslError,
+    KitScriptRunner,
+    UnsupportedProviderError,
+    is_chromium_provider,
+    run_channels,
+    run_schedule,
+)
+from miptv.kit.importer import import_directory, import_zip
+from miptv.kit.xmltv import XmltvError, verify_xmltv_file, write_pack_xmltv
+
+FIX_DIR = Path(__file__).parent / "fixtures" / "kit"
+
+
+def _load_provider_files(key: str) -> dict[str, str]:
+    pdir = FIX_DIR / "providers" / key
+    return {f.name: f.read_text(encoding="utf-8-sig", errors="replace") for f in pdir.iterdir() if f.is_file()}
+
+
+def _build_synthetic_kit_dir(root: Path) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "settings.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        '<Settings version="2.02"><Set timeZone="2" autoSummerTime="True" startAutoUpd="9" /></Settings>',
+        encoding="utf-8",
+    )
+    prov = root / "Providers" / "vsetv.com"
+    prov.mkdir(parents=True, exist_ok=True)
+    for k, v in _load_provider_files("vsetv.com").items():
+        (prov / k).write_text(v, encoding="utf-8")
+
+    chrom = root / "Providers" / "tvblog.it-(chromium-UTC)"
+    chrom.mkdir(parents=True, exist_ok=True)
+    for k, v in _load_provider_files("tvblog.it-(chromium-UTC)").items():
+        (chrom / k).write_text(v, encoding="utf-8")
+
+    db = sqlite3.connect(root / "epg.db")
+    db.execute("CREATE TABLE list(id INTEGER, value TEXT)")
+    db.execute("CREATE TABLE channel(id INTEGER PRIMARY KEY, idx INTEGER, name TEXT, number TEXT, provider TEXT, id_list INTEGER, id_region INTEGER, icon_url TEXT)")
+    db.execute("INSERT INTO list VALUES(1, 'Общие'), (2, 'Новости')")
+    db.execute("INSERT INTO channel VALUES(1, 1, '1+1 Україна', '346', 'vsetv.com', 1, 2, 'http://img/1p1.png')")
+    db.execute("INSERT INTO channel VALUES(2, 2, '1+1 Україна', '347', 'vsetv.com', 1, 2, '')")
+    db.execute("INSERT INTO channel VALUES(3, 3, 'Rai 1', 'rai1', 'tvblog.it-(chromium-UTC)', 2, 1, '')")
+    db.commit()
+    db.close()
+    return root
+
+
+# ---------- 1. DSL на сохранённых фикстурах ----------
+def test_dsl_parses_all_saved_fixtures_offline():
+    manifest = json.loads((FIX_DIR / "manifest.json").read_text(encoding="utf-8"))
+    now = datetime(2026, 12, 2, 12, 0, 0)
+    expected_nonempty = {
+        "vsetv.com": 100,
+        "comingsoon.it-(UTC)": 20,
+        "guidatv.org-it-(UTC)": 30,
+        "guidatv.sky.it(UTC)": 15,
+        "laguidatv.it-(UTC)": 20,
+        "libero.it-(UTC)": 30,
+        "raiplay.it-(UTC)": 10,
+        "tivu.tv-(UTC)": 15,
+    }
+    for key, info in manifest.items():
+        files = _load_provider_files(key)
+        if is_chromium_provider(key, files):
+            with pytest.raises(UnsupportedProviderError):
+                KitScriptRunner(key, files).run_schedule({"source_number": "1", "name": "Test"}, days=1, now=now)
+            continue
+        fmap = {f["url"]: (FIX_DIR / f["file"]).read_text(encoding="utf-8") for f in info.get("files", [])}
+        tz = "Europe/Kyiv" if info["country"] == "UA" else "Europe/Rome"
+        runner = KitScriptRunner(key, files, fetcher=lambda url, **kw: fmap.get(url, ""), tz_name=tz)
+        progs = runner.run_schedule(info["channel"], days=1, now=now)
+        if key in expected_nonempty:
+            assert len(progs) >= expected_nonempty[key], f"{key}: ожидалось >= {expected_nonempty[key]}, получено {len(progs)}"
+            assert all(p.title and p.start_utc < p.stop_utc for p in progs)
+        if key == "comingsoon.it-(UTC)":
+            assert not progs[0].title.startswith(">")
+
+
+def test_dsl_channels_regions_and_fd_and_blacklist():
+    files = _load_provider_files("vsetv.com")
+    runner = KitScriptRunner("vsetv.com", files, fetcher=lambda url, **kw: (
+        '<select><option value=channel_346 selected>1+1</option><option value=channel_357>Інтер (на укр.)</option></select>'
+    ))
+    regs = runner.run_regions()
+    assert [(r.number, r.name) for r in regs] == [("1", "На русском"), ("2", "На украинском")]
+    ch_ru = run_channels({"key": "vsetv.com", "files": files}, region="1", fetcher=lambda url, **kw: (
+        '<select><option value=channel_346 selected>1+1</option><option value=channel_357>Інтер (на укр.)</option></select>'
+    ))
+    assert [(c.number, c.name) for c in ch_ru] == [("346", "1+1")]
+    ch_uk = run_channels({"key": "vsetv.com", "files": files}, region="2", fetcher=lambda url, **kw: (
+        '<select><option value=channel_346 selected>1+1</option><option value=channel_357>Інтер (на укр.)</option></select>'
+    ))
+    assert [(c.number, c.name) for c in ch_uk] == [("357", "Інтер")]
+
+    # Проверка чёрного списка и [fd url]
+    custom = {
+        "schedule.ini": (
+            '[settings]\nchar set="utf-8"\n[black list]\nhost="blocked.example"\n'
+            '[url]\nurl="https://ok.example/page"\n'
+            '[container] all turn\nstart="<li>"\n'
+            '[container] var[time]\n!begin="<b>"\n!end="</b>"\n'
+            '[time]\nresult=Date.Parse(Var[time],"HH:mm")\n'
+            '[container] var[title]\n!begin="<i>"\n!end="</i>"\n'
+            '[title]\nresult=Var[title]\n'
+            '[container] var[fd_u]\n!begin="href=\\""\n!end="\\""\n'
+            '[fd url]\nurl=Var[fd_u]\n[fd cache]\nresult=Title\n'
+            '[fd page] var[fd_d]\n!begin="<p>"\n!end="</p>"\n[fd]\nresult=Var[fd_d]\n'
+        )
+    }
+    pages = {
+        "https://ok.example/page": '<li><b>23:30</b><i>Фильм</i><a href="https://ok.example/fd/1">d</a><li><b>00:15</b><i>Шоу</i>',
+        "https://ok.example/fd/1": "<p>Подробности фильма</p>",
+    }
+    progs = run_schedule({"key": "test", "files": custom}, {"source_number": "1", "name": "C"}, days=1,
+                         fetcher=lambda url, **kw: pages[url], fetch_details=True)
+    assert len(progs) == 2
+    assert progs[0].description == "Подробности фильма"
+    # Переход через полночь: вторая передача позже первой
+    assert progs[1].start_utc > progs[0].start_utc
+
+    from miptv.kit.dsl import HttpxFetcher
+    hf = HttpxFetcher()
+    with pytest.raises(DslError, match="чёрном списке"):
+        hf.fetch("https://blocked.example/x", blacklist={"blocked.example"})
+    hf.close()
+
+
+# ---------- 2. Транслитерация slug и стабильность ----------
+def test_transliterate_slug_and_uniqueness(tmp_path):
+    assert transliterate_slug("1+1 Україна") == "1plus1-ukraina"
+    assert transliterate_slug("Первый канал HD") == "pervyy-kanal-hd"
+    assert transliterate_slug("Rai 1 Città") == "rai-1-citta"
+
+    store = KitStore(tmp_path / "epgkit.db")
+    pack = store.create_pack("Украина")
+    src = store.create_source(pack["id"], "vsetv", "kit", provider_key="vsetv.com")
+    c1 = store.upsert_channel(pack["id"], src["id"], "1+1 Україна", source_number="10")
+    c2 = store.upsert_channel(pack["id"], src["id"], "1+1 Україна", source_number="11")
+    assert c1["slug"] == "1plus1-ukraina"
+    assert c2["slug"] == "1plus1-ukraina-2"
+
+    # Ручное переименование slug и проверка стабильности при повторном upsert
+    store.update_channel(c1["id"], slug="oneplusone-ua")
+    c1_again = store.upsert_channel(pack["id"], src["id"], "1+1 Україна Новое имя", source_number="10")
+    assert c1_again["slug"] == "oneplusone-ua"
+    assert c1_again["name"] == "1+1 Україна Новое имя"
+
+
+# ---------- 3. Импорт папки и ZIP ----------
+def test_importer_directory_zip_and_idempotency(tmp_path):
+    kit_dir = _build_synthetic_kit_dir(tmp_path / "src_kit")
+    store = KitStore(tmp_path / "epgkit.db")
+
+    res1 = import_directory(store, kit_dir, title="Украина")
+    assert res1["providers_imported"] == 2
+    assert res1["channels_processed"] == 3
+    pack = res1["pack"]
+    assert pack["tz"] == "Europe/Kyiv" and pack["schedule_hours"] == "9"
+
+    sources = store.list_sources(pack["id"])
+    assert len(sources) == 2
+    chrom_src = next(s for s in sources if "chrom" in (s["provider_key"] or ""))
+    assert chrom_src["enabled"] == 0 and "unsupported: browser" in (chrom_src["last_error"] or "")
+
+    # Повторный импорт дополняет, не дублирует
+    res2 = import_directory(store, kit_dir, pack_id=pack["id"])
+    assert len(store.list_sources(pack["id"])) == 2
+    assert len(store.list_channels(pack["id"])) == 3
+
+    # ZIP импорт + защита от path traversal
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for f in kit_dir.rglob("*"):
+            if f.is_file():
+                zf.write(f, f.relative_to(kit_dir))
+    zres = import_zip(store, buf.getvalue(), title="Украина ZIP")
+    assert zres["pack"]["slug"] == "ukraina-zip"
+    assert zres["channels_processed"] == 3
+
+    bad_buf = io.BytesIO()
+    with zipfile.ZipFile(bad_buf, "w") as zf:
+        zf.writestr("../../evil.txt", "boom")
+    with pytest.raises(ValueError, match="Небезопасный путь"):
+        import_zip(store, bad_buf.getvalue())
+
+
+# ---------- 4. Сбор, ретраи, ошибки, XMLTV и планировщик ----------
+def test_collect_xmltv_retries_pruning_and_atomic_replace(tmp_path):
+    store = KitStore(tmp_path / "epgkit.db")
+    pack = store.create_pack("Тест", slug="testpack", tz="Europe/Kyiv", schedule_hours="9")
+    manifest = json.loads((FIX_DIR / "manifest.json").read_text(encoding="utf-8"))
+    vsetv_info = manifest["vsetv.com"]
+    vsetv_html = (FIX_DIR / vsetv_info["files"][0]["file"]).read_text(encoding="utf-8")
+    store.upsert_provider("vsetv.com", "vsetv.com", _load_provider_files("vsetv.com"))
+
+    s_kit = store.create_source(pack["id"], "vsetv", "kit", provider_key="vsetv.com")
+    store.upsert_channel(pack["id"], s_kit["id"], "1+1 Марафон", source_number="346", region="2")
+
+    # XMLTV источник (gzip)
+    now_ts = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc).timestamp()
+    xml_bytes = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<tv><channel id="ext1"><display-name>Канал Внешний</display-name></channel>'
+        '<programme start="20261202100000 +0000" stop="20261202110000 +0000" channel="ext1">'
+        '<title>Новость дня</title><desc>Описание</desc><category>Новости</category></programme></tv>'
+    ).encode("utf-8")
+    gz_bytes = gzip.compress(xml_bytes)
+
+    attempts = {"xmltv": 0}
+
+    class MockFetcher:
+        def fetch(self, url, **kw):
+            return vsetv_html
+
+        def fetch_bytes(self, url, timeout=30.0):
+            attempts["xmltv"] += 1
+            if attempts["xmltv"] == 1:
+                raise ConnectionError("временный сбой")
+            return gz_bytes
+
+    s_xml = store.create_source(pack["id"], "ext", "xmltv", config={"url": "https://epg.invalid/feed.xml.gz"})
+    s_bad = store.create_source(pack["id"], "chrom", "kit", provider_key="tvblog.it-(chromium-UTC)")
+    store.upsert_provider("tvblog.it-(chromium-UTC)", "tvblog", _load_provider_files("tvblog.it-(chromium-UTC)"))
+
+    out_dir = tmp_path / "kit_out"
+    res = collect_pack(store, pack["id"], out_dir, fetcher=MockFetcher(), days=1, min_interval=0.0, now=now_ts)
+    assert attempts["xmltv"] == 2  # 1 повтор сработал
+    assert not res["ok"]  # chrom упал, но остальные собрались!
+    assert res["channels"] >= 2 and res["programmes"] > 100
+    assert any("unsupported: browser" in e["error"] for e in res["errors"])
+
+    xml_file = out_dir / "testpack.xml"
+    gz_file = out_dir / "testpack.xml.gz"
+    assert xml_file.is_file() and gz_file.is_file()
+    verify_xmltv_file(xml_file, gzipped=False)
+    verify_xmltv_file(gz_file, gzipped=True)
+    assert b'id="1plus1-marafon"' in xml_file.read_bytes()
+    assert b'id="kanal-vneshniy"' in xml_file.read_bytes()
+
+    # Проверка битого файла: verify_xmltv_file отклоняет обрезанный файл
+    broken = tmp_path / "broken.xml"
+    broken.write_bytes(b"<tv><channel id='a'></channel>")
+    with pytest.raises(XmltvError):
+        verify_xmltv_file(broken)
+
+
+def test_kit_service_scheduler_and_lock(tmp_path):
+    svc = KitService(tmp_path, min_interval=0.0)
+    pack = svc.store.create_pack("S", slug="sched", tz="UTC", schedule_hours="9")
+    # 09:05 UTC -> должен запуститься 1 раз; повторный tick в 09:10 не запускает
+    t1 = datetime(2026, 12, 2, 9, 5, tzinfo=timezone.utc).timestamp()
+    svc.store.update_pack(pack["id"], last_build_at=t1 - 7200)
+    started = svc.tick(now=t1)
+    assert started == [pack["id"]]
+    # Дождаться завершения потока, если ещё идёт
+    with svc._lock:
+        pass
+    import time as _t
+    for _ in range(50):
+        if not svc.is_pack_running(pack["id"]):
+            break
+        _t.sleep(0.05)
+    assert svc.tick(now=t1 + 300) == []
+
+
+# ---------- 5. HTTP API и публичная раздача ----------
+def test_kit_http_api_and_public_routes(authorized, services, tmp_path):
+    client, csrf = authorized
+    # Без авторизации недоступно
+    from fastapi.testclient import TestClient
+    from miptv.server import create_app
+    anon = TestClient(create_app(services=services))
+    assert anon.get("/api/admin/kit/packs").status_code == 401
+
+    # Импорт ZIP через /api/admin/kit/import
+    kit_dir = _build_synthetic_kit_dir(tmp_path / "kit_upload")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for f in kit_dir.rglob("*"):
+            if f.is_file():
+                zf.write(f, f.relative_to(kit_dir))
+
+    r_imp = client.post("/api/admin/kit/import?title=UA", content=buf.getvalue(),
+                        headers={**csrf, "Content-Type": "application/octet-stream"})
+    assert r_imp.status_code == 200
+    pack_id = r_imp.json()["pack"]["id"]
+
+    # Список наборов и детали
+    r_list = client.get("/api/admin/kit/packs")
+    assert r_list.status_code == 200 and len(r_list.json()["packs"]) == 1
+
+    r_det = client.get(f"/api/admin/kit/packs/{pack_id}")
+    assert r_det.status_code == 200 and r_det.json()["stats"]["channels"] == 3
+
+    # Каналы, переименование slug, гид
+    chs = client.get(f"/api/admin/kit/packs/{pack_id}/channels").json()["channels"]
+    ch0 = chs[0]
+    assert ch0["no_programmes"] is True
+    r_patch = client.patch(f"/api/admin/kit/channels/{ch0['id']}", json={"slug": "custom-1p1"}, headers=csrf)
+    assert r_patch.status_code == 200 and r_patch.json()["slug"] == "custom-1p1"
+
+    # Заполним передачи и сгенерируем XMLTV для проверки публичной раздачи
+    now_ts = datetime(2026, 12, 2, 10, 0, tzinfo=timezone.utc).timestamp()
+    services.kit.store.replace_channel_programmes(ch0["id"], [{
+        "start_utc": now_ts, "stop_utc": now_ts + 3600,
+        "title": "Тестовая передача", "category": "Новости", "description": "Текст",
+    }], now=now_ts)
+    services.kit.rebuild_xml_only(pack_id)
+
+    guide = client.get(f"/api/admin/kit/channels/{ch0['id']}/guide?day=2026-12-02").json()
+    assert len(guide["programmes"]) == 1 and guide["programmes"][0]["title"] == "Тестовая передача"
+
+    # Публичная раздача (без авторизации!)
+    pub_xml = anon.get("/kit/ua.xml")
+    assert pub_xml.status_code == 200 and b"custom-1p1" in pub_xml.content
+    pub_gz = anon.get("/kit/ua.xml.gz")
+    assert pub_gz.status_code == 200 and b"custom-1p1" in gzip.decompress(pub_gz.content)
+    assert anon.get("/kit/missing.xml").status_code == 404
+
+    # Статика UI
+    assert anon.get("/admin/static/kit.js").status_code == 200
+    assert "#epg/kit" in client.get("/admin/").text
+
+
+# ---------- 1.109: доработки после проверки ----------
+def _vsetv_week_programmes():
+    info = json.loads((FIX_DIR / "manifest.json").read_text(encoding="utf-8"))["vsetv.com"]
+    fmap = {f["url"]: (FIX_DIR / f["file"]).read_text(encoding="utf-8") for f in info["files"]}
+    runner = KitScriptRunner("vsetv.com", _load_provider_files("vsetv.com"),
+                             fetcher=lambda url, **kw: fmap.get(url, ""), tz_name="Europe/Kyiv")
+    return runner.run_schedule(info["channel"], days=7, now=datetime(2026, 12, 2, 12, 0, 0))
+
+
+def test_vsetv_page_timezone_is_read_from_page():
+    """vsetv.com отдаёт время в поясе посетителя (страница сохранена из Германии — CET).
+    Минута молчания идёт в 09:00 по Киеву = 07:00 UTC — так и должно получиться."""
+    from miptv.kit.dsl import detect_page_timezone
+    page = (FIX_DIR / "vsetv.com_0.html").read_text(encoding="utf-8")
+    assert str(detect_page_timezone(page)) == "Europe/Berlin"
+    assert detect_page_timezone("<html>без пояса</html>") is None
+    progs = _vsetv_week_programmes()
+    silence = [p for p in progs if "хвилина мовчання" in p.title]
+    assert silence, "минута молчания не найдена"
+    for p in silence:
+        assert datetime.fromtimestamp(p.start_utc, timezone.utc).strftime("%H:%M") == "07:00"
+
+
+def test_vsetv_matches_kit_reference_week():
+    """Сверка с epg.db KIT (Украина, 1+1 Марафон, неделя 30.11–06.12).
+    KIT пишет время на 2 ч раньше (UTC с пометкой +0200) — сравниваем с поправкой 2 ч."""
+    ref_path = FIX_DIR / "reference_vsetv_346.json"
+    ref = json.loads(ref_path.read_text(encoding="utf-8"))
+    progs = _vsetv_week_programmes()
+    ours = {round(p.start_utc): p.title for p in progs}
+    lo, hi = min(ours), max(ours)
+    window = {int(t) + 7200: title for t, title in ref.items() if lo <= int(t) + 7200 <= hi}
+    same = [t for t in window if ours.get(t) == window[t]]
+    assert len(window) >= 170
+    assert len(same) / len(window) >= 0.93, f"совпало {len(same)} из {len(window)}"
+
+
+def test_manual_channels_prefix_discover_and_delete(authorized, services):
+    client, csrf = authorized
+    r = client.post("/api/admin/kit/packs", json={"title": "Тест", "slug": "test-pack", "stalker_prefix": "UA_"}, headers=csrf)
+    assert r.status_code == 201 and r.json()["stalker_prefix"] == "UA_"
+    pack_id = r.json()["id"]
+    assert client.patch(f"/api/admin/kit/packs/{pack_id}", json={"stalker_prefix": "плохо"}, headers=csrf).status_code == 422
+    src = client.post(f"/api/admin/kit/packs/{pack_id}/sources",
+                      json={"name": "Файл", "kind": "xmltv", "config": {"url": "http://x/epg.xml"}}, headers=csrf).json()
+    ch = client.post(f"/api/admin/kit/sources/{src['id']}/channels",
+                     json={"name": "1+1 Україна", "source_number": "1805"}, headers=csrf)
+    assert ch.status_code == 201 and ch.json()["slug"] == "1plus1-ukraina"
+    again = client.post(f"/api/admin/kit/sources/{src['id']}/channels",
+                        json={"name": "1+1 Україна", "source_number": "1805"}, headers=csrf)
+    assert again.json()["id"] == ch.json()["id"]  # не дублирует
+    # «Каналы с сайта» только для KIT-источников
+    assert client.post(f"/api/admin/kit/sources/{src['id']}/discover", headers=csrf).status_code == 422
+    assert client.delete(f"/api/admin/kit/channels/{ch.json()['id']}", headers=csrf).status_code == 204
+    assert client.get(f"/api/admin/kit/packs/{pack_id}/channels").json()["channels"] == []
+
+
+def test_discover_channels_from_site(tmp_path):
+    svc = KitService(tmp_path, fetcher=lambda url, **kw: (
+        '<select><option value=channel_346 selected>1+1</option><option value=channel_357>Інтер (на укр.)</option></select>'))
+    store = svc.store
+    store.upsert_provider("vsetv.com", "vsetv.com", _load_provider_files("vsetv.com"))
+    pack = store.create_pack("UA")
+    src = store.create_source(pack["id"], name="vsetv", kind="kit", provider_key="vsetv.com", config={"region": "2"})
+    saved = svc.discover_source_channels(src["id"])
+    assert [(c["source_number"], c["slug"]) for c in saved] == [("357", "inter")]
+
+
+def test_scheduler_runs_one_pack_at_a_time(tmp_path):
+    svc = KitService(tmp_path)
+    a = svc.store.create_pack("A", tz="UTC", schedule_hours="9")
+    b = svc.store.create_pack("B", tz="UTC", schedule_hours="9")
+    gate = __import__("threading").Event()
+    calls = []
+
+    def fake_build(pack_id, days=7, background=True):
+        with svc._lock:
+            if pack_id in svc._active_packs:
+                return False
+            svc._active_packs.add(pack_id)
+        calls.append(pack_id)
+        return True
+
+    svc.start_pack_build = fake_build
+    t = datetime(2026, 12, 2, 9, 5, tzinfo=timezone.utc).timestamp()
+    assert svc.tick(now=t) == [a["id"]]
+    assert svc.tick(now=t + 60) == []  # A ещё собирается — B ждёт
+    svc._active_packs.clear()
+    svc.store.update_pack(a["id"], last_build_at=t + 100, last_build_ok=True)
+    assert svc.tick(now=t + 120) == [b["id"]]
+    assert calls == [a["id"], b["id"]]
+    gate.set()
+
+
+def test_empty_channel_is_reported(tmp_path):
+    store = KitStore(tmp_path / "k.db")
+    store.upsert_provider("vsetv.com", "vsetv.com", _load_provider_files("vsetv.com"))
+    pack = store.create_pack("UA")
+    src = store.create_source(pack["id"], name="vsetv", kind="kit", provider_key="vsetv.com", config={"region": "2"})
+    store.upsert_channel(pack["id"], src["id"], "Пустой", source_number="1")
+    res = collect_source(store, pack, store.get_source(src["id"]), fetcher=lambda url, **kw: "<html></html>", min_interval=0)
+    assert res["ok"] is False and "не отдал ни одной передачи" in res["errors"][0]["error"]

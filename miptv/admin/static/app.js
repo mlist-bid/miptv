@@ -894,6 +894,7 @@ async function render() {
   main.replaceChildren(el('div', {className: 'card skeleton', role: 'status', 'aria-label': 'Загрузка'}));
   for (const link of document.querySelectorAll('nav a')) {
     const active = link.hash === '#' + page || (page.startsWith('schedule/') && link.hash === '#schedule')
+      || (page.startsWith('epg/kit') && link.hash === '#epg/kit')
       || (page === 'player' && link.pathname.endsWith('/player'));
     if (active) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');

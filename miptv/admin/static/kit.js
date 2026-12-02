@@ -1,0 +1,543 @@
+// Раздел «EPG KIT»: наборы каналов, импорт конфигурации KIT, сбор программы с сайтов и выдача XMLTV.
+import {action, api, bar, card, check, copy, el, field, form, grid, select, submit, table, tell, upload} from './common.js';
+
+const FULL = {day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'};
+const TIME_ONLY = {hour: '2-digit', minute: '2-digit'};
+const stamp = v => v ? new Date(v * 1000).toLocaleString('ru-RU', FULL) : '—';
+const num = v => v == null ? '—' : Number(v).toLocaleString('ru-RU');
+const heading = (title, ...actions) => el('div', {className: 'bar spread'}, el('h1', {}, title), bar(...actions));
+const muted = text => el('p', {className: 'muted'}, text);
+const bytes = v => {
+  if (v == null) return '—';
+  const u = ['Б', 'КБ', 'МБ', 'ГБ'];
+  let n = Number(v), i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (n >= 100 || i === 0 ? n.toFixed(0) : n.toFixed(1)) + ' ' + u[i];
+};
+
+function ago(seconds) {
+  if (seconds == null) return '';
+  const s = Math.max(0, Math.round(Date.now() / 1000 - seconds));
+  if (s < 90) return 'только что';
+  if (s < 5400) return Math.round(s / 60) + ' мин назад';
+  if (s < 172800) return Math.round(s / 3600) + ' ч назад';
+  return Math.round(s / 86400) + ' дн. назад';
+}
+
+function freshnessBadge(pack) {
+  if (pack.running) {
+    const box = el('span', {className: 'epg-status'}, '⏳ Идёт сбор…');
+    box.dataset.state = 'wait';
+    return box;
+  }
+  if (!pack.last_build_at) {
+    const box = el('span', {className: 'epg-status'}, 'Ещё не собирался');
+    box.dataset.state = 'wait';
+    return box;
+  }
+  const ageH = (Date.now() / 1000 - pack.last_build_at) / 3600;
+  const text = 'обновлён ' + ago(pack.last_build_at) + ' (' + stamp(pack.last_build_at) + ')';
+  const box = el('span', {className: 'epg-status'}, (pack.last_build_ok === 0 ? '✗ Ошибка · ' : ageH < 26 ? '✓ ' : '⚠ ') + text);
+  if (pack.last_build_ok === 0 || ageH >= 72) box.dataset.state = 'late';
+  else if (ageH >= 26) box.dataset.state = 'wait';
+  else box.dataset.state = 'done';
+  return box;
+}
+
+const urlCell = url => el('div', {className: 'bar'}, el('code', {}, url), action('Копировать', () => copy(url)));
+
+// ---------- список наборов (#epg/kit) ----------
+async function packsListView() {
+  let data = await api('/kit/packs');
+  const holder = el('div', {className: 'stack'});
+  const modalHost = el('div', {className: 'stack'});
+  let timer = null;
+
+  function openNewPack() {
+    modalHost.replaceChildren(card(
+      el('h2', {}, 'Новый набор каналов'),
+      form(async fd => {
+        const title = String(fd.get('title') || '').trim();
+        const slug = String(fd.get('slug') || '').trim() || null;
+        const tz = String(fd.get('tz') || 'Europe/Kyiv').trim();
+        const schedule_hours = String(fd.get('schedule_hours') || '9').trim();
+        const stalker_prefix = String(fd.get('stalker_prefix') || '').trim();
+        const created = await api('/kit/packs', 'POST', {title, slug, tz, schedule_hours, stalker_prefix});
+        tell('Набор «' + created.title + '» создан');
+        location.hash = '#epg/kit/' + created.id;
+      },
+      grid(
+        field('Название набора (например, Украина или Италия)', 'title', '', {required: true, placeholder: 'Украина'}),
+        field('Короткое имя файла (латиницей, можно пусто)', 'slug', '', {placeholder: 'ukraine'}),
+        field('Часовой пояс', 'tz', 'Europe/Kyiv', {placeholder: 'Europe/Kyiv'}),
+        field('Час ежедневного сбора (0–23, можно несколько через запятую)', 'schedule_hours', '9', {placeholder: '9'}),
+        field('Префикс этого набора на «Сталкере» (для справки)', 'stalker_prefix', '', {placeholder: 'UA_'}),
+      ),
+      bar(submit('Создать набор'), action('Отмена', () => modalHost.replaceChildren()))),
+    ));
+  }
+
+  function openImport() {
+    const fileInput = el('input', {type: 'file', name: 'zip', accept: '.zip'});
+    const packOptions = [['', 'Создать новый набор'], ...data.packs.map(p => [String(p.id), 'Дополнить: ' + p.title])];
+    modalHost.replaceChildren(card(
+      el('h2', {}, 'Импорт из «КИТ Интернет телепрограмма»'),
+      muted('Загрузите ZIP-архив папки программы KIT (внутри settings.xml, epg.db и папка Providers) или укажите путь к папке на сервере. Папку Chromium.x64 и exe класть в архив не нужно — так архив в десятки раз меньше. Повторный импорт дополняет существующий набор, сохраняя адреса каналов.'),
+      form(async fd => {
+        const title = String(fd.get('title') || '').trim();
+        const slug = String(fd.get('slug') || '').trim();
+        const packId = String(fd.get('pack_id') || '').trim();
+        const serverPath = String(fd.get('path') || '').trim();
+        const file = fileInput.files?.[0];
+        let res;
+        if (file) {
+          const qs = new URLSearchParams();
+          if (title) qs.set('title', title);
+          if (slug) qs.set('slug', slug);
+          if (packId) qs.set('pack_id', packId);
+          res = await upload('/kit/import' + (qs.toString() ? '?' + qs : ''), file);
+        } else if (serverPath) {
+          res = await api('/kit/import', 'POST', {
+            path: serverPath,
+            ...(title ? {title} : {}),
+            ...(slug ? {slug} : {}),
+            ...(packId ? {pack_id: Number(packId)} : {}),
+          });
+        } else {
+          throw new Error('Выберите ZIP-архив или укажите путь к папке на сервере');
+        }
+        tell(`Импортировано: скриптов ${res.providers_imported}, каналов ${res.channels_processed}`);
+        modalHost.replaceChildren();
+        location.hash = '#epg/kit/' + res.pack.id;
+      },
+      grid(
+        select('Куда импортировать', 'pack_id', packOptions, ''),
+        field('Название нового набора (если создаётся новый)', 'title', '', {placeholder: 'Украина'}),
+        field('Короткое имя файла (латиницей, необязательно)', 'slug', '', {placeholder: 'ukraine'}),
+      ),
+      el('label', {}, 'ZIP-архив папки KIT', fileInput),
+      field('Или путь к папке KIT на сервере', 'path', '', {placeholder: '/opt/kit/UKRAINE'}),
+      bar(submit('Импортировать'), action('Отмена', () => modalHost.replaceChildren()))),
+    ));
+  }
+
+  function paint() {
+    const packs = data.packs || [];
+    if (!packs.length) {
+      holder.replaceChildren(card(el('p', {className: 'empty'}, 'Наборов пока нет. Нажмите «Импорт KIT» или «Новый набор».')));
+    } else {
+      const rows = packs.map(p => [
+        el('div', {className: 'stack'},
+          el('a', {href: '#epg/kit/' + p.id}, el('strong', {}, p.title)),
+          el('span', {className: 'muted'}, (p.enabled ? 'включён' : 'выключен') + ' · пояс ' + p.tz + ' · сбор в ' + p.schedule_hours + ':00')),
+        el('code', {}, p.slug),
+        p.file?.gz_exists || p.file?.xml_exists ? urlCell(p.file.gz_exists ? p.file.gz_url : p.file.xml_url) : el('span', {className: 'muted'}, 'файл ещё не собран'),
+        num(p.channels_count),
+        num(p.programmes_count),
+        freshnessBadge(p),
+        bar(
+          action('Собрать', async () => {
+            await api('/kit/packs/' + p.id + '/build', 'POST');
+            tell('Запущен сбор для «' + p.title + '»');
+            data = await api('/kit/packs');
+            paint();
+          }, true),
+          el('a', {href: '#epg/kit/' + p.id, className: 'button'}, 'Открыть'),
+        ),
+      ]);
+      holder.replaceChildren(card(table(['Набор', 'Slug', 'Адрес файла', 'Каналов', 'Передач', 'Обновление', ''], rows)));
+    }
+    clearInterval(timer);
+    if (packs.some(p => p.running)) {
+      timer = setInterval(async () => {
+        try { data = await api('/kit/packs'); } catch { return; }
+        paint();
+      }, 2500);
+    }
+  }
+
+  paint();
+  return {
+    node: el('div', {className: 'stack'},
+      heading('EPG KIT',
+        action('Импорт KIT', openImport, true),
+        action('Новый набор', openNewPack),
+        action('Обновить', async () => { data = await api('/kit/packs'); paint(); })),
+      muted('Автоматический сбор телепрограммы с сайтов по скриптам KIT или готовых XMLTV и раздача файлов для Stalker-портала.'),
+      modalHost,
+      holder),
+    dispose: () => clearInterval(timer),
+  };
+}
+
+// ---------- страница одного набора (#epg/kit/<id>[/<tab>]) ----------
+async function packDetailView(packId, initialTab = 'sources') {
+  let pack = await api('/kit/packs/' + packId);
+  let tab = initialTab || 'sources';
+  let onlyBad = false;
+  const body = el('div', {className: 'stack'});
+  const topBox = el('div', {className: 'stack'});
+  let timer = null;
+
+  const tabsList = [
+    ['sources', 'Источники'],
+    ['channels', 'Каналы'],
+    ['guide', 'Программа'],
+    ['runs', 'Сборы'],
+    ['file', 'Файл'],
+  ];
+
+  function paintHeader() {
+    const nav = el('nav', {className: 'bar', 'aria-label': 'Вкладки набора'},
+      tabsList.map(([id, title]) => el('button', {
+        type: 'button',
+        className: tab === id ? 'badge success' : 'badge',
+        onclick: () => { tab = id; paintHeader(); paintTab(); },
+      }, title)));
+    const st = pack.stats || {};
+    topBox.replaceChildren(
+      heading(pack.title,
+        action(pack.running ? 'Идёт сбор…' : 'Собрать сейчас', async () => {
+          await api('/kit/packs/' + packId + '/build', 'POST');
+          tell('Сбор набора запущен в фоне');
+          pack = await api('/kit/packs/' + packId);
+          paintHeader();
+          paintTab();
+        }, true),
+        el('a', {href: '#epg/kit', className: 'button'}, '← Все наборы')),
+      bar(
+        el('code', {}, pack.slug),
+        pack.stalker_prefix ? el('span', {className: 'muted'}, 'на «Сталкере»: ' + pack.stalker_prefix) : null,
+        freshnessBadge(pack),
+        el('span', {className: 'muted'}, `Каналов: ${num(st.channels)} · Передач: ${num(st.programmes)}`),
+        st.missing ? el('span', {className: 'bad'}, `Без программы: ${st.missing}`) : null,
+      ),
+      el('details', {}, el('summary', {}, 'Настройки набора'),
+        card(form(async fd => {
+          pack = await api('/kit/packs/' + packId, 'PATCH', {
+            title: String(fd.get('title') || '').trim(),
+            slug: String(fd.get('slug') || '').trim(),
+            tz: String(fd.get('tz') || '').trim(),
+            schedule_hours: String(fd.get('schedule_hours') || '').trim(),
+            stalker_prefix: String(fd.get('stalker_prefix') || '').trim(),
+            enabled: fd.get('enabled') === 'on',
+          });
+          tell('Настройки набора сохранены');
+          pack = await api('/kit/packs/' + packId);
+          paintHeader();
+        },
+        grid(
+          field('Название', 'title', pack.title, {required: true}),
+          field('Slug файла', 'slug', pack.slug, {required: true}),
+          field('Часовой пояс', 'tz', pack.tz),
+          field('Час автосбора (0–23, можно несколько через запятую)', 'schedule_hours', pack.schedule_hours),
+          field('Префикс на «Сталкере» (для справки, Сталкер не меняется)', 'stalker_prefix', pack.stalker_prefix || ''),
+        ),
+        check('Включён автосбор по расписанию', 'enabled', pack.enabled),
+        bar(submit('Сохранить'), action('Удалить набор', async () => {
+          if (!confirm('Удалить набор «' + pack.title + '» и все его каналы?')) return;
+          await api('/kit/packs/' + packId, 'DELETE');
+          tell('Набор удалён');
+          location.hash = '#epg/kit';
+        }))))),
+      nav,
+    );
+  }
+
+  async function renderSources() {
+    const provData = await api('/kit/providers');
+    const providers = provData.providers || [];
+    const sources = pack.sources || [];
+    const rows = sources.map(s => {
+      const ok = s.last_ok === 1;
+      const bad = s.last_ok === 0;
+      const statusEl = !s.enabled ? el('span', {className: 'muted'}, 'выключен')
+        : ok ? el('span', {className: 'ok'}, '✓ работает')
+          : bad ? el('span', {className: 'bad'}, '✗ ошибка')
+            : el('span', {className: 'muted'}, 'ещё не запускался');
+      const errText = s.last_error ? el('div', {className: 'bad'}, s.last_error) : null;
+      return [
+        el('div', {className: 'stack'}, el('strong', {}, s.name),
+          el('span', {className: 'muted'}, s.kind === 'kit' ? 'Сайт (KIT): ' + (s.provider_key || '—') : 'Готовый XMLTV: ' + (s.config?.url || '—'))),
+        el('div', {className: 'stack'}, statusEl, errText),
+        s.last_run_at ? stamp(s.last_run_at) : '—',
+        `${num(s.last_channels)} / ${num(s.last_programmes)}`,
+        bar(
+          action('Проверить', async () => {
+            await api('/kit/sources/' + s.id + '/run', 'POST');
+            tell('Проверка источника «' + s.name + '» запущена');
+            pack = await api('/kit/packs/' + packId);
+            renderSources();
+          }, true),
+          s.kind === 'kit' ? action('Каналы с сайта', async () => {
+            if (!confirm('Загрузить с сайта список всех каналов источника «' + s.name + '» и добавить их в набор? Уже добавленные каналы не дублируются.')) return;
+            const r = await api('/kit/sources/' + s.id + '/discover', 'POST');
+            tell('Каналов добавлено или обновлено: ' + r.added_or_updated);
+            pack = await api('/kit/packs/' + packId);
+            paintHeader();
+            renderSources();
+          }) : null,
+          action(s.enabled ? 'Выключить' : 'Включить', async () => {
+            await api('/kit/sources/' + s.id, 'PATCH', {enabled: !s.enabled});
+            pack = await api('/kit/packs/' + packId);
+            paintHeader();
+            renderSources();
+          }),
+          action('Переименовать', async () => {
+            const next = prompt('Новое название источника:', s.name);
+            if (!next || !next.trim()) return;
+            await api('/kit/sources/' + s.id, 'PATCH', {name: next.trim()});
+            pack = await api('/kit/packs/' + packId);
+            renderSources();
+          }),
+          action('Удалить', async () => {
+            if (!confirm('Удалить источник «' + s.name + '» и его каналы?')) return;
+            await api('/kit/sources/' + s.id, 'DELETE');
+            pack = await api('/kit/packs/' + packId);
+            paintHeader();
+            renderSources();
+          }),
+        ),
+      ];
+    });
+
+    const addBox = card(
+      el('h3', {}, 'Добавить источник'),
+      form(async fd => {
+        const kind = String(fd.get('kind') || 'xmltv');
+        const name = String(fd.get('name') || '').trim();
+        const provider_key = kind === 'kit' ? String(fd.get('provider_key') || '').trim() : null;
+        const url = String(fd.get('url') || '').trim();
+        if (kind === 'xmltv' && !url) throw new Error('Укажите ссылку на XMLTV');
+        if (kind === 'kit' && !provider_key) throw new Error('Выберите скрипт KIT');
+        await api('/kit/packs/' + packId + '/sources', 'POST', {
+          name: name || provider_key || url,
+          kind,
+          provider_key,
+          config: kind === 'xmltv' ? {url} : {region: String(fd.get('region') || '1')},
+        });
+        tell('Источник добавлен');
+        pack = await api('/kit/packs/' + packId);
+        paintHeader();
+        renderSources();
+      },
+      grid(
+        select('Тип источника', 'kind', [['xmltv', 'Готовый XMLTV по ссылке'], ['kit', 'Сайт по скрипту KIT']], 'xmltv'),
+        field('Название', 'name', '', {placeholder: 'Например, vsetv.com'}),
+        select('Скрипт KIT (для типа KIT)', 'provider_key',
+          [['', '— выберите —'], ...providers.map(p => [p.key, p.title])], ''),
+        field('Ссылка на XMLTV (.xml / .xml.gz)', 'url', '', {placeholder: 'https://example.com/epg.xml.gz'}),
+      ),
+      bar(submit('Добавить источник'))),
+    );
+
+    const addChannelBox = sources.length ? card(
+      el('h3', {}, 'Добавить канал вручную'),
+      muted('Номер канала на сайте — то, что подставляется в адрес страницы программы (для vsetv.com это число, для итальянских сайтов — часть адреса). Для XMLTV-источника — id канала в том файле.'),
+      form(async fd => {
+        const sourceId = String(fd.get('source_id') || '');
+        await api('/kit/sources/' + sourceId + '/channels', 'POST', {
+          name: String(fd.get('name') || '').trim(),
+          source_number: String(fd.get('source_number') || '').trim(),
+          region: String(fd.get('region') || '').trim() || null,
+          slug: String(fd.get('slug') || '').trim() || null,
+        });
+        tell('Канал добавлен');
+        pack = await api('/kit/packs/' + packId);
+        paintHeader();
+        renderSources();
+      },
+      grid(
+        select('Источник', 'source_id', sources.map(s => [String(s.id), s.name]), String(sources[0].id)),
+        field('Название канала', 'name', '', {required: true, placeholder: '1+1 Україна'}),
+        field('Номер канала на сайте', 'source_number', '', {required: true, placeholder: '1805'}),
+        field('Регион сайта (необязательно)', 'region', '', {placeholder: '2'}),
+        field('ID в XMLTV латиницей (необязательно — сделаю сам)', 'slug', '', {placeholder: '1plus1-ukraina'}),
+      ),
+      bar(submit('Добавить канал'))),
+    ) : null;
+
+    body.replaceChildren(
+      card(rows.length ? table(['Источник', 'Статус', 'Последний запуск', 'Каналов / передач', 'Действия'], rows)
+        : el('p', {className: 'empty'}, 'Источников пока нет. Добавьте источник ниже или импортируйте папку KIT.')),
+      addBox,
+      addChannelBox,
+    );
+  }
+
+  async function renderChannels() {
+    const res = await api('/kit/packs/' + packId + '/channels');
+    const all = res.channels || [];
+    const list = onlyBad ? all.filter(c => c.enabled && (c.no_programmes || c.short_programmes)) : all;
+    const prefix = pack.stalker_prefix || '';
+    const rows = list.map(c => {
+      const noProg = c.no_programmes;
+      const shortProg = !noProg && c.short_programmes;
+      const slugInput = el('input', {value: c.slug, style: 'min-width:10rem'});
+      const nameInput = el('input', {value: c.name, style: 'min-width:12rem'});
+      const until = c.last_programme_at ? stamp(c.last_programme_at) : 'нет программы';
+      const statusNode = noProg ? el('span', {className: 'bad'}, 'нет программы')
+        : shortProg ? el('span', {className: 'bad'}, 'до ' + until + ' (<3 дн.)')
+          : el('span', {className: 'ok'}, 'до ' + until);
+      return [
+        el('div', {className: 'stack'}, slugInput, prefix ? el('span', {className: 'muted'}, 'на Сталкере: ' + prefix + c.slug) : null),
+        nameInput,
+        el('div', {className: 'stack'}, c.source_name || '—', el('span', {className: 'muted'}, 'на сайте: ' + (c.source_number || '—'))),
+        noProg ? el('span', {className: 'bad'}, '0') : num(c.programmes_count),
+        statusNode,
+        bar(
+          action('Сохранить', async () => {
+            await api('/kit/channels/' + c.id, 'PATCH', {
+              name: nameInput.value.trim(),
+              slug: slugInput.value.trim(),
+            });
+            tell('Канал сохранён');
+            renderChannels();
+          }),
+          action(c.enabled ? 'Выкл' : 'Вкл', async () => {
+            await api('/kit/channels/' + c.id, 'PATCH', {enabled: !c.enabled});
+            renderChannels();
+          }),
+          action('Удалить', async () => {
+            if (!confirm('Удалить канал «' + c.name + '» из набора вместе с его программой?')) return;
+            await api('/kit/channels/' + c.id, 'DELETE');
+            renderChannels();
+          }),
+        ),
+      ];
+    });
+    const filterBtn = action(onlyBad ? 'Показать все каналы' : 'Показать только красные', () => { onlyBad = !onlyBad; renderChannels(); });
+    const summary = el('p', {},
+      'Всего каналов: ', el('strong', {}, num(all.length)),
+      ' · ',
+      el('span', {className: res.missing_count ? 'bad' : 'ok'}, `без программы: ${res.missing_count}`),
+      res.short_count > res.missing_count ? el('span', {className: 'bad'}, ` · короче 3 суток: ${res.short_count - res.missing_count}`) : null,
+    );
+    body.replaceChildren(card(bar(summary, filterBtn),
+      rows.length ? table(['Slug (ID в XMLTV)', 'Название', 'Источник', 'Передач', 'Программа есть до', 'Действия'], rows)
+        : el('p', {className: 'empty'}, 'Каналов пока нет.')));
+  }
+
+  async function renderGuide() {
+    const chRes = await api('/kit/packs/' + packId + '/channels');
+    const channels = chRes.channels || [];
+    if (!channels.length) {
+      body.replaceChildren(card(el('p', {className: 'empty'}, 'В этом наборе пока нет каналов.')));
+      return;
+    }
+    let channelId = channels[0].id;
+    let day = new Date().toLocaleDateString('sv-SE');
+    const chSel = el('select', {}, channels.map(c => el('option', {value: String(c.id)}, c.name + ' (' + c.slug + ')')));
+    const dayInput = el('input', {type: 'date', value: day});
+    const listBox = el('div', {className: 'stack'});
+
+    async function loadDay() {
+      const g = await api(`/kit/channels/${channelId}/guide?day=${encodeURIComponent(day)}`);
+      const progs = g.programmes || [];
+      if (!progs.length) {
+        listBox.replaceChildren(el('p', {className: 'empty'}, 'На выбранный день передач нет.'));
+        return;
+      }
+      const rows = progs.map(p => [
+        `${new Date(p.start_utc * 1000).toLocaleTimeString('ru-RU', TIME_ONLY)} – ${new Date(p.stop_utc * 1000).toLocaleTimeString('ru-RU', TIME_ONLY)}`,
+        el('div', {className: 'stack'}, el('strong', {}, p.title + (p.series ? ' ' + p.series : '')),
+          p.description ? el('span', {className: 'muted'}, p.description) : null),
+        p.category || '—',
+      ]);
+      listBox.replaceChildren(table(['Время', 'Передача', 'Категория'], rows));
+    }
+
+    const shiftDay = delta => {
+      const dt = new Date(day + 'T12:00:00Z');
+      dt.setUTCDate(dt.getUTCDate() + delta);
+      day = dt.toISOString().slice(0, 10);
+      dayInput.value = day;
+      loadDay();
+    };
+    chSel.addEventListener('change', () => { channelId = Number(chSel.value); loadDay(); });
+    dayInput.addEventListener('change', () => { if (dayInput.value) { day = dayInput.value; loadDay(); } });
+
+    body.replaceChildren(card(
+      bar(
+        el('label', {}, 'Канал', chSel),
+        el('label', {}, 'День', dayInput),
+        action('← Предыдущий день', () => shiftDay(-1)),
+        action('Следующий день →', () => shiftDay(1)),
+      ),
+      listBox,
+    ));
+    await loadDay();
+  }
+
+  async function renderRuns() {
+    const res = await api('/kit/runs?pack=' + packId);
+    const runs = res.runs || [];
+    const rows = runs.map(r => {
+      const dur = r.finished_at && r.started_at ? Math.max(0, Math.round(r.finished_at - r.started_at)) + ' с' : 'идёт…';
+      const status = r.finished_at == null ? 'идёт' : r.ok ? el('span', {className: 'ok'}, '✓ успешно') : el('span', {className: 'bad'}, '✗ с ошибками');
+      const errs = r.errors?.length ? el('details', {}, el('summary', {className: 'bad'}, `Ошибок: ${r.errors.length}`),
+        el('ul', {}, r.errors.slice(0, 30).map(e => el('li', {}, [e.source, e.channel, e.url, e.error].filter(Boolean).join(' · '))))) : '—';
+      return [stamp(r.started_at), dur, r.source_name || 'Весь набор', status, `${num(r.channels)} / ${num(r.programmes)}`, errs];
+    });
+    body.replaceChildren(card(
+      rows.length ? table(['Начало', 'Длительность', 'Объём', 'Статус', 'Каналов / передач', 'Ошибки'], rows)
+        : el('p', {className: 'empty'}, 'Сборов пока не было.')));
+  }
+
+  async function renderFile() {
+    const f = pack.file || {};
+    body.replaceChildren(
+      card(
+        el('h2', {}, 'Готовый файл XMLTV'),
+        table(['Параметр', 'Значение'], [
+          ['Адрес .xml.gz (для Stalker)', urlCell(f.gz_url || '')],
+          ['Адрес .xml', urlCell(f.xml_url || '')],
+          ['Размер .xml / .xml.gz', `${bytes(f.xml_size)} / ${bytes(f.gz_size)}`],
+          ['Время генерации', f.generated_at ? stamp(f.generated_at) + ' (' + ago(f.generated_at) + ')' : 'ещё не создан'],
+        ]),
+      ),
+      card(
+        el('h2', {}, 'Предпросмотр начала XML'),
+        f.preview ? el('pre', {className: 'log-box'}, f.preview) : el('p', {className: 'empty'}, 'Файл ещё не сформирован. Нажмите «Собрать сейчас».'),
+      ),
+    );
+  }
+
+  async function paintTab() {
+    if (tab === 'sources') await renderSources();
+    else if (tab === 'channels') await renderChannels();
+    else if (tab === 'guide') await renderGuide();
+    else if (tab === 'runs') await renderRuns();
+    else await renderFile();
+  }
+
+  function startPoll() {
+    clearInterval(timer);
+    if (pack.running) {
+      timer = setInterval(async () => {
+        try { pack = await api('/kit/packs/' + packId); } catch { return; }
+        paintHeader();
+        if (!pack.running) {
+          clearInterval(timer);
+          paintTab();
+        }
+      }, 2500);
+    }
+  }
+
+  paintHeader();
+  await paintTab();
+  startPoll();
+
+  return {
+    node: el('div', {className: 'stack'}, topBox, body),
+    dispose: () => clearInterval(timer),
+  };
+}
+
+export function kitView(page) {
+  const parts = page.split('/');
+  const packId = parts[2] ? Number(parts[2]) : null;
+  if (packId) return packDetailView(packId, parts[3] || 'sources');
+  return packsListView();
+}

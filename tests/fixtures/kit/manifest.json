@@ -1,0 +1,314 @@
+{
+  "1plus1.video": {
+    "country": "UA",
+    "status": "ok",
+    "channel": {
+      "source_number": "1plus1",
+      "name": "1+1 Марафон",
+      "region": "1"
+    },
+    "programmes": 0,
+    "sample": "",
+    "files": [
+      {
+        "url": "https://1plus1.video/tvguide/1plus1/2026-12-02",
+        "file": "1plus1.video_0.html",
+        "bytes": 72246
+      }
+    ]
+  },
+  "vsetv.com": {
+    "country": "UA",
+    "status": "ok",
+    "channel": {
+      "source_number": "346",
+      "name": "1+1 Марафон",
+      "region": "2"
+    },
+    "programmes": 181,
+    "sample": "\"Єдині новини\". Телемарафон.",
+    "files": [
+      {
+        "url": "http://www.vsetv.com/schedule_channel_346_week_2026-11-30.html",
+        "file": "vsetv.com_0.html",
+        "bytes": 146684
+      }
+    ]
+  },
+  "comingsoon.it-(UTC)": {
+    "country": "IT",
+    "status": "ok",
+    "channel": {
+      "source_number": "discovery-channel/",
+      "name": "Discovery Channel",
+      "region": "1"
+    },
+    "programmes": 36,
+    "sample": "Scherzi della natura",
+    "files": [
+      {
+        "url": "https://www.comingsoon.it/tv/oggi/tutti-programmi/discovery-channel/",
+        "file": "comingsoon.it-_UTC__0.html",
+        "bytes": 101610
+      },
+      {
+        "url": "https://www.comingsoon.it/tv/domani/tutti-programmi/discovery-channel/",
+        "file": "comingsoon.it-_UTC__1.html",
+        "bytes": 100463
+      }
+    ]
+  },
+  "guida.tv-(UTC)": {
+    "country": "IT",
+    "status": "ok",
+    "channel": {
+      "source_number": "https://www.guida.tv/programmi-tv/palinsesto/canale/826573/rai-1.html",
+      "name": "RAI 1",
+      "region": "6"
+    },
+    "programmes": 0,
+    "sample": "",
+    "files": [
+      {
+        "url": "https://www.guida.tv/programmi-tv/palinsesto/canale/826573/rai-1.html",
+        "file": "guida.tv-_UTC__0.html",
+        "bytes": 4447
+      },
+      {
+        "url": "https://www.guida.tv/programmi-tv/palinsesto/canale/826573/rai-1.html?dt=",
+        "file": "guida.tv-_UTC__1.html",
+        "bytes": 4447
+      }
+    ]
+  },
+  "guidatv.org-it-(UTC)": {
+    "country": "IT",
+    "status": "ok",
+    "channel": {
+      "source_number": "rai-1",
+      "name": "Rai 1",
+      "region": "1"
+    },
+    "programmes": 64,
+    "sample": "Previsioni Sulla Viabilità CCISS Viaggia",
+    "files": [
+      {
+        "url": "https://guidatv.org/canali/rai-1/ieri",
+        "file": "guidatv.org-it-_UTC__0.html",
+        "bytes": 339729
+      },
+      {
+        "url": "https://guidatv.org/canali/rai-1",
+        "file": "guidatv.org-it-_UTC__1.html",
+        "bytes": 281826
+      }
+    ]
+  },
+  "guidatv.quotidiano.net-(UTC)": {
+    "country": "IT",
+    "status": "ok",
+    "channel": {
+      "source_number": "/rai_1/",
+      "name": "RaiUno",
+      "region": "1"
+    },
+    "programmes": 0,
+    "sample": "",
+    "files": [
+      {
+        "url": "https://guidatv.quotidiano.net/rai_1/02-12-2026/",
+        "file": "guidatv.quotidiano.net-_UTC__0.html",
+        "bytes": 244550
+      }
+    ]
+  },
+  "guidatv.sky.it": {
+    "country": "IT",
+    "status": "ok",
+    "channel": {
+      "source_number": "9115",
+      "name": "Sky Uno",
+      "region": "21"
+    },
+    "programmes": 0,
+    "sample": "",
+    "files": [
+      {
+        "url": "https://apid.sky.it/gtv/v1/events?to=2026-12-03T02%3A59%3A00Z&pageSize=999&pageNum=0&from=2026-12-02T03%3A00%3A00Z&env=DTH&channels=9115",
+        "file": "guidatv.sky.it_0.html",
+        "bytes": 75132
+      }
+    ]
+  },
+  "guidatv.sky.it(UTC)": {
+    "country": "IT",
+    "status": "ok",
+    "channel": {
+      "source_number": "6611",
+      "name": "Horse TV HD",
+      "region": "21"
+    },
+    "programmes": 28,
+    "sample": "FEI Ride Originals 2023 S4",
+    "files": [
+      {
+        "url": "https://apid.sky.it/gtv/v1/channelsEvents?v=1.0.85-prod&to=2026-12-03T02%3A59%3A00Z&pageSize=999&from=2026-12-02T03%3A00%3A00Z&env=DTH&channelIds=6611",
+        "file": "guidatv.sky.it_UTC__0.html",
+        "bytes": 27226
+      }
+    ]
+  },
+  "laguidatv.it-(UTC)": {
+    "country": "IT",
+    "status": "ok",
+    "channel": {
+      "source_number": "canale-5",
+      "name": "Canale 5",
+      "region": "2"
+    },
+    "programmes": 33,
+    "sample": "Prima Pagina Tg5 - Prima Edizione Quotidiana Del...  (15')",
+    "files": [
+      {
+        "url": "https://www.laguidatv.it/02-dicembre/canale-5",
+        "file": "laguidatv.it-_UTC__0.html",
+        "bytes": 59398
+      }
+    ]
+  },
+  "libero.it-(UTC)": {
+    "country": "IT",
+    "status": "ok",
+    "channel": {
+      "source_number": "rai-1",
+      "name": "Rai 1",
+      "region": "1"
+    },
+    "programmes": 50,
+    "files": [
+      {
+        "url": "https://www.libero.it/magazine/guida-tv/?dt=oggi&fo=24&ch=rai-1",
+        "file": "libero.it-_UTC__0.html",
+        "bytes": 255735
+      },
+      {
+        "url": "https://www.libero.it/magazine/guida-tv/?dt=domani&fo=24&ch=rai-1",
+        "file": "libero.it-_UTC__1.html",
+        "bytes": 253969
+      }
+    ],
+    "sample": "Tg1"
+  },
+  "raiplay.it-(UTC)": {
+    "country": "IT",
+    "status": "ok",
+    "channel": {
+      "source_number": "rai-sport",
+      "name": "Rai Sport",
+      "region": "1"
+    },
+    "programmes": 17,
+    "sample": "Snowboard: Coppa del Mondo 2026-2027 - Snow Ruyi: Slalom Gigante Parallelo a Squadre",
+    "files": [
+      {
+        "url": "https://www.raiplay.it/palinsesto/guidatv/rai-sport/02-12-2026.html",
+        "file": "raiplay.it-_UTC__0.html",
+        "bytes": 20800
+      }
+    ]
+  },
+  "superguidatv.it": {
+    "country": "IT",
+    "status": "ok",
+    "channel": {
+      "source_number": "guida-programmi-tv-rai-1/217/",
+      "name": "Rai 1",
+      "region": "2"
+    },
+    "programmes": 0,
+    "sample": "",
+    "files": [
+      {
+        "url": "https://www.superguidatv.it/programmazione-canale/ieri/guida-programmi-tv-rai-1/217/",
+        "file": "superguidatv.it_0.html",
+        "bytes": 315142
+      },
+      {
+        "url": "https://www.superguidatv.it/programmazione-canale/oggi/guida-programmi-tv-rai-1/217/",
+        "file": "superguidatv.it_1.html",
+        "bytes": 318433
+      }
+    ]
+  },
+  "superguidatv.it-(UTC)": {
+    "country": "IT",
+    "status": "ok",
+    "channel": {
+      "source_number": "guida-programmi-tv-rai-1/217/",
+      "name": "Rai 1",
+      "region": "2"
+    },
+    "programmes": 0,
+    "sample": "",
+    "files": [
+      {
+        "url": "https://www.superguidatv.it/programmazione-canale/ieri/guida-programmi-tv-rai-1/217/",
+        "file": "superguidatv.it-_UTC__0.html",
+        "bytes": 315142
+      },
+      {
+        "url": "https://www.superguidatv.it/programmazione-canale/oggi/guida-programmi-tv-rai-1/217/",
+        "file": "superguidatv.it-_UTC__1.html",
+        "bytes": 318433
+      }
+    ]
+  },
+  "tivu.tv-(UTC)": {
+    "country": "IT",
+    "status": "ok",
+    "channel": {
+      "source_number": "Motor Trend",
+      "name": "Motor Trend",
+      "region": "1"
+    },
+    "programmes": 27,
+    "sample": "Top Gear",
+    "files": [
+      {
+        "url": "https://www.tivu.tv/epg_ajax_sat.aspx?d=0",
+        "file": "tivu.tv-_UTC__0.html",
+        "bytes": 1069372
+      }
+    ]
+  },
+  "tivu.tv-(UTC-1day)": {
+    "country": "IT",
+    "status": "ok",
+    "channel": {
+      "source_number": "3401",
+      "name": "RAI1",
+      "region": "1"
+    },
+    "programmes": 0,
+    "sample": "",
+    "files": [
+      {
+        "url": "https://www.tivu.tv/getPrograms.ashx?ik=3401",
+        "file": "tivu.tv-_UTC-1day__0.html",
+        "bytes": 5165
+      }
+    ]
+  },
+  "tv.zam.it-(UTC-chrom.)": {
+    "country": "IT",
+    "status": "unsupported: browser",
+    "programmes": 0,
+    "files": []
+  },
+  "tvblog.it-(chromium-UTC)": {
+    "country": "IT",
+    "status": "unsupported: browser",
+    "programmes": 0,
+    "files": []
+  }
+}

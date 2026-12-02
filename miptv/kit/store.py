@@ -1,0 +1,589 @@
+"""Хранилище данных EPG KIT (отдельная БД data/epgkit.db)."""
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+import json
+import re
+import sqlite3
+from time import time
+import unicodedata
+from zoneinfo import ZoneInfo
+
+TRANSLIT = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "ґ": "g", "д": "d", "е": "e", "є": "ye", "ё": "yo",
+    "ж": "zh", "з": "z", "и": "i", "і": "i", "ї": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+    "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f", "х": "kh",
+    "ц": "ts", "ч": "ch", "ш": "sh", "щ": "shch", "ъ": "", "ы": "y", "ь": "", "э": "e",
+    "ю": "yu", "я": "ya",
+}
+
+KEEP_PAST_DAYS = 2
+KEEP_FUTURE_DAYS = 21
+KEEP_RUNS_DAYS = 60
+
+MIGRATIONS = (
+    """
+    CREATE TABLE packs(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        slug TEXT NOT NULL UNIQUE,
+        title TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        tz TEXT NOT NULL DEFAULT 'Europe/Kyiv',
+        created_at REAL NOT NULL,
+        last_build_at REAL,
+        last_build_ok INTEGER,
+        schedule_hours TEXT NOT NULL DEFAULT '9'
+    );
+    CREATE TABLE providers(
+        key TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        files_json TEXT NOT NULL,
+        version TEXT NOT NULL DEFAULT '',
+        imported_at REAL NOT NULL
+    );
+    CREATE TABLE sources(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        pack_id INTEGER NOT NULL REFERENCES packs(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('kit', 'xmltv')),
+        provider_key TEXT,
+        config_json TEXT NOT NULL DEFAULT '{}',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        last_run_at REAL,
+        last_ok INTEGER,
+        last_error TEXT,
+        last_channels INTEGER NOT NULL DEFAULT 0,
+        last_programmes INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX sources_pack ON sources(pack_id);
+    CREATE TABLE channels(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        pack_id INTEGER NOT NULL REFERENCES packs(id) ON DELETE CASCADE,
+        source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+        slug TEXT NOT NULL,
+        name TEXT NOT NULL,
+        source_number TEXT NOT NULL DEFAULT '',
+        region TEXT NOT NULL DEFAULT '',
+        icon_url TEXT NOT NULL DEFAULT '',
+        category TEXT NOT NULL DEFAULT '',
+        position INTEGER NOT NULL DEFAULT 0,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        UNIQUE(pack_id, slug)
+    );
+    CREATE INDEX channels_pack_source ON channels(pack_id, source_id);
+    CREATE TABLE programmes(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+        start_utc REAL NOT NULL,
+        stop_utc REAL NOT NULL,
+        title TEXT NOT NULL,
+        subtitle TEXT NOT NULL DEFAULT '',
+        series TEXT NOT NULL DEFAULT '',
+        category TEXT NOT NULL DEFAULT '',
+        description TEXT NOT NULL DEFAULT '',
+        country TEXT NOT NULL DEFAULT '',
+        year INTEGER,
+        rating TEXT NOT NULL DEFAULT '',
+        image_url TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX programmes_channel_start ON programmes(channel_id, start_utc);
+    CREATE TABLE runs(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        pack_id INTEGER NOT NULL REFERENCES packs(id) ON DELETE CASCADE,
+        source_id INTEGER REFERENCES sources(id) ON DELETE SET NULL,
+        started_at REAL NOT NULL,
+        finished_at REAL,
+        ok INTEGER,
+        channels INTEGER NOT NULL DEFAULT 0,
+        programmes INTEGER NOT NULL DEFAULT 0,
+        errors_json TEXT NOT NULL DEFAULT '[]'
+    );
+    CREATE INDEX runs_pack_started ON runs(pack_id, started_at);
+    """,
+    # 2: префикс источника на «Сталкере» (только для справки: Сталкер сам приписывает «префикс_» к id канала)
+    "ALTER TABLE packs ADD COLUMN stalker_prefix TEXT NOT NULL DEFAULT '';",
+)
+
+
+def transliterate_slug(name: str, fallback: str = "channel") -> str:
+    """Формирует латинский slug из укр/рус/итал/лат названия ('1+1 Україна' -> '1plus1-ukraina')."""
+    text = (name or "").strip().lower().replace("+", "plus")
+    out = []
+    for ch in text:
+        if ch in TRANSLIT:
+            out.append(TRANSLIT[ch])
+        else:
+            norm = unicodedata.normalize("NFKD", ch)
+            for part in norm:
+                if not unicodedata.combining(part):
+                    out.append(part)
+    slug = re.sub(r"[^a-z0-9]+", "-", "".join(out)).strip("-")
+    slug = re.sub(r"-{2,}", "-", slug)
+    return (slug[:64].rstrip("-")) or fallback
+
+
+def validate_slug(value: str) -> str:
+    cleaned = re.sub(r"\s+", "-", (value or "").strip()).lower()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", cleaned, re.ASCII):
+        raise ValueError("Идентификатор (slug): латиница, цифры, - или _")
+    return cleaned
+
+
+def resolve_zone(tz_name: str):
+    try:
+        return ZoneInfo(tz_name or "Europe/Kyiv")
+    except Exception:  # noqa: BLE001
+        return ZoneInfo("UTC")
+
+
+class KitStore:
+    def __init__(self, path):
+        self.path = path
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.read() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+        with self.write() as db:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version > len(MIGRATIONS):
+                raise RuntimeError("Версия БД epgkit новее версии приложения")
+            for index, migration in enumerate(MIGRATIONS[version:], version + 1):
+                for statement in migration.split(";"):
+                    if statement.strip():
+                        db.execute(statement)
+                db.execute(f"PRAGMA user_version={index}")
+
+    @contextmanager
+    def read(self, timeout=30):
+        db = sqlite3.connect(self.path, timeout=timeout)
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        try:
+            yield db
+        finally:
+            db.close()
+
+    @contextmanager
+    def write(self):
+        with self.read(timeout=120) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+
+    def all(self, sql, args=()):
+        with self.read() as db:
+            return [dict(row) for row in db.execute(sql, args)]
+
+    def one(self, sql, args=()):
+        with self.read() as db:
+            row = db.execute(sql, args).fetchone()
+            return dict(row) if row else None
+
+    # ---------- наборы (packs) ----------
+    def list_packs(self):
+        rows = self.all(
+            """SELECT p.*,
+                      (SELECT COUNT(*) FROM sources s WHERE s.pack_id=p.id) AS sources_count,
+                      (SELECT COUNT(*) FROM channels c WHERE c.pack_id=p.id AND c.enabled=1) AS channels_count,
+                      (SELECT COUNT(*) FROM programmes pr JOIN channels c ON c.id=pr.channel_id
+                       WHERE c.pack_id=p.id AND c.enabled=1) AS programmes_count
+               FROM packs p ORDER BY p.id"""
+        )
+        return rows
+
+    def get_pack(self, pack_id: int):
+        return self.one("SELECT * FROM packs WHERE id=?", (pack_id,))
+
+    def get_pack_by_slug(self, slug: str):
+        return self.one("SELECT * FROM packs WHERE slug=?", (slug,))
+
+    def create_pack(self, title: str, slug: str | None = None, tz: str = "Europe/Kyiv",
+                    enabled: bool = True, schedule_hours: str = "9", stalker_prefix: str = "") -> dict:
+        title = (title or "").strip()
+        if not title:
+            raise ValueError("Укажите название набора")
+        base_slug = validate_slug(slug) if slug else transliterate_slug(title, fallback="pack")
+        final_slug = self._unique_pack_slug(base_slug)
+        now = time()
+        with self.write() as db:
+            cur = db.execute(
+                "INSERT INTO packs(slug,title,enabled,tz,created_at,schedule_hours) VALUES(?,?,?,?,?,?)",
+                (final_slug, title, int(bool(enabled)), tz or "Europe/Kyiv", now, str(schedule_hours or "9")),
+            )
+            pack_id = cur.lastrowid
+        if stalker_prefix:
+            return self.update_pack(pack_id, stalker_prefix=stalker_prefix)
+        return self.get_pack(pack_id)
+
+    def _unique_pack_slug(self, base: str) -> str:
+        existing = {r["slug"] for r in self.all("SELECT slug FROM packs")}
+        if base not in existing:
+            return base
+        n = 2
+        while f"{base}-{n}" in existing:
+            n += 1
+        return f"{base}-{n}"
+
+    def update_pack(self, pack_id: int, **fields) -> dict | None:
+        current = self.get_pack(pack_id)
+        if not current:
+            return None
+        updates = {}
+        if "title" in fields and fields["title"] is not None:
+            t = str(fields["title"]).strip()
+            if not t:
+                raise ValueError("Название не может быть пустым")
+            updates["title"] = t
+        if "slug" in fields and fields["slug"] is not None:
+            s = validate_slug(fields["slug"])
+            dup = self.one("SELECT id FROM packs WHERE slug=? AND id!=?", (s, pack_id))
+            if dup:
+                raise ValueError("Такой slug уже занят другим набором")
+            updates["slug"] = s
+        if "enabled" in fields and fields["enabled"] is not None:
+            updates["enabled"] = int(bool(fields["enabled"]))
+        if "tz" in fields and fields["tz"] is not None:
+            updates["tz"] = str(fields["tz"]).strip() or "Europe/Kyiv"
+        if "schedule_hours" in fields and fields["schedule_hours"] is not None:
+            updates["schedule_hours"] = str(fields["schedule_hours"]).strip()
+        if "stalker_prefix" in fields and fields["stalker_prefix"] is not None:
+            pref = str(fields["stalker_prefix"]).strip()
+            if pref and not re.fullmatch(r"[A-Za-z0-9._-]{1,40}_?", pref):
+                raise ValueError("Префикс: только латиница, цифры, точка, дефис, подчёркивание")
+            updates["stalker_prefix"] = pref
+        if "last_build_at" in fields:
+            updates["last_build_at"] = fields["last_build_at"]
+        if "last_build_ok" in fields:
+            updates["last_build_ok"] = None if fields["last_build_ok"] is None else int(bool(fields["last_build_ok"]))
+        if updates:
+            cols = ", ".join(f"{k}=?" for k in updates)
+            with self.write() as db:
+                db.execute(f"UPDATE packs SET {cols} WHERE id=?", (*updates.values(), pack_id))
+        return self.get_pack(pack_id)
+
+    def delete_pack(self, pack_id: int) -> bool:
+        with self.write() as db:
+            cur = db.execute("DELETE FROM packs WHERE id=?", (pack_id,))
+            return cur.rowcount > 0
+
+    # ---------- провайдеры (скрипты KIT) ----------
+    def list_providers(self):
+        return self.all("SELECT key, title, version, imported_at FROM providers ORDER BY key")
+
+    def get_provider(self, key: str):
+        row = self.one("SELECT * FROM providers WHERE key=?", (key,))
+        if row:
+            row["files"] = json.loads(row["files_json"])
+        return row
+
+    def upsert_provider(self, key: str, title: str, files: dict[str, str], version: str = "", imported_at: float | None = None):
+        now = imported_at if imported_at is not None else time()
+        payload = json.dumps(files, ensure_ascii=False)
+        with self.write() as db:
+            db.execute(
+                """INSERT INTO providers(key,title,files_json,version,imported_at) VALUES(?,?,?,?,?)
+                   ON CONFLICT(key) DO UPDATE SET title=excluded.title, files_json=excluded.files_json,
+                   version=excluded.version, imported_at=excluded.imported_at""",
+                (key, title or key, payload, version, now),
+            )
+        return self.get_provider(key)
+
+    # ---------- источники (sources) ----------
+    def list_sources(self, pack_id: int):
+        rows = self.all("SELECT * FROM sources WHERE pack_id=? ORDER BY id", (pack_id,))
+        for r in rows:
+            r["config"] = json.loads(r["config_json"] or "{}")
+            ch_count = self.one("SELECT COUNT(*) AS cnt FROM channels WHERE source_id=?", (r["id"],))
+            r["channels_count"] = ch_count["cnt"] if ch_count else 0
+        return rows
+
+    def get_source(self, source_id: int):
+        row = self.one("SELECT * FROM sources WHERE id=?", (source_id,))
+        if row:
+            row["config"] = json.loads(row["config_json"] or "{}")
+        return row
+
+    def create_source(self, pack_id: int, name: str, kind: str, provider_key: str | None = None,
+                      config: dict | None = None, enabled: bool = True) -> dict:
+        if kind not in ("kit", "xmltv"):
+            raise ValueError("Тип источника должен быть 'kit' или 'xmltv'")
+        name = (name or "").strip() or (provider_key or "Источник")
+        cfg = json.dumps(config or {}, ensure_ascii=False)
+        with self.write() as db:
+            cur = db.execute(
+                "INSERT INTO sources(pack_id,name,kind,provider_key,config_json,enabled) VALUES(?,?,?,?,?,?)",
+                (pack_id, name, kind, provider_key, cfg, int(bool(enabled))),
+            )
+            sid = cur.lastrowid
+        return self.get_source(sid)
+
+    def update_source(self, source_id: int, **fields) -> dict | None:
+        current = self.get_source(source_id)
+        if not current:
+            return None
+        updates = {}
+        if "name" in fields and fields["name"] is not None:
+            t = str(fields["name"]).strip()
+            if not t:
+                raise ValueError("Название источника не может быть пустым")
+            updates["name"] = t
+        if "enabled" in fields and fields["enabled"] is not None:
+            updates["enabled"] = int(bool(fields["enabled"]))
+        if "provider_key" in fields and fields["provider_key"] is not None:
+            updates["provider_key"] = fields["provider_key"]
+        if "config" in fields and fields["config"] is not None:
+            updates["config_json"] = json.dumps(fields["config"], ensure_ascii=False)
+        for col in ("last_run_at", "last_ok", "last_error", "last_channels", "last_programmes"):
+            if col in fields:
+                updates[col] = fields[col]
+        if updates:
+            cols = ", ".join(f"{k}=?" for k in updates)
+            with self.write() as db:
+                db.execute(f"UPDATE sources SET {cols} WHERE id=?", (*updates.values(), source_id))
+        return self.get_source(source_id)
+
+    def delete_source(self, source_id: int) -> bool:
+        with self.write() as db:
+            cur = db.execute("DELETE FROM sources WHERE id=?", (source_id,))
+            return cur.rowcount > 0
+
+    # ---------- каналы (channels) ----------
+    def unique_channel_slug(self, pack_id: int, name_or_slug: str, exclude_id: int | None = None, db=None) -> str:
+        base = transliterate_slug(name_or_slug, fallback="ch")
+        query = "SELECT slug FROM channels WHERE pack_id=?" + (" AND id!=?" if exclude_id is not None else "")
+        args = (pack_id, exclude_id) if exclude_id is not None else (pack_id,)
+        if db is not None:
+            taken = {r[0] for r in db.execute(query, args).fetchall()}
+        else:
+            taken = {r["slug"] for r in self.all(query, args)}
+        if base not in taken:
+            return base
+        n = 2
+        while f"{base}-{n}" in taken:
+            n += 1
+        return f"{base}-{n}"
+
+    def list_channels(self, pack_id: int, now: float | None = None) -> list[dict]:
+        now = time() if now is None else now
+        rows = self.all(
+            """SELECT c.*, s.name AS source_name, s.kind AS source_kind,
+                      COUNT(p.id) AS programmes_count,
+                      MIN(p.start_utc) AS first_programme_at,
+                      MAX(p.stop_utc) AS last_programme_at
+               FROM channels c
+               JOIN sources s ON s.id = c.source_id
+               LEFT JOIN programmes p ON p.channel_id = c.id
+               WHERE c.pack_id=?
+               GROUP BY c.id
+               ORDER BY c.position, c.id""",
+            (pack_id,),
+        )
+        three_days = now + 3 * 86400
+        for r in rows:
+            cnt = r["programmes_count"] or 0
+            last_at = r["last_programme_at"]
+            r["no_programmes"] = cnt == 0
+            r["short_programmes"] = cnt == 0 or (last_at is not None and last_at < three_days)
+        return rows
+
+    def get_channel(self, channel_id: int):
+        return self.one("SELECT * FROM channels WHERE id=?", (channel_id,))
+
+    def upsert_channel(self, pack_id: int, source_id: int, name: str, source_number: str = "",
+                       region: str = "", icon_url: str = "", category: str = "", position: int = 0,
+                       enabled: bool = True, slug: str | None = None) -> dict:
+        name = (name or "").strip() or source_number or "Канал"
+        with self.write() as db:
+            existing = None
+            if source_number:
+                existing = db.execute(
+                    "SELECT * FROM channels WHERE pack_id=? AND source_id=? AND source_number=?",
+                    (pack_id, source_id, source_number),
+                ).fetchone()
+            else:
+                existing = db.execute(
+                    "SELECT * FROM channels WHERE pack_id=? AND source_id=? AND name=?",
+                    (pack_id, source_id, name),
+                ).fetchone()
+            if existing is not None:
+                # Повторный импорт/сбор НЕ меняет существующий slug канала!
+                db.execute(
+                    """UPDATE channels SET name=?, region=COALESCE(NULLIF(?,''),region),
+                       icon_url=COALESCE(NULLIF(?,''),icon_url), category=COALESCE(NULLIF(?,''),category)
+                       WHERE id=?""",
+                    (name, str(region or ""), icon_url or "", category or "", existing["id"]),
+                )
+                ch_id = existing["id"]
+            else:
+                if slug:
+                    cand = validate_slug(slug)
+                    taken = db.execute("SELECT 1 FROM channels WHERE pack_id=? AND slug=?", (pack_id, cand)).fetchone()
+                    final_slug = self.unique_channel_slug(pack_id, cand, db=db) if taken else cand
+                else:
+                    final_slug = self.unique_channel_slug(pack_id, name, db=db)
+                cur = db.execute(
+                    """INSERT INTO channels(pack_id,source_id,slug,name,source_number,region,icon_url,category,position,enabled)
+                       VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                    (pack_id, source_id, final_slug, name, str(source_number or ""), str(region or ""),
+                     icon_url or "", category or "", int(position), int(bool(enabled))),
+                )
+                ch_id = cur.lastrowid
+        return self.get_channel(ch_id)
+
+    def update_channel(self, channel_id: int, **fields) -> dict | None:
+        current = self.get_channel(channel_id)
+        if not current:
+            return None
+        updates = {}
+        if "name" in fields and fields["name"] is not None:
+            t = str(fields["name"]).strip()
+            if not t:
+                raise ValueError("Название канала не может быть пустым")
+            updates["name"] = t
+        if "slug" in fields and fields["slug"] is not None:
+            s = validate_slug(fields["slug"])
+            dup = self.one("SELECT id FROM channels WHERE pack_id=? AND slug=? AND id!=?",
+                           (current["pack_id"], s, channel_id))
+            if dup:
+                raise ValueError("Такой slug уже занят другим каналом в наборе")
+            updates["slug"] = s
+        if "enabled" in fields and fields["enabled"] is not None:
+            updates["enabled"] = int(bool(fields["enabled"]))
+        if "category" in fields and fields["category"] is not None:
+            updates["category"] = str(fields["category"]).strip()
+        if "icon_url" in fields and fields["icon_url"] is not None:
+            updates["icon_url"] = str(fields["icon_url"]).strip()
+        if "position" in fields and fields["position"] is not None:
+            updates["position"] = int(fields["position"])
+        if updates:
+            cols = ", ".join(f"{k}=?" for k in updates)
+            with self.write() as db:
+                db.execute(f"UPDATE channels SET {cols} WHERE id=?", (*updates.values(), channel_id))
+        return self.get_channel(channel_id)
+
+    def delete_channel(self, channel_id: int) -> bool:
+        with self.write() as db:
+            cur = db.execute("DELETE FROM channels WHERE id=?", (channel_id,))
+            return cur.rowcount > 0
+
+    # ---------- передачи (programmes) ----------
+    def replace_channel_programmes(self, channel_id: int, items: list[dict], now: float | None = None):
+        now = time() if now is None else now
+        win_start = now - KEEP_PAST_DAYS * 86400
+        win_end = now + KEEP_FUTURE_DAYS * 86400
+        filtered = [
+            it for it in items
+            if it["stop_utc"] > it["start_utc"] and it["stop_utc"] >= win_start and it["start_utc"] <= win_end
+        ]
+        if not filtered:
+            return 0
+        min_start = min(it["start_utc"] for it in filtered)
+        max_start = max(it["start_utc"] for it in filtered)
+        with self.write() as db:
+            db.execute(
+                "DELETE FROM programmes WHERE channel_id=? AND start_utc>=? AND start_utc<=?",
+                (channel_id, min_start, max_start),
+            )
+            db.executemany(
+                """INSERT INTO programmes(channel_id,start_utc,stop_utc,title,subtitle,series,category,description,country,year,rating,image_url)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    (
+                        channel_id,
+                        float(it["start_utc"]),
+                        float(it["stop_utc"]),
+                        it["title"],
+                        it.get("subtitle", "") or "",
+                        it.get("series", "") or "",
+                        it.get("category", "") or "",
+                        it.get("description", "") or "",
+                        it.get("country", "") or "",
+                        it.get("year"),
+                        str(it.get("rating", "") or ""),
+                        it.get("image_url", "") or "",
+                    )
+                    for it in filtered
+                ),
+            )
+            db.execute(
+                "DELETE FROM programmes WHERE channel_id=? AND (stop_utc<? OR start_utc>?)",
+                (channel_id, win_start, win_end),
+            )
+        return len(filtered)
+
+    def get_channel_guide(self, channel_id: int, day_str: str, tz_name: str = "Europe/Kyiv") -> list[dict]:
+        tz = resolve_zone(tz_name)
+        day_date = datetime.strptime(day_str, "%Y-%m-%d").date()
+        start_dt = datetime.combine(day_date, datetime.min.time(), tz)
+        end_dt = start_dt + timedelta(days=1)
+        return self.all(
+            """SELECT * FROM programmes
+               WHERE channel_id=? AND stop_utc>? AND start_utc<?
+               ORDER BY start_utc""",
+            (channel_id, start_dt.timestamp(), end_dt.timestamp()),
+        )
+
+    def get_pack_programmes(self, pack_id: int, now: float | None = None) -> tuple[list[dict], list[dict]]:
+        now = time() if now is None else now
+        win_start = now - KEEP_PAST_DAYS * 86400
+        win_end = now + KEEP_FUTURE_DAYS * 86400
+        channels = self.all(
+            "SELECT * FROM channels WHERE pack_id=? AND enabled=1 ORDER BY position, id",
+            (pack_id,),
+        )
+        progs = self.all(
+            """SELECT p.*, c.slug AS channel_slug
+               FROM programmes p
+               JOIN channels c ON c.id = p.channel_id
+               WHERE c.pack_id=? AND c.enabled=1 AND p.stop_utc>=? AND p.start_utc<=?
+               ORDER BY c.position, c.id, p.start_utc""",
+            (pack_id, win_start, win_end),
+        )
+        return channels, progs
+
+    # ---------- история сборов (runs) ----------
+    def start_run(self, pack_id: int, source_id: int | None = None, now: float | None = None) -> int:
+        now = time() if now is None else now
+        with self.write() as db:
+            cur = db.execute(
+                "INSERT INTO runs(pack_id,source_id,started_at) VALUES(?,?,?)",
+                (pack_id, source_id, now),
+            )
+            return cur.lastrowid
+
+    def finish_run(self, run_id: int, ok: bool, channels: int, programmes: int, errors: list[dict], now: float | None = None):
+        now = time() if now is None else now
+        with self.write() as db:
+            db.execute(
+                "UPDATE runs SET finished_at=?, ok=?, channels=?, programmes=?, errors_json=? WHERE id=?",
+                (now, int(bool(ok)), int(channels), int(programmes), json.dumps(errors, ensure_ascii=False), run_id),
+            )
+
+    def list_runs(self, pack_id: int | None = None, limit: int = 100) -> list[dict]:
+        if pack_id is not None:
+            rows = self.all(
+                """SELECT r.*, s.name AS source_name, p.title AS pack_title
+                   FROM runs r
+                   LEFT JOIN sources s ON s.id = r.source_id
+                   LEFT JOIN packs p ON p.id = r.pack_id
+                   WHERE r.pack_id=? ORDER BY r.started_at DESC, r.id DESC LIMIT ?""",
+                (pack_id, limit),
+            )
+        else:
+            rows = self.all(
+                """SELECT r.*, s.name AS source_name, p.title AS pack_title
+                   FROM runs r
+                   LEFT JOIN sources s ON s.id = r.source_id
+                   LEFT JOIN packs p ON p.id = r.pack_id
+                   ORDER BY r.started_at DESC, r.id DESC LIMIT ?""",
+                (limit,),
+            )
+        for r in rows:
+            r["errors"] = json.loads(r["errors_json"] or "[]")
+        return rows
+
+    def prune(self, now: float | None = None):
+        now = time() if now is None else now
+        win_start = now - KEEP_PAST_DAYS * 86400
+        win_end = now + KEEP_FUTURE_DAYS * 86400
+        runs_cutoff = now - KEEP_RUNS_DAYS * 86400
+        with self.write() as db:
+            db.execute("DELETE FROM programmes WHERE stop_utc<? OR start_utc>?", (win_start, win_end))
+            db.execute("DELETE FROM runs WHERE started_at<?", (runs_cutoff,))

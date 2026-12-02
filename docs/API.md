@@ -73,3 +73,9 @@ JSON отправляется с `Content-Type: application/json`. Ошибки 
 
 В `POST /api/admin/subscribers` и `PUT /api/admin/subscribers/{id}` можно передать `mlist_user_id` для типов `playlist` и `both`. При настроенной интеграции поле обязательно для сохранения этих типов. `GET /api/admin/subscribers` возвращает ID связи. Для связанной записи вход и конфигурация приложения проверяют актуальные срок и блокировку из `users`. Ссылка берётся из текущего ключа, поэтому перевыпуск ключа применяется при следующем запросе конфигурации. `expires` в конфигурации сохраняет формат YYYY-MM-DD. Для прежних записей без связи действует прежняя конфигурация до назначения записи из базы плейлистов.
 
+
+## EPG KIT (1.109)
+
+Админ (`/api/admin/kit`, авторизация как у остальных): `GET/POST /packs`, `GET/PATCH/DELETE /packs/{id}` (поля: title, slug, tz, schedule_hours, enabled, stalker_prefix), `POST /packs/{id}/build`, `POST /packs/{id}/sources`, `PATCH/DELETE /sources/{id}`, `POST /sources/{id}/run`, `POST /sources/{id}/discover` (каналы с сайта по channels.ini), `POST /sources/{id}/channels` (канал вручную), `GET /packs/{id}/channels`, `PATCH/DELETE /channels/{id}`, `GET /channels/{id}/guide?day=YYYY-MM-DD`, `POST /import` (ZIP или JSON `{"path": ...}`), `GET /providers`, `GET /runs?pack=`.
+
+Публично: `GET /kit/<slug>.xml`, `GET /kit/<slug>.xml.gz`. Данные: `data/epgkit.db`, файлы `data/kit/`.
