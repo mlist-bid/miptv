@@ -281,7 +281,7 @@ async function packDetailView(packId, initialTab = 'sources') {
         : ok ? el('span', {className: 'ok'}, '✓ работает')
           : bad ? el('span', {className: 'bad'}, '✗ ошибка')
             : el('span', {className: 'muted'}, 'ещё не запускался');
-      const errText = s.last_error ? el('div', {className: 'bad'}, s.last_error) : null;
+      const errText = s.last_error ? el('div', {className: 'bad', style: 'white-space:pre-line'}, s.last_error, el('div', {className: 'muted'}, 'Подробно по каждому каналу — вкладка «Сборы».')) : null;
       return [
         el('div', {className: 'stack'}, el('strong', {}, s.name),
           el('span', {className: 'muted'}, s.kind === 'kit' ? 'Сайт (KIT): ' + (s.provider_key || '—') : 'Готовый XMLTV: ' + (s.config?.url || '—'))),
@@ -502,7 +502,7 @@ async function packDetailView(packId, initialTab = 'sources') {
       const dur = r.finished_at && r.started_at ? Math.max(0, Math.round(r.finished_at - r.started_at)) + ' с' : 'идёт…';
       const status = r.finished_at == null ? 'идёт' : r.ok ? el('span', {className: 'ok'}, '✓ успешно') : el('span', {className: 'bad'}, '✗ с ошибками');
       const errs = r.errors?.length ? el('details', {}, el('summary', {className: 'bad'}, `Ошибок: ${r.errors.length}`),
-        el('ul', {}, r.errors.slice(0, 30).map(e => el('li', {}, [e.source, e.channel, e.url, e.error].filter(Boolean).join(' · '))))) : '—';
+        el('ul', {}, r.errors.slice(0, 200).map(e => el('li', {}, [e.source, e.channel, e.error].filter(Boolean).join(' · '), e.url ? el('div', {className: 'muted'}, e.url) : null, e.detail ? el('div', {className: 'muted'}, 'тех. подробности: ' + e.detail) : null)))) : '—';
       return [stamp(r.started_at), dur, r.source_name || 'Весь набор', status, `${num(r.channels)} / ${num(r.programmes)}`, errs];
     });
     body.replaceChildren(card(
@@ -522,10 +522,7 @@ async function packDetailView(packId, initialTab = 'sources') {
           ['Время генерации', f.generated_at ? stamp(f.generated_at) + ' (' + ago(f.generated_at) + ')' : 'ещё не создан'],
         ]),
       ),
-      card(
-        el('h2', {}, 'Предпросмотр начала XML'),
-        f.preview ? el('pre', {className: 'log-box'}, f.preview) : el('p', {className: 'empty'}, 'Файл ещё не сформирован. Нажмите «Собрать сейчас».'),
-      ),
+      f.xml_exists || f.gz_exists ? null : card(el('p', {className: 'empty'}, 'Файл ещё не сформирован. Нажмите «Собрать сейчас».')),
     );
   }
 

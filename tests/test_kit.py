@@ -439,7 +439,7 @@ def test_empty_channel_is_reported(tmp_path):
     src = store.create_source(pack["id"], name="vsetv", kind="kit", provider_key="vsetv.com", config={"region": "2"})
     store.upsert_channel(pack["id"], src["id"], "Пустой", source_number="1")
     res = collect_source(store, pack, store.get_source(src["id"]), fetcher=lambda url, **kw: "<html></html>", min_interval=0)
-    assert res["ok"] is False and "не отдал ни одной передачи" in res["errors"][0]["error"]
+    assert res["ok"] is False and "передач на странице не нашлось" in res["errors"][0]["error"]
 
 
 def test_output_channel_ids_get_pack_prefix():
@@ -457,3 +457,45 @@ def test_output_channel_ids_get_pack_prefix():
     assert 'id="UA_tet"' in text and "UA_UA_" not in text
     xml2, _, _ = build_xmltv_bytes(FakeStore(), {"id": 1, "tz": "Europe/Kyiv", "stalker_prefix": ""})
     assert 'id="1plus1"' in xml2.decode("utf-8")
+
+
+def test_site_503_is_explained_retried_and_second_pass(tmp_path, monkeypatch):
+    import httpx
+    from miptv.kit import collect as kc
+
+    monkeypatch.setattr(kc, "TRANSIENT_DELAYS", (0.0, 0.0))
+    monkeypatch.setattr(kc, "RETRY_PASS_DELAY", 0.0)
+    monkeypatch.setattr(kc, "sleep", lambda s: None)
+    page = (FIX_DIR / "vsetv.com_0.html").read_text(encoding="utf-8")
+
+    def make_503(url):
+        req = httpx.Request("GET", url)
+        return httpx.HTTPStatusError("503", request=req, response=httpx.Response(503, request=req))
+
+    store = KitStore(tmp_path / "k.db")
+    store.upsert_provider("vsetv.com", "vsetv.com", _load_provider_files("vsetv.com"))
+    pack = store.create_pack("UA")
+    src = store.create_source(pack["id"], name="vsetv", kind="kit", provider_key="vsetv.com", config={"region": "2"})
+    store.upsert_channel(pack["id"], src["id"], "Всегда 503", source_number="346")
+
+    def always_503(url, **kw):
+        raise make_503(url)
+
+    res = collect_source(store, pack, store.get_source(src["id"]), fetcher=always_503, min_interval=0)
+    assert res["ok"] is False and res["channels"] == 0
+    err = res["errors"][0]
+    assert "503" in err["error"] and "временно" in err["error"]
+    assert err["detail"] and err["channel"] == "Всегда 503"
+    last = store.get_source(src["id"])["last_error"]
+    assert last.startswith("•") and "каналов: 1" in last
+
+    calls = {"n": 0}
+
+    def flaky(url, **kw):
+        calls["n"] += 1
+        if calls["n"] <= 3:
+            raise make_503(url)
+        return page
+
+    res2 = collect_source(store, pack, store.get_source(src["id"]), fetcher=flaky, min_interval=0)
+    assert res2["channels"] == 1 and not res2["errors"] and res2["ok"] is True

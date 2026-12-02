@@ -61,7 +61,7 @@ class ChannelUpdate(BaseModel):
     icon_url: str | None = Field(default=None, max_length=500)
 
 
-def _pack_file_info(kit, cfg, request: Request, pack: dict, with_preview: bool = False) -> dict:
+def _pack_file_info(kit, cfg, request: Request, pack: dict) -> dict:
     base = base_url(cfg, request)
     slug = pack["slug"]
     xml_path = kit.xml_path(slug, False)
@@ -77,18 +77,6 @@ def _pack_file_info(kit, cfg, request: Request, pack: dict, with_preview: bool =
         "gz_size": gz_path.stat().st_size if gz_ok else None,
         "generated_at": xml_path.stat().st_mtime if xml_ok else None,
     }
-    if with_preview and xml_ok:
-        try:
-            with xml_path.open("r", encoding="utf-8", errors="replace") as fh:
-                lines = []
-                for _ in range(45):
-                    line = fh.readline()
-                    if not line:
-                        break
-                    lines.append(line)
-                info["preview"] = "".join(lines)
-        except OSError:
-            info["preview"] = ""
     return info
 
 
@@ -143,7 +131,7 @@ def kit_router(services, require):
             "missing": missing,
             "short": short,
         }
-        pack["file"] = _pack_file_info(kit, cfg, request, pack, with_preview=True)
+        pack["file"] = _pack_file_info(kit, cfg, request, pack)
         return pack
 
     @router.patch("/packs/{pack_id}")

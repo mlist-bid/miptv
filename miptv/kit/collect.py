@@ -7,6 +7,7 @@ import os
 import re
 import threading
 from time import monotonic, sleep, time
+from urllib.parse import urlparse
 from xml.etree import ElementTree as ET
 
 from .dsl import DslError, HttpxFetcher, KitScriptRunner, UnsupportedProviderError, is_chromium_provider
@@ -31,6 +32,59 @@ def _lower_priority():
         pass
 
 
+TRANSIENT_CODES = {429, 500, 502, 503, 504}
+TRANSIENT_DELAYS = (5.0, 15.0, 40.0)  # паузы перед повторами, если сайт временно отказал (503/429 …)
+RETRY_PASS_DELAY = 30.0  # пауза перед вторым проходом по каналам, которые не отдались
+
+
+def _host(url: str) -> str:
+    try:
+        return urlparse(url).netloc or url
+    except ValueError:
+        return url
+
+
+def explain_error(exc: Exception, url: str = "") -> tuple[str, bool]:
+    """Понятный текст ошибки по-русски и признак «временная» (стоит повторить позже)."""
+    host = _host(url)
+    where = f" ({host})" if host else ""
+    if httpx is not None and isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        if code == 503:
+            return f"сайт{where} ответил 503: временно недоступен или ограничивает частоту запросов", True
+        if code == 429:
+            return f"сайт{where} ответил 429: слишком много запросов, нас притормозили", True
+        if code in (500, 502, 504):
+            return f"сайт{where} ответил {code}: ошибка на стороне сайта", True
+        if code in (403, 451):
+            return f"сайт{where} ответил {code}: доступ закрыт (возможно, блокировка адреса сервера)", False
+        if code in (404, 410):
+            return f"сайт{where} ответил {code}: страницы нет (канал убран или сменился адрес)", False
+        return f"сайт{where} ответил кодом {code}", False
+    if httpx is not None and isinstance(exc, httpx.TimeoutException):
+        return f"сайт{where} не ответил вовремя (таймаут)", True
+    if httpx is not None and isinstance(exc, (httpx.ConnectError, httpx.NetworkError)):
+        return f"не удалось соединиться с сайтом{where}: сеть или DNS", True
+    return f"{type(exc).__name__}: {exc}"[:300], False
+
+
+def _transient_delay(exc: Exception, attempt: int) -> float | None:
+    """Сколько ждать перед повтором, если ошибка временная; None — повторять не стоит."""
+    if attempt >= len(TRANSIENT_DELAYS):
+        return None
+    _, transient = explain_error(exc, "")
+    if not transient:
+        return None
+    delay = TRANSIENT_DELAYS[attempt]
+    try:
+        retry_after = exc.response.headers.get("Retry-After")  # type: ignore[attr-defined]
+        if retry_after and str(retry_after).isdigit():
+            delay = max(delay, min(float(retry_after), 60.0))
+    except AttributeError:
+        pass
+    return delay
+
+
 class PoliteFetcher:
     """Обёртка над HTTP-загрузчиком: пауза >= min_interval, 2 повтора, перехват адреса при ошибке."""
 
@@ -41,6 +95,18 @@ class PoliteFetcher:
         self.retries = retries
         self.last_call = 0.0
         self.last_url = ""
+        self.transient_streak = 0
+
+    def _backoff(self, exc: Exception, transient_attempt: int) -> bool:
+        """Сайт временно отказал (503/429/таймаут): подождать подольше, замедлиться, повторить."""
+        if self.transient_streak >= 3:
+            return False  # сайт лежит подряд на нескольких каналах — не тратим время на долгие ожидания
+        delay = _transient_delay(exc, transient_attempt)
+        if delay is None:
+            return False
+        self.min_interval = min(max(self.min_interval * 2, 1.5), 6.0)
+        sleep(delay)
+        return True
 
     def _pace(self):
         if self.min_interval > 0 and self.last_call > 0:
@@ -54,27 +120,38 @@ class PoliteFetcher:
               cookie_jar: str = "default", blacklist: set[str] | None = None):
         self.last_url = url
         last_exc = None
-        for attempt in range(self.retries + 1):
+        transient_attempt = 0
+        for attempt in range(self.retries + 1 + len(TRANSIENT_DELAYS)):
             self._pace()
             try:
                 if callable(self.inner) and not hasattr(self.inner, "fetch"):
-                    return self.inner(url, method=method, headers=headers, data=data, timeout=timeout, charset=charset)
-                return self.inner.fetch(
-                    url, method=method, headers=headers, data=data, timeout=timeout,
-                    charset=charset, cookie_jar=cookie_jar, blacklist=blacklist,
-                )
+                    res = self.inner(url, method=method, headers=headers, data=data, timeout=timeout, charset=charset)
+                else:
+                    res = self.inner.fetch(
+                        url, method=method, headers=headers, data=data, timeout=timeout,
+                        charset=charset, cookie_jar=cookie_jar, blacklist=blacklist,
+                    )
+                self.transient_streak = 0
+                return res
             except DslError:
                 raise
             except Exception as exc:  # noqa: BLE001
                 last_exc = exc
-                if attempt < self.retries:
-                    sleep(min(0.5 * (attempt + 1), 1.5))
+                if self._backoff(exc, transient_attempt):
+                    transient_attempt += 1
+                    continue
+                if attempt >= self.retries:
+                    break
+                sleep(min(0.5 * (attempt + 1), 1.5))
+        if last_exc is not None and explain_error(last_exc, url)[1]:
+            self.transient_streak += 1
         raise last_exc
 
     def fetch_bytes(self, url: str, timeout: float = DEFAULT_TIMEOUT) -> bytes:
         self.last_url = url
         last_exc = None
-        for attempt in range(self.retries + 1):
+        transient_attempt = 0
+        for attempt in range(self.retries + 1 + len(TRANSIENT_DELAYS)):
             self._pace()
             try:
                 if callable(self.inner) and not hasattr(self.inner, "fetch"):
@@ -90,8 +167,12 @@ class PoliteFetcher:
                     return resp.content
             except Exception as exc:  # noqa: BLE001
                 last_exc = exc
-                if attempt < self.retries:
-                    sleep(min(0.5 * (attempt + 1), 1.5))
+                if self._backoff(exc, transient_attempt):
+                    transient_attempt += 1
+                    continue
+                if attempt >= self.retries:
+                    break
+                sleep(min(0.5 * (attempt + 1), 1.5))
         raise last_exc
 
     def close(self):
@@ -183,6 +264,20 @@ def _collect_xmltv_source(store: KitStore, pack: dict, source: dict, fetcher: Po
     return len(ch_map), total_progs, []
 
 
+def summarize_errors(errors: list[dict]) -> str | None:
+    """Ошибки источника по-человечески: сгруппированы по причине, с числом и списком каналов."""
+    if not errors:
+        return None
+    groups: dict[str, list[str]] = {}
+    for e in errors:
+        groups.setdefault(e["error"], []).append(e.get("channel") or "источник")
+    lines = []
+    for text, names in groups.items():
+        shown = ", ".join(names[:8]) + (f" и ещё {len(names) - 8}" if len(names) > 8 else "")
+        lines.append(f"• {text} — каналов: {len(names)} ({shown})")
+    return "\n".join(lines)
+
+
 def collect_source(store: KitStore, pack: dict, source: dict, fetcher=None,
                    days: int = 7, min_interval: float = DEFAULT_MIN_INTERVAL,
                    now: float | None = None) -> dict:
@@ -202,7 +297,7 @@ def collect_source(store: KitStore, pack: dict, source: dict, fetcher=None,
                 ok = not errors
             except Exception as exc:  # noqa: BLE001
                 ok = False
-                errors.append({"url": polite.last_url or source["config"].get("url", ""), "error": f"{type(exc).__name__}: {exc}"[:300]})
+                errors.append({"url": polite.last_url or source["config"].get("url", ""), "error": explain_error(exc, polite.last_url or source["config"].get("url", ""))[0], "detail": f"{type(exc).__name__}: {exc}"[:300]})
         else:
             prov_key = source.get("provider_key") or ""
             provider = store.get_provider(prov_key)
@@ -218,48 +313,76 @@ def collect_source(store: KitStore, pack: dict, source: dict, fetcher=None,
                     (source["id"],),
                 )
                 runner = KitScriptRunner(prov_key, provider["files"], fetcher=polite, tz_name=pack.get("tz") or "Europe/Kyiv")
-                try:
-                    for ch in channels:
-                        try:
-                            items = runner.run_schedule(ch, days=days)
-                            dicts = [
-                                {
-                                    "start_utc": p.start_utc,
-                                    "stop_utc": p.stop_utc,
-                                    "title": p.title,
-                                    "subtitle": p.subtitle,
-                                    "series": p.series,
-                                    "category": p.category,
-                                    "description": p.description,
-                                    "country": p.country,
-                                    "year": p.year,
-                                    "rating": p.rating,
-                                    "image_url": p.image_url,
-                                }
-                                for p in items
-                            ]
-                            if not dicts:
-                                # сайт ответил, но передач нет: поменялась вёрстка, канал убран или неверный номер
-                                empty_channels += 1
-                                errors.append({
-                                    "channel": ch["name"],
-                                    "url": polite.last_url,
-                                    "error": "сайт не отдал ни одной передачи (проверьте номер канала или скрипт источника)",
-                                })
-                                continue
-                            progs_done += store.replace_channel_programmes(ch["id"], dicts, now=now)
-                            channels_done += 1
-                        except UnsupportedProviderError as exc:
-                            ok = False
-                            errors.append({"channel": ch["name"], "url": polite.last_url, "error": str(exc)})
-                            break
-                        except Exception as exc:  # noqa: BLE001
-                            ok = False
-                            errors.append({
+                def run_channel(ch):
+                    """('ok'|'empty'|'error'|'stop', ошибка|None, временная ли)."""
+                    nonlocal progs_done
+                    try:
+                        items = runner.run_schedule(ch, days=days)
+                        dicts = [
+                            {
+                                "start_utc": p.start_utc,
+                                "stop_utc": p.stop_utc,
+                                "title": p.title,
+                                "subtitle": p.subtitle,
+                                "series": p.series,
+                                "category": p.category,
+                                "description": p.description,
+                                "country": p.country,
+                                "year": p.year,
+                                "rating": p.rating,
+                                "image_url": p.image_url,
+                            }
+                            for p in items
+                        ]
+                        if not dicts:
+                            # сайт ответил, но передач нет: поменялась вёрстка, канал убран или неверный номер
+                            return "empty", {
                                 "channel": ch["name"],
                                 "url": polite.last_url,
-                                "error": f"{type(exc).__name__}: {exc}"[:300],
-                            })
+                                "error": "сайт ответил, но передач на странице не нашлось (канал убран, неверный номер или сменилась вёрстка — нужен новый скрипт)",
+                            }, False
+                        progs_done += store.replace_channel_programmes(ch["id"], dicts, now=now)
+                        return "ok", None, False
+                    except UnsupportedProviderError as exc:
+                        return "stop", {"channel": ch["name"], "url": polite.last_url, "error": str(exc)}, False
+                    except Exception as exc:  # noqa: BLE001
+                        text, transient = explain_error(exc, polite.last_url)
+                        return "error", {
+                            "channel": ch["name"],
+                            "url": polite.last_url,
+                            "error": text,
+                            "detail": f"{type(exc).__name__}: {exc}"[:300],
+                        }, transient
+
+                try:
+                    retry_later = []
+                    for ch in channels:
+                        kind, err, transient = run_channel(ch)
+                        if kind == "ok":
+                            channels_done += 1
+                        elif kind == "empty":
+                            empty_channels += 1
+                            errors.append(err)
+                        elif kind == "stop":
+                            ok = False
+                            errors.append(err)
+                            break
+                        else:
+                            if transient:
+                                retry_later.append((ch, err))
+                            else:
+                                errors.append(err)
+                    if retry_later:
+                        # сайт временно отказывал: ждём и пробуем ещё раз по этим каналам
+                        sleep(RETRY_PASS_DELAY)
+                        for ch, first_err in retry_later:
+                            kind, err, _ = run_channel(ch)
+                            if kind == "ok":
+                                channels_done += 1
+                            else:
+                                errors.append(err or first_err)
+                    if errors and any(e.get("detail") for e in errors):
+                        ok = False
                 finally:
                     runner.close()
                 if channels and channels_done == 0:
@@ -267,12 +390,12 @@ def collect_source(store: KitStore, pack: dict, source: dict, fetcher=None,
     finally:
         polite.close()
 
-    last_err = "; ".join(f"{e.get('channel') or e.get('url') or 'источник'}: {e['error']}" for e in errors[:5]) if errors else None
+    last_err = summarize_errors(errors)
     store.update_source(
         source["id"],
         last_run_at=time(),
         last_ok=int(bool(ok)),
-        last_error=last_err[:500] if last_err else None,
+        last_error=last_err[:1500] if last_err else None,
         last_channels=channels_done,
         last_programmes=progs_done,
     )
