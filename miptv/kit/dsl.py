@@ -560,7 +560,7 @@ def parse_ini(text: str) -> list[IniSection]:
 class HttpxFetcher:
     """HTTP-клиент для скриптов KIT (таймаут, куки, паузы, чёрный список хостов)."""
 
-    def __init__(self, timeout: float = 30.0, user_agent: str = "miptv-epgkit/1.0"):
+    def __init__(self, timeout: float = 30.0, user_agent: str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"):
         self.timeout = timeout
         self.user_agent = user_agent
         self.clients: dict[str, "httpx.Client"] = {}

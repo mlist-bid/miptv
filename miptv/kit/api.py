@@ -99,7 +99,7 @@ class _RecordingFetcher:
                     pass
             raise
         finally:
-            entry["sent"] = {k: ("***" if k.lower() == "authorization" else str(v)[:80]) for k, v in (headers or {}).items()}
+            entry["sent"] = {k: (("скрыто, длина %d, начало %s…" % (len(str(v)), str(v)[:10])) if k.lower() == "authorization" else str(v)[:80]) for k, v in (headers or {}).items()}
         entry["bytes"] = len(body)
         entry["head"] = body[:600]
         return body

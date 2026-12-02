@@ -40,3 +40,9 @@
 - Скрипты: идентификатор `Now`, Date.TotalMilliseconds/Seconds/Minutes/Hours/Days, AddDays/AddMinutes/AddSeconds без префикса Date; SSL SECLEVEL=0 + legacy renegotiation (m.tv.sms.cz).
 - «Проверить» в редакторе скриптов показывает заголовки запроса (Authorization скрыт) и тело ответа при ошибке сайта (для разбора 400 у telemach/sportklub).
 - Не лечится на сервере: rte.ie (schedule ходит на локальный 127.0.0.1:8088 — вспомогательная программа КИТ на ПК), meo.pt (410 Gone — адрес закрыт), Duo Media (нет DNS).
+
+## 1.121 (03.12)
+- User-Agent скриптов теперь браузерный (как у КИТ) — часть сайтов (united.cloud/telemach/sportklub) отвечала 400 «ботам».
+- «Проверить»: Authorization показывает длину и начало (для разбора 400).
+- Вручную на сервере поправлен скрипт telecomtv.uz (channels.ini: [global] start "channels":[ — сайт сменил формат; 180 каналов). Повторный импорт KIT перезапишет правку.
+- hophop.tv.uz: на странице больше нет tvAssetToken — скрипт устарел, нужен новый.
