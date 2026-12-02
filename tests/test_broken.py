@@ -132,3 +132,30 @@ def test_timeline_incidents_collect_and_duplicate_column_migration(tmp_path):
     raw.commit()
     raw.close()
     Database(path)
+
+
+def test_restart_caused_cuts_are_labeled_and_do_not_blame_film(tmp_path):
+    from miptv import broken, health
+    db = Database(tmp_path / "t.db")
+    now = 1_000_000.0
+    broken.record(db, "—", {}, "restart", detail="версия", now=now)
+    film = {"film_id": 7, "title": "Фильм"}
+    for i in range(6):
+        broken.record(db, "c%d" % i, film, "cut", minute=40, code=0, now=now + 20 + i)
+    assert not db.all("SELECT * FROM bad_films")      # перезапуск панели — не вина фильма
+    rows = health.incidents(db, days=1, now=now + 100)["rows"]
+    assert [r for r in rows if r["kind"] == "cut"] and all(r.get("cause") == "restart" for r in rows if r["kind"] == "cut")
+    points = health.timeline(db, days=1, now=now + 100)["points"]
+    assert sum(p["inc"] for p in points) == 0 and sum(p.get("rst", 0) for p in points) == 6
+    broken.record(db, "c9", film, "cut", minute=40, code=0, now=now + 3600)
+    assert health.incidents(db, days=1, now=now + 3700)["rows"][0].get("cause") is None
+
+
+def test_health_sample_records_new_measures(tmp_path):
+    from miptv import health
+    db = Database(tmp_path / "t.db")
+    class C: root = tmp_path
+    h = health.Health(db, C())
+    h.sample(now=1_000_000); h.sample(now=1_000_030)
+    row = db.one("SELECT disk_free,rss,fds,ssh FROM health_samples ORDER BY at DESC")
+    assert row["disk_free"] is not None and row["rss"] is not None and row["fds"] is not None and row["ssh"] is not None

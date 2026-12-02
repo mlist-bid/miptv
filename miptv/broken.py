@@ -11,6 +11,7 @@ from time import time
 LOG = logging.getLogger(__name__)
 KEEP_SECONDS = 180 * 86400
 WINDOW = 7 * 86400
+RESTART_WINDOW = 180      # секунд после «панель перезапущена»: обрывы в это время вызваны перезапуском, а не файлом
 SAME_PLACE = 4            # минут: сбои в пределах такого разброса считаются «на одном и том же месте»
 
 KINDS = {
@@ -29,6 +30,16 @@ FILM_KINDS = ("stall", "stall_skip", "ffmpeg", "ffmpeg_skip", "cut", "mux_reject
 HARD = ("stall_skip", "ffmpeg_skip", "mux_reject")
 
 
+def restarts(db, since):
+    """Времена перезапусков панели с момента since (с запасом: обрыв может случиться через минуту после перезапуска)."""
+    return [r["at"] for r in db.all("SELECT at FROM incidents WHERE kind='restart' AND at>? ORDER BY at", (since - RESTART_WINDOW,))]
+
+
+def caused(times, at):
+    """True, если обрыв в момент at случился в первые минуты после перезапуска панели."""
+    return any(0 <= at - t <= RESTART_WINDOW for t in times)
+
+
 def record(db, channel, film, kind, minute=None, code=None, detail="", now=None):
     """Записывает сбой фильма и при необходимости заносит фильм в список битых. Никогда не бросает исключение."""
     now = time() if now is None else now
@@ -38,7 +49,10 @@ def record(db, channel, film, kind, minute=None, code=None, detail="", now=None)
             conn.execute("INSERT INTO incidents(at,channel,film_id,title,kind,minute,code,detail) VALUES(?,?,?,?,?,?,?,?)",
                          (now, channel, film_id, title, kind, minute, code, (detail or "")[:400]))
             conn.execute("DELETE FROM incidents WHERE at<?", (now - KEEP_SECONDS,))
-            if film_id is not None and kind in FILM_KINDS:
+            recent = conn.execute("SELECT 1 FROM incidents WHERE kind='restart' AND at>? AND at<=?",
+                                  (now - RESTART_WINDOW, now)).fetchone()
+            # сразу после перезапуска панели обрывы вызваны перезапуском — фильм виноватым не считаем
+            if film_id is not None and kind in FILM_KINDS and not recent and kind != "restart":
                 judge(conn, film_id, title, now)
     except Exception as exc:  # журнал не должен ронять эфир
         LOG.warning("Запись сбоя не удалась (%s)", type(exc).__name__)

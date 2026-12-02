@@ -71,7 +71,9 @@ export async function healthView() {
       h.samples ? el('span', {}, h.link_lost ? el('span', {className: 'bad'}, 'потерь связи: ' + h.link_lost + ' · ') : '',
         num(h.link_avg, 0) + ' / ' + num(h.link_max, 0) + ' мс') : 'нет замеров',
       h.stale_max ? el('span', {className: 'bad'}, String(h.stale_max)) : '0',
-      h.lag_max >= 20 ? el('span', {className: 'bad'}, num(h.lag_max, 0) + ' с') : h.samples ? 'нет' : '—'];
+      h.lag_max >= 20 ? el('span', {className: 'bad'}, num(h.lag_max, 0) + ' с') : h.samples ? 'нет' : '—',
+      h.rx_max == null ? '—' : num(h.rx_max, 1) + ' / ' + num(h.tx_max, 1), h.ssh_max == null ? '—' : String(h.ssh_max),
+      h.disk_min == null ? '—' : num(h.disk_min, 0) + '%', h.rss_max == null ? '—' : num(h.rss_max, 0) + ' МБ'];
   });
   return {node: el('div', {className: 'stack'},
     heading('Журнал', el('label', {}, 'Период: ', pick), action('Обновить', () => location.reload())),
@@ -82,7 +84,7 @@ export async function healthView() {
     card(el('p', {}, el('strong', {}, 'Вывод: '), data.verdict), el('p', {className: 'muted'}, 'Замеров в базе: ' + data.total)),
     await timelineCard(Math.min(days, 7)),
     card(rows.length ? table(['Час', 'Сбоев', 'из них обрыв мультиплексора', 'Нагрузка средняя / макс.', 'Процессор свободен (мин.)',
-      'Ожидание диска (макс.)', 'Забирает хостер (макс.)', 'Связь со «Сталкером»', 'Каналов стоит (макс.)', 'Замирание «Оператора» (макс.)'], rows)
+      'Ожидание диска (макс.)', 'Забирает хостер (макс.)', 'Связь со «Сталкером»', 'Каналов стоит (макс.)', 'Замирание «Оператора» (макс.)', 'Сеть вход / выход, МБ/с (макс.)', 'ssh-сессий (макс.)', 'Диск свободно (мин.)', 'Память панели (макс.)'], rows)
       : el('p', {className: 'empty'}, 'За выбранный период сбоев и потерь связи нет (или замеры только начались).')),
     detail)};
 }
@@ -129,6 +131,8 @@ function chart(data) {
   scale2.textContent = 'load ' + maxLoad.toFixed(0);
   root.append(scale, scale2);
   for (const p of points) {
+    if (p.rst) root.append(svg('rect', {x: x(p.t), y: H - B - 6, width: bw, height: 6, fill: '#94a3b8', opacity: '.9'},
+      svg('title', {}, `${new Date(p.t * 1000).toLocaleString('ru-RU', FULL)}: перезапуск панели, из-за него оборвалось ${p.rst} потоков`)));
     if (p.inc) root.append(svg('rect', {x: x(p.t), y: yInc(p.inc), width: bw, height: H - B - yInc(p.inc), fill: p.mux > 2 ? '#dc2626' : '#f87171', opacity: '.85'},
       svg('title', {}, `${new Date(p.t * 1000).toLocaleString('ru-RU', FULL)}: сбоев ${p.inc}, из них обрывов мультиплексора ${p.mux}`)));
     if (p.lost) root.append(svg('rect', {x: x(p.t), y: T, width: bw, height: 6, fill: '#f59e0b'}, svg('title', {}, `связь со «Сталкером» не прошла ${p.lost} раз`)));
@@ -146,7 +150,7 @@ function chart(data) {
 
 async function timelineCard(days) {
   const data = await api('/health/timeline?days=' + days);
-  const legend = el('p', {className: 'muted'}, 'Красные столбики — сбои за 10 минут (тёмно-красный — массовый обрыв мультиплексора); синяя линия — нагрузка «Оператора» (load); '
+  const legend = el('p', {className: 'muted'}, 'Красные столбики — сбои за 10 минут (тёмно-красный — массовый обрыв мультиплексора); серая полоска внизу — обрывы из-за перезапуска панели (не сбой); синяя линия — нагрузка «Оператора» (load); '
     + 'зелёная — процессор «Сталкера» (%); оранжевая метка сверху — связь со «Сталкером» не прошла; фиолетовая — замер опоздал (панель замирала). '
     + 'Наведи курсор на столбик, чтобы увидеть время.');
   return card(data.points.length ? chart(data) : el('p', {className: 'empty'}, 'Замеров пока нет'), legend);
@@ -171,7 +175,10 @@ export async function incidentsView() {
     el('p', {className: 'muted'}, 'Показано записей: ' + data.rows.length + (data.rows.length >= 500 ? ' (последние 500)' : '')),
     data.rows.length ? table(['Время', 'Канал', 'Фильм', 'Что случилось', 'Минута', 'Код', 'Подробности'], data.rows.map(r => [
       new Date(r.at * 1000).toLocaleString('ru-RU', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'}),
-      r.channel, r.title || '—', el('span', {className: r.kind === 'mux' ? '' : 'bad'}, r.kind_title), r.minute == null ? '—' : String(r.minute),
+      r.channel, r.title || '—', (r.cause === 'restart' || r.kind === 'restart')
+        ? el('span', {className: 'muted', title: 'Поток оборвался из-за перезапуска панели (обновление или сбой панели) — это не сбой фильма и не сервера'},
+            r.kind === 'restart' ? r.kind_title : 'перезапуск панели · ' + r.kind_title)
+        : el('span', {className: r.kind === 'mux' ? '' : 'bad'}, r.kind_title), r.minute == null ? '—' : String(r.minute),
       r.code == null ? '—' : String(r.code), el('span', {className: 'muted'}, (r.detail || '').slice(0, 220))]))
       : el('p', {className: 'empty'}, 'За выбранный период сбоев нет')))};
 }

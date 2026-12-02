@@ -222,6 +222,13 @@ MIGRATIONS = (
     """
     ALTER TABLE health_samples ADD COLUMN lag REAL
     """,
+    # 1.108: сеть, диск, ssh-сессии и память самой панели — чтобы объяснять сбои без догадок
+    "ALTER TABLE health_samples ADD COLUMN disk_free REAL",
+    "ALTER TABLE health_samples ADD COLUMN net_rx REAL",
+    "ALTER TABLE health_samples ADD COLUMN net_tx REAL",
+    "ALTER TABLE health_samples ADD COLUMN ssh INTEGER",
+    "ALTER TABLE health_samples ADD COLUMN rss REAL",
+    "ALTER TABLE health_samples ADD COLUMN fds INTEGER",
 )
 
 

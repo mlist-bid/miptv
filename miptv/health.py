@@ -61,10 +61,70 @@ def ffmpeg_count(proc="/proc"):
     return total
 
 
+def read_net(path="/proc/net/dev"):
+    """Сколько байт принято/отправлено по всем интерфейсам, кроме lo."""
+    rx = tx = 0
+    try:
+        with open(path) as f:
+            for line in list(f)[2:]:
+                name, _, data = line.partition(":")
+                if name.strip() == "lo":
+                    continue
+                cols = data.split()
+                rx += int(cols[0])
+                tx += int(cols[8])
+    except (OSError, ValueError, IndexError):
+        return None
+    return rx, tx
+
+
+def disk_free_percent(path):
+    try:
+        st = os.statvfs(path)
+        return st.f_bavail * 100 / st.f_blocks if st.f_blocks else None
+    except OSError:
+        return None
+
+
+def process_count(name, proc="/proc"):
+    return ffmpeg_count_named(name, proc)
+
+
+def ffmpeg_count_named(name, proc="/proc"):
+    total = 0
+    try:
+        for entry in os.listdir(proc):
+            if entry.isdigit():
+                try:
+                    with open(f"{proc}/{entry}/comm") as f:
+                        total += f.read().strip() == name
+                except OSError:
+                    pass
+    except OSError:
+        return None
+    return total
+
+
+def self_stats():
+    """Память (МБ) и число открытых файлов самой панели."""
+    rss = fds = None
+    try:
+        with open("/proc/self/status") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    rss = int(line.split()[1]) / 1024
+                    break
+        fds = len(os.listdir("/proc/self/fd"))
+    except (OSError, ValueError):
+        pass
+    return rss, fds
+
+
 class Health:
     def __init__(self, database, config, engine=None):
         self.db, self.config, self.engine = database, config, engine
         self.before = None
+        self.net = None        # (время, rx, tx) прошлого замера
         self.last = None       # монотонное время прошлого замера: если замер опоздал — сама панель/сервер замирали
 
     def channels(self):
@@ -103,11 +163,19 @@ class Health:
         ms = link_ms(spec["host"], int(spec["port"]))
         playing, stale = self.channels()
         tick = monotonic()
+        net, rx, tx = read_net(), None, None
+        if net and self.net and tick > self.net[0]:
+            span = tick - self.net[0]
+            rx, tx = max(0, net[0] - self.net[1]) / span / 1048576, max(0, net[1] - self.net[2]) / span / 1048576
+        self.net = (tick, *net) if net else None
+        rss, fds = self_stats()
+        disk = disk_free_percent(str(self.config.root))
         lag = max(0.0, tick - self.last - INTERVAL) if self.last is not None else 0.0
         self.last = tick
         with self.db.write() as conn:
-            conn.execute("INSERT OR REPLACE INTO health_samples(at,load1,cpu_idle,iowait,steal,mem_free,link_ms,playing,stale,procs,lag) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                         (now, load1, idle, wait, steal, free, ms, playing, stale, ffmpeg_count(), lag))
+            conn.execute("INSERT OR REPLACE INTO health_samples(at,load1,cpu_idle,iowait,steal,mem_free,link_ms,playing,stale,procs,lag,disk_free,net_rx,net_tx,ssh,rss,fds) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                         (now, load1, idle, wait, steal, free, ms, playing, stale, ffmpeg_count(), lag, disk, rx, tx,
+                          ffmpeg_count_named("ssh"), rss, fds))
             conn.execute("DELETE FROM health_samples WHERE at<?", (now - KEEP_SECONDS,))
 
 
@@ -116,10 +184,11 @@ def report(db, days=7, now=None):
     now = time() if now is None else now
     since = int(now) - days * 86400
     hours = {}
-    for r in db.all("SELECT at,load1,cpu_idle,iowait,steal,link_ms,playing,stale,lag FROM health_samples WHERE at>? ORDER BY at", (since,)):
+    for r in db.all("SELECT at,load1,cpu_idle,iowait,steal,link_ms,playing,stale,lag,net_rx,net_tx,ssh,disk_free,rss FROM health_samples WHERE at>? ORDER BY at", (since,)):
         key = int(r["at"]) // 3600 * 3600
         h = hours.setdefault(key, {"hour": key, "samples": 0, "load": [], "idle": [], "wait": [], "steal": [], "link": [], "link_lost": 0,
-                                   "stale_max": 0, "lag_max": 0, "playing": 0, "incidents": 0, "films": 0, "mux": 0, "kinds": {}})
+                                   "stale_max": 0, "lag_max": 0, "playing": 0, "incidents": 0, "films": 0, "mux": 0, "kinds": {},
+                                   "rx": [], "tx": [], "ssh": [], "disk": [], "rss": []})
         h["samples"] += 1
         for name, col in (("load", "load1"), ("idle", "cpu_idle"), ("wait", "iowait"), ("steal", "steal")):
             if r[col] is not None:
@@ -131,10 +200,18 @@ def report(db, days=7, now=None):
         h["stale_max"] = max(h["stale_max"], r["stale"] or 0)
         h["lag_max"] = max(h["lag_max"], r["lag"] or 0)
         h["playing"] = max(h["playing"], r["playing"] or 0)
+        for name, col in (("rx", "net_rx"), ("tx", "net_tx"), ("ssh", "ssh"), ("disk", "disk_free"), ("rss", "rss")):
+            if r[col] is not None:
+                h[name].append(r[col])
+    from . import broken
+    restarts = broken.restarts(db, since)
     for r in db.all("SELECT at,kind FROM incidents WHERE kind!='restart' AND at>?", (since,)):
+        if broken.caused(restarts, r["at"]):
+            continue   # обрыв из-за перезапуска панели — не сбой
         key = int(r["at"]) // 3600 * 3600
         h = hours.setdefault(key, {"hour": key, "samples": 0, "load": [], "idle": [], "wait": [], "steal": [], "link": [], "link_lost": 0,
-                                   "stale_max": 0, "lag_max": 0, "playing": 0, "incidents": 0, "films": 0, "mux": 0, "kinds": {}})
+                                   "stale_max": 0, "lag_max": 0, "playing": 0, "incidents": 0, "films": 0, "mux": 0, "kinds": {},
+                                   "rx": [], "tx": [], "ssh": [], "disk": [], "rss": []})
         h["incidents"] += 1
         h["mux"] += r["kind"] == "mux"
         h["kinds"][r["kind"]] = h["kinds"].get(r["kind"], 0) + 1
@@ -147,7 +224,10 @@ def report(db, days=7, now=None):
                      "idle_min": min(h["idle"]) if h["idle"] else None, "wait_max": max(h["wait"]) if h["wait"] else None,
                      "steal_max": max(h["steal"]) if h["steal"] else None,
                      "link_avg": avg(h["link"]), "link_max": max(h["link"]) if h["link"] else None, "link_lost": h["link_lost"],
-                     "stale_max": h["stale_max"], "lag_max": h["lag_max"], "playing": h["playing"]})
+                     "stale_max": h["stale_max"], "lag_max": h["lag_max"], "playing": h["playing"],
+                     "rx_max": max(h["rx"]) if h["rx"] else None, "tx_max": max(h["tx"]) if h["tx"] else None,
+                     "ssh_max": max(h["ssh"]) if h["ssh"] else None, "disk_min": min(h["disk"]) if h["disk"] else None,
+                     "rss_max": max(h["rss"]) if h["rss"] else None})
     return {"hours": rows, "verdict": verdict(rows), "since": since,
             "total": db.one("SELECT COUNT(*) AS n FROM health_samples")["n"]}
 
@@ -181,7 +261,7 @@ def timeline(db, days=1, now=None):
     now = time() if now is None else now
     since = int(now) // BUCKET * BUCKET - days * 86400
     out = {}
-    blank = lambda t: {"t": t, "inc": 0, "mux": 0, "load": None, "idle": None, "link": None, "lost": 0, "stale": 0, "lag": 0, "scpu": None, "n": 0}
+    blank = lambda t: {"t": t, "inc": 0, "mux": 0, "rst": 0, "load": None, "idle": None, "link": None, "lost": 0, "stale": 0, "lag": 0, "scpu": None, "n": 0}
     for r in db.all("SELECT at,load1,cpu_idle,link_ms,stale,lag FROM health_samples WHERE at>=? ORDER BY at", (since,)):
         b = out.setdefault(int(r["at"]) // BUCKET * BUCKET, blank(int(r["at"]) // BUCKET * BUCKET))
         b["n"] += 1
@@ -195,7 +275,13 @@ def timeline(db, days=1, now=None):
             b["link"] = max(b["link"] or 0, r["link_ms"])
         b["stale"] = max(b["stale"], r["stale"] or 0)
         b["lag"] = max(b["lag"], r["lag"] or 0)
+    from . import broken
+    restarts = broken.restarts(db, since)
     for r in db.all("SELECT at,kind FROM incidents WHERE kind!='restart' AND at>=?", (since,)):
+        b = out.setdefault(int(r["at"]) // BUCKET * BUCKET, blank(int(r["at"]) // BUCKET * BUCKET))
+        if broken.caused(restarts, r["at"]):
+            b["rst"] = b.get("rst", 0) + 1
+            continue
         b = out.setdefault(int(r["at"]) // BUCKET * BUCKET, blank(int(r["at"]) // BUCKET * BUCKET))
         b["inc"] += 1
         b["mux"] += r["kind"] == "mux"
@@ -217,6 +303,11 @@ def incidents(db, days=1, kind="", channel="", limit=300, now=None):
         args.append(channel)
     rows = db.all("SELECT at,channel,film_id,title,kind,minute,code,detail FROM incidents WHERE " + " AND ".join(where)
                   + " ORDER BY at DESC LIMIT ?", (*args, max(1, min(limit, 1000))))
+    from . import broken
+    restarts = broken.restarts(db, now - days * 86400)
+    for row in rows:
+        if row["kind"] != "restart" and broken.caused(restarts, row["at"]):
+            row["cause"] = "restart"
     counts = db.all("SELECT kind,COUNT(*) AS n FROM incidents WHERE at>? GROUP BY kind ORDER BY n DESC", (now - days * 86400,))
     channels = [r["channel"] for r in db.all("SELECT DISTINCT channel FROM incidents WHERE at>? ORDER BY channel", (now - days * 86400,))]
     return {"rows": rows, "counts": counts, "channels": channels}
@@ -234,6 +325,7 @@ def collect_info(db, config):
     items = [
         {"name": "Замеры «Оператора»", "table": "health_samples", "every": "каждые 30 секунд", "keep": "30 суток",
          "reads": "нагрузка (load), свободный/занятый процессор, ожидание диска, время, которое забирает хостер, свободная память, "
+                  "сеть (вход/выход, МБ/с), свободное место на диске, число ssh-сессий к серверам эфира, память и число файлов самой панели, "
                   "число процессов ffmpeg, сколько каналов играет и сколько стоит (плейлист не обновлялся > 20 с), опоздание самого замера "
                   "(если панель или сервер замирали)", **stat("health_samples")},
         {"name": f"Связь со «Сталкером» ({spec['host']}:{spec['port']})", "table": "health_samples.link_ms", "every": "в каждом замере (30 с)",
@@ -257,6 +349,7 @@ def collect_info(db, config):
             f"Фильм попадает в «Битые», если 3+ сбоя в пределах {broken.SAME_PLACE} минут одного места за 7 дней, "
             "либо пропущен после повторов, либо не принимается мультиплексором, либо дважды не открылся, либо 5+ сбоев в разных местах.",
             "Общие обрывы мультиплексора (несколько каналов сразу) записываются, но виной фильма не считаются.",
+            f"Всё, что оборвалось в первые {broken.RESTART_WINDOW} секунд после строки «панель перезапущена», помечено серым «перезапуск панели»: это обновление или сбой панели, а не фильм и не сервер; в график и подсчёт сбоев оно не входит.",
             "Час считается «со сбоями» от 3 сбоев; в выводе «Связь и нагрузка» он относится к замиранию панели (замер опоздал на 20 с+), "
             "потере/тормозам связи (>500 мс или соединение не прошло), перегрузке (процессор свободен <5%, диск >30%, хостер >10%) или к самим файлам.",
         ],
