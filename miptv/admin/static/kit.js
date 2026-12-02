@@ -284,8 +284,8 @@ async function packDetailView(packId, initialTab = 'guide') {
       const errLines = s.last_error ? String(s.last_error).split('\n').filter(Boolean) : [];
       const shortLine = errLines.length ? (errLines[0].length > 110 ? errLines[0].slice(0, 110) + '…' : errLines[0]) : '';
       const errText = errLines.length ? el('details', {},
-        el('summary', {className: 'bad', style: 'cursor:pointer'}, shortLine + (errLines.length > 1 ? `  (+ ещё причин: ${errLines.length - 1})` : '')),
-        el('div', {className: 'bad', style: 'white-space:pre-line;max-height:12rem;overflow:auto;font-size:.85em'}, errLines.join('\n')),
+        el('summary', {className: 'bad kit-pointer'}, shortLine + (errLines.length > 1 ? `  (+ ещё причин: ${errLines.length - 1})` : '')),
+        el('div', {className: 'bad kit-errbox'}, errLines.join('\n')),
         el('div', {className: 'muted'}, 'По каждому каналу — вкладка «Сборы».')) : null;
       return [
         el('div', {className: 'stack'}, el('strong', {}, s.name),
@@ -404,8 +404,8 @@ async function packDetailView(packId, initialTab = 'guide') {
     const rows = list.map(c => {
       const noProg = c.no_programmes;
       const shortProg = !noProg && c.short_programmes;
-      const slugInput = el('input', {value: c.slug, style: 'min-width:10rem'});
-      const nameInput = el('input', {value: c.name, style: 'min-width:12rem'});
+      const slugInput = el('input', {value: c.slug, className: 'kit-w10'});
+      const nameInput = el('input', {value: c.name, className: 'kit-w12'});
       const until = c.last_programme_at ? stamp(c.last_programme_at) : 'нет программы';
       const statusNode = noProg ? el('span', {className: 'bad'}, 'нет программы')
         : shortProg ? el('span', {className: 'bad'}, 'до ' + until + ' (<3 дн.)')
@@ -469,10 +469,10 @@ async function packDetailView(packId, initialTab = 'guide') {
     };
     const hhmm = ts => new Date(ts * 1000).toLocaleTimeString('ru-RU', {hour: '2-digit', minute: '2-digit', timeZone: tz});
     const chip = c => {
-      if (!c.enabled) return el('span', {className: 'badge', style: 'min-width:2.4rem;text-align:center'}, 'выкл');
-      if (c.no_programmes) return el('span', {className: 'badge alert', style: 'min-width:2.4rem;text-align:center'}, 'Er');
-      if (c.short_programmes) return el('span', {className: 'badge', style: 'min-width:2.4rem;text-align:center;color:#e0a800'}, 'мало');
-      return el('span', {className: 'badge success', style: 'min-width:2.4rem;text-align:center'}, 'Ok');
+      if (!c.enabled) return el('span', {className: 'badge kit-chip'}, 'выкл');
+      if (c.no_programmes) return el('span', {className: 'badge alert kit-chip'}, 'Er');
+      if (c.short_programmes) return el('span', {className: 'badge kit-chip warn'}, 'мало');
+      return el('span', {className: 'badge success kit-chip'}, 'Ok');
     };
 
     let sourceId = 0;          // 0 = все источники
@@ -484,15 +484,15 @@ async function packDetailView(packId, initialTab = 'guide') {
     let selected = -1;
 
     const sources = pack.sources || [];
-    const sourceSel = el('select', {style: 'width:100%'},
+    const sourceSel = el('select', {className: 'kit-w100'},
       el('option', {value: '0'}, 'Все источники (' + allChannels.length + ')'),
       sources.map(sr => el('option', {value: String(sr.id)}, sr.name)));
-    const filterInput = el('input', {placeholder: 'Фильтр по названию', style: 'width:100%'});
-    const channelBox = el('div', {style: 'max-height:62vh;overflow:auto;border:1px solid var(--border,#2a3350);border-radius:8px'});
+    const filterInput = el('input', {placeholder: 'Фильтр по названию', className: 'kit-w100'});
+    const channelBox = el('div', {className: 'kit-pane kit-chlist'});
     const daySel = el('select', {});
     const catSel = el('select', {});
-    const progBox = el('div', {style: 'max-height:46vh;overflow:auto;border:1px solid var(--border,#2a3350);border-radius:8px;font-variant-numeric:tabular-nums'});
-    const descBox = el('div', {style: 'min-height:6rem;max-height:18vh;overflow:auto;border:1px solid var(--border,#2a3350);border-radius:8px;padding:.6rem .8rem'});
+    const progBox = el('div', {className: 'kit-pane kit-proglist'});
+    const descBox = el('div', {className: 'kit-pane kit-desc'});
     const infoLine = el('div', {className: 'muted'});
 
     function fillDays() {
@@ -511,10 +511,10 @@ async function packDetailView(packId, initialTab = 'guide') {
     function paintChannels() {
       const list = visibleChannels();
       channelBox.replaceChildren(...list.map(c => el('div', {
-        style: 'display:flex;gap:.5rem;align-items:center;padding:.3rem .6rem;cursor:pointer;' + (c.id === channelId ? 'background:rgba(99,102,241,.35);' : ''),
+        className: 'kit-ch' + (c.id === channelId ? ' sel' : ''),
         onclick: () => { channelId = c.id; selected = -1; paintChannels(); loadDay(); },
       }, chip(c), el('span', {}, c.name))));
-      if (!list.length) channelBox.replaceChildren(el('p', {className: 'empty', style: 'padding:.6rem'}, 'Нет каналов по фильтру.'));
+      if (!list.length) channelBox.replaceChildren(el('p', {className: 'empty kit-pad'}, 'Нет каналов по фильтру.'));
     }
 
     function paintDesc() {
@@ -524,7 +524,7 @@ async function packDetailView(packId, initialTab = 'guide') {
       descBox.replaceChildren(
         el('div', {}, el('strong', {}, `${hhmm(p.start_utc)}–${hhmm(p.stop_utc)}  ${p.title}${p.series ? ' ' + p.series : ''}`)),
         meta ? el('div', {className: 'muted'}, meta) : null,
-        el('div', {style: 'margin-top:.4rem;white-space:pre-line'}, p.description || 'Описания нет.'));
+        el('div', {className: 'kit-gap'}, p.description || 'Описания нет.'));
     }
 
     const shown = () => programmes.filter(p => !category || p.category === category);
@@ -532,21 +532,21 @@ async function packDetailView(packId, initialTab = 'guide') {
     function paintProgrammes() {
       const list = shown();
       if (!list.length) {
-        progBox.replaceChildren(el('p', {className: 'empty', style: 'padding:.6rem'}, 'На выбранный день передач нет.'));
+        progBox.replaceChildren(el('p', {className: 'empty kit-pad'}, 'На выбранный день передач нет.'));
         paintDesc();
         return;
       }
       progBox.replaceChildren(...list.map((p, i) => el('div', {
-        style: 'display:flex;gap:1rem;padding:.25rem .6rem;cursor:pointer;' + (i === selected ? 'background:rgba(99,102,241,.35);' : ''),
+        className: 'kit-prow' + (i === selected ? ' sel' : ''),
         onclick: () => { selected = i; paintProgrammes(); },
-      }, el('span', {className: 'muted', style: 'white-space:nowrap'}, dayLabel(day)), el('span', {style: 'white-space:nowrap'}, hhmm(p.start_utc)), el('span', {}, p.title + (p.series ? ' ' + p.series : '')))));
+      }, el('span', {className: 'muted kit-nw'}, dayLabel(day)), el('span', {className: 'kit-nw'}, hhmm(p.start_utc)), el('span', {}, p.title + (p.series ? ' ' + p.series : '')))));
       paintDesc();
     }
 
     async function loadDay() {
       const c = allChannels.find(x => x.id === channelId);
       infoLine.textContent = c ? `${c.name} · передач в наборе: ${num(c.programmes_count)}` + (c.last_programme_at ? ' · программа есть до ' + new Date(c.last_programme_at * 1000).toLocaleString('ru-RU', {timeZone: tz, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'}) : ' · программы нет') : '';
-      progBox.replaceChildren(el('p', {className: 'empty', style: 'padding:.6rem'}, 'Загрузка…'));
+      progBox.replaceChildren(el('p', {className: 'empty kit-pad'}, 'Загрузка…'));
       const g = await api(`/kit/channels/${channelId}/guide?day=${encodeURIComponent(day)}`);
       programmes = g.programmes || [];
       const cats = [...new Set(programmes.map(p => p.category).filter(Boolean))];
@@ -564,7 +564,7 @@ async function packDetailView(packId, initialTab = 'guide') {
 
     fillDays();
     body.replaceChildren(card(
-      el('div', {style: 'display:grid;grid-template-columns:minmax(220px,300px) 1fr;gap:1rem;align-items:start'},
+      el('div', {className: 'kit-layout'},
         el('div', {className: 'stack'}, sourceSel, filterInput, channelBox),
         el('div', {className: 'stack'},
           bar(action('◀', () => shift(-1)), daySel, action('▶', () => shift(1)), catSel),

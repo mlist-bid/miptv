@@ -364,3 +364,26 @@ h1 + .muted { margin-top: 0; }
 
 .nowrap { white-space: nowrap; }
 .nowrap button { white-space: nowrap; width: fit-content; }
+
+/* EPG KIT: экран «как в КИТ» (инлайн-стили запрещены CSP, поэтому классы) */
+.kit-layout { display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); gap: 1rem; align-items: start; }
+@media (max-width: 900px) { .kit-layout { grid-template-columns: 1fr; } }
+.kit-pane { border: 1px solid var(--line); border-radius: 8px; overflow: auto; background: var(--surface); }
+.kit-chlist { max-height: 68vh; }
+.kit-proglist { max-height: 52vh; font-variant-numeric: tabular-nums; }
+.kit-desc { min-height: 6rem; max-height: 20vh; padding: .6rem .8rem; white-space: pre-line; }
+.kit-ch { display: flex; gap: .5rem; align-items: center; padding: .22rem .6rem; cursor: pointer; }
+.kit-prow { display: flex; gap: 1rem; padding: .18rem .6rem; cursor: pointer; font-variant-numeric: tabular-nums; }
+.kit-ch:hover, .kit-prow:hover { background: var(--active); }
+.kit-ch.sel, .kit-prow.sel { background: #1d4ed8; color: #fff; }
+.kit-prow.sel .muted { color: #dbeafe; }
+.kit-chip { min-width: 2.6rem; text-align: center; padding: .08rem .4rem; }
+.kit-chip.warn { color: #e0a800; }
+.kit-nw { white-space: nowrap; }
+.kit-pad { padding: .6rem; }
+.kit-gap { margin-top: .4rem; white-space: pre-line; }
+.kit-errbox { white-space: pre-line; max-height: 12rem; overflow: auto; font-size: .85em; }
+.kit-pointer { cursor: pointer; }
+.kit-w10 { min-width: 10rem; }
+.kit-w12 { min-width: 12rem; }
+.kit-w100 { width: 100%; box-sizing: border-box; }
