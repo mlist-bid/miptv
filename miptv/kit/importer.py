@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 from pathlib import Path
 import re
 import sqlite3
@@ -75,6 +76,28 @@ def _find_kit_root(base: Path) -> Path:
     return base
 
 
+def _read_region_map(db_path: Path) -> dict[str, str]:
+    """{id региона в KIT: number региона для адреса сайта} из provider.db провайдера."""
+    if not db_path.is_file() or db_path.stat().st_size > 30 * 1024 * 1024:
+        return {}
+    try:
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            return {str(r[0]): str(r[1]) for r in conn.execute("SELECT id, number FROM region") if r[1] is not None}
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return {}
+
+
+def _stored_region_map(store: KitStore, key: str) -> dict[str, str]:
+    prov = store.get_provider(key)
+    try:
+        return json.loads((prov or {}).get("files", {}).get("regions.map") or "{}")
+    except ValueError:
+        return {}
+
+
 def _extract_version(files: dict[str, str]) -> str:
     for name in ("schedule.ini", "channels.ini", "provider.ini"):
         m = re.search(r'version\s*=\s*"([^"]+)"', files.get(name, ""), re.I)
@@ -85,7 +108,7 @@ def _extract_version(files: dict[str, str]) -> str:
 
 def import_directory(store: KitStore, directory: str | Path, title: str | None = None,
                      slug: str | None = None, pack_id: int | None = None,
-                     group: str | None = None) -> dict:
+                     group: str | None = None, replace: bool = False) -> dict:
     """Импортирует папку KIT: settings.xml, Providers/*, epg.db. Повторный импорт дополняет, а не дублирует."""
     raw_path = Path(directory)
     if not raw_path.is_dir():
@@ -116,6 +139,11 @@ def import_directory(store: KitStore, directory: str | Path, title: str | None =
                 continue
             key = pdir.name
             version = _extract_version(files)
+            # provider.db KIT хранит регионы провайдера: id_region у каналов — это id из этой таблицы, а в адрес сайта
+            # подставляется number региона («ru», «hy», «2»…). Без этой таблицы канал уходит на неверный адрес.
+            regmap = _read_region_map(pdir / "provider.db")
+            if regmap:
+                files["regions.map"] = json.dumps(regmap, ensure_ascii=False)
             store.upsert_provider(key, key, files, version=version)
             imported_providers.append(key)
 
@@ -138,6 +166,9 @@ def import_directory(store: KitStore, directory: str | Path, title: str | None =
                 group_name=(group or "").strip(),
             )
 
+    if replace:
+        store.clear_kit_content(pack["id"])
+
     # 3. Читаем epg.db (список категорий и каналы)
     db_path = root / "epg.db"
     channels_added = 0
@@ -154,13 +185,17 @@ def import_directory(store: KitStore, directory: str | Path, title: str | None =
                     lists[r["id"]] = r["value"] or ""
 
             if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='channel'").fetchone():
+                cols = {c[1] for c in conn.execute("PRAGMA table_info(channel)")}
+                icon_col = "icon" if "icon" in cols else ("icon_url" if "icon_url" in cols else "''")
                 rows = conn.execute(
-                    "SELECT id, idx, name, number, provider, id_list, id_region, icon_url FROM channel ORDER BY idx, id"
+                    f"SELECT id, idx, name, number, provider, id_list, id_region, {icon_col} AS icon_url FROM channel ORDER BY idx, id"
                 ).fetchall()
                 for pos, r in enumerate(rows):
                     prov_key = (r["provider"] or "").strip()
                     if not prov_key:
                         continue
+                    regmap = _stored_region_map(store, prov_key)
+                    reg_num = regmap.get(str(r["id_region"]), str(r["id_region"] or "1"))
                     if prov_key not in sources_map:
                         if prov_key in existing_sources:
                             src = existing_sources[prov_key]
@@ -173,7 +208,7 @@ def import_directory(store: KitStore, directory: str | Path, title: str | None =
                                 name=prov_key,
                                 kind="kit",
                                 provider_key=prov_key,
-                                config={"region": str(r["id_region"] or "1")},
+                                config={"region": reg_num},
                                 enabled=not unsupported,
                             )
                             if unsupported:
@@ -191,7 +226,7 @@ def import_directory(store: KitStore, directory: str | Path, title: str | None =
                         source_id=src["id"],
                         name=r["name"] or r["number"] or f"Канал {r['id']}",
                         source_number=str(r["number"] or ""),
-                        region=str(r["id_region"] or "1"),
+                        region=reg_num,
                         icon_url=r["icon_url"] or "",
                         category=cat,
                         position=int(r["idx"] if r["idx"] is not None else pos),
@@ -210,7 +245,8 @@ def import_directory(store: KitStore, directory: str | Path, title: str | None =
 
 
 def import_zip(store: KitStore, payload: bytes, title: str | None = None,
-               slug: str | None = None, pack_id: int | None = None, group: str | None = None) -> dict:
+               slug: str | None = None, pack_id: int | None = None, group: str | None = None,
+               replace: bool = False) -> dict:
     """Распаковывает ZIP-архив KIT во временную папку (с защитой от path traversal) и импортирует его."""
     max_total = 150 * 1024 * 1024
     with tempfile.TemporaryDirectory(prefix="epgkit-zip-") as tmp:
@@ -228,7 +264,7 @@ def import_zip(store: KitStore, payload: bytes, title: str | None = None,
                 if not (
                     low.endswith("/settings.xml") or low == "settings.xml"
                     or low.endswith("/epg.db") or low == "epg.db"
-                    or ("/providers/" in f"/{low}" and (low.endswith(".ini") or low.endswith(".txt")))
+                    or ("/providers/" in f"/{low}" and (low.endswith(".ini") or low.endswith(".txt") or low.endswith("/provider.db")))
                 ):
                     continue
                 total += info.file_size
@@ -237,4 +273,4 @@ def import_zip(store: KitStore, payload: bytes, title: str | None = None,
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with zf.open(info, "r") as src, target.open("wb") as dst:
                     dst.write(src.read())
-        return import_directory(store, tmp_root, title=title, slug=slug, pack_id=pack_id, group=group)
+        return import_directory(store, tmp_root, title=title, slug=slug, pack_id=pack_id, group=group, replace=replace)

@@ -220,7 +220,7 @@ _TOKEN_RE = re.compile(
     r'(?P<STR>"(?:\\.|[^"\\])*")'
     r'|(?P<NUM>\d+(?:\.\d+)?)'
     r'|(?P<IDENT>[A-Za-z_][A-Za-z0-9_.]*)'
-    r'|(?P<OP>[+\-=,\[\]()])'
+    r'|(?P<OP><>|<=|>=|!=|[<>+\-=,\[\]()])'
     r')'
 )
 
@@ -271,10 +271,10 @@ class _ExprParser:
 
     def parse_eq(self):
         left = self.parse_add()
-        while self.peek() == ("OP", "="):
-            self.take()
+        while self.peek() is not None and self.peek()[0] == "OP" and self.peek()[1] in ("=", "<", ">", "<=", ">=", "<>", "!="):
+            op = self.take()[1]
             right = self.parse_add()
-            left = ("eq", left, right)
+            left = ("eq", left, right) if op == "=" else ("cmp", op, left, right)
         return left
 
     def parse_add(self):
@@ -619,6 +619,17 @@ class _EvalContext:
         self.title_val = title_val
         self.series_val = series_val
 
+    def _arr_arg(self, node):
+        """Массив из аргумента: имя массива (Arr[name, 0], Arr.Length[name]) или выражение, дающее список."""
+        if node[0] == "ident":
+            low = node[1].lower()
+            for k, v in self.arrs.items():
+                if str(k).lower() == low:
+                    return v
+        if node[0] == "lit" and str(node[1]) in self.arrs:
+            return self.arrs[str(node[1])]
+        return self.eval(node)
+
     def eval(self, node):
         kind = node[0]
         if kind == "lit":
@@ -663,6 +674,17 @@ class _EvalContext:
             l = self.eval(node[1])
             r = self.eval(node[2])
             return str(l) == str(r)
+        if kind == "cmp":
+            op = node[1]
+            l = self.eval(node[2])
+            r = self.eval(node[3])
+            try:
+                a, b = float(str(l).replace(",", ".")), float(str(r).replace(",", "."))
+            except ValueError:
+                a, b = str(l), str(r)
+            if isinstance(l, datetime) and isinstance(r, datetime):
+                a, b = l, r
+            return {"<": a < b, ">": a > b, "<=": a <= b, ">=": a >= b, "<>": a != b, "!=": a != b}[op]
         if kind == "bin":
             op, ln, rn = node[1], node[2], node[3]
             l = self.eval(ln)
@@ -678,13 +700,16 @@ class _EvalContext:
             if target == "var":
                 key = str(self.eval(args[0]))
                 return self.vars.get(key, "")
+            if target in ("arr.length", "arr.count"):
+                v = self._arr_arg(args[0]) if args else None
+                return len(v) if isinstance(v, list) else 0
             if target == "arr.new":
                 return [self.eval(a) for a in args]
             if target == "arr":
                 if len(args) == 1:
                     key = str(self.eval(args[0]))
                     return self.arrs.get(key, [])
-                arr_val = self.eval(args[0])
+                arr_val = self._arr_arg(args[0])
                 idx = int(self.eval(args[1]))
                 if isinstance(arr_val, list) and 0 <= idx < len(arr_val):
                     return arr_val[idx]
@@ -860,7 +885,11 @@ def _run_var_block(section: IniSection, scope_text: str, ctx: _EvalContext) -> s
     if section.target_kind == "arr":
         if not val:
             return []
-        return [p.strip() for p in val.split(",") if p.strip()]
+        sep = ","
+        for _, k, expr in lines:
+            if k == "split" and expr:
+                sep = str(ctx.eval(parse_expr(expr))) or ","
+        return [p.strip() for p in val.split(sep) if p.strip()]
     return val
 
 

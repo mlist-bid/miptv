@@ -552,3 +552,57 @@ def test_hidden_errors_groups_and_diagnose(tmp_path):
     assert any(e.get("muted") for e in out["errors"] if e.get("source") == "Старый")  # ошибки скрытого источника помечены
     svc.save_options({"groups": ["Русские", " ", "Русские", "Фильмы"]})
     assert svc.options["groups"] == ["Русские", "Фильмы"]
+
+
+# ---- 1.118: сайты с таблицей регионов provider.db, Arr.Length, split, сравнения ----
+def _armenia_files():
+    return {
+        "channels.ini": (
+            'version="2.00"\n[settings]\n\tchar set = "UTF-8"\n[url]\n'
+            '[page] arr[name]\n\tvar = "Первый;Лурер;Америка"\n\tsplit = ";"\n'
+            '[page] arr[number]\n\tvar = "1;2;4"\n\tsplit = ";"\n'
+            '[container]\n\tcycle = Arr.Length[name]\n'
+            '[number]\n\tresult = Arr[number, Idx.Container]\n[name]\n\tresult = Arr[name, Idx.Container]\n'
+        ),
+    }
+
+
+def test_static_arrays_split_and_length():
+    from miptv.kit.dsl import run_channels
+    chans = run_channels({"key": "t", "files": _armenia_files()}, "hy", fetcher=lambda u, **k: "")
+    assert [(c.number, c.name) for c in chans] == [("1", "Первый"), ("2", "Лурер"), ("4", "Америка")]
+
+
+def test_comparison_operators():
+    from miptv.kit import dsl
+    ctx = dsl._EvalContext({"t": "07:00:00"}, {}, None, dsl.RegionItem("1", ""))
+    assert ctx.eval(dsl.parse_expr('Var[t] < "08:00:00"')) is True
+    assert ctx.eval(dsl.parse_expr('Var[t] >= "08:00:00"')) is False
+    assert ctx.eval(dsl.parse_expr('2 <> 3')) is True
+
+
+def test_import_maps_region_id_to_number(tmp_path):
+    import sqlite3
+    from miptv.kit.importer import import_directory
+    from miptv.kit.store import KitStore
+    root = tmp_path / "Armenia"
+    prov = root / "Providers" / "1tv.am"
+    prov.mkdir(parents=True)
+    (prov / "channels.ini").write_text(_armenia_files()["channels.ini"], encoding="utf-8")
+    (prov / "schedule.ini").write_text('version="2.00"\n[settings]\n', encoding="utf-8")
+    c = sqlite3.connect(prov / "provider.db")
+    c.execute("CREATE TABLE region (id INTEGER, name TEXT, number TEXT)")
+    c.executemany("INSERT INTO region VALUES (?,?,?)", [(1, "ru", "ru"), (3, "hy", "hy")])
+    c.commit(); c.close()
+    e = sqlite3.connect(root / "epg.db")
+    e.execute("CREATE TABLE channel (id INTEGER PRIMARY KEY, idx INTEGER, name TEXT, number TEXT, upd TEXT, provider TEXT, icon TEXT, correct INT, id_list INT, id_region INT)")
+    e.execute("INSERT INTO channel VALUES (1,0,'Первый','1','', '1tv.am','',0,0,3)")
+    e.commit(); e.close()
+    store = KitStore(tmp_path / "k.db")
+    res = import_directory(store, root, title="Armenia")
+    pid = res["pack"]["id"]
+    assert store.list_sources(pid)[0]["config"]["region"] == "hy"
+    assert store.list_channels(pid)[0]["region"] == "hy"
+    # переимпорт с заменой не плодит дубли
+    res = import_directory(store, root, title="Armenia", replace=True)
+    assert len(store.list_channels(pid)) == 1 and len(store.list_sources(pid)) == 1

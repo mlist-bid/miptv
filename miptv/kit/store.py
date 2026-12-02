@@ -387,6 +387,16 @@ class KitStore:
                 db.execute(f"UPDATE sources SET {cols} WHERE id=?", (*updates.values(), source_id))
         return self.get_source(source_id)
 
+    def clear_kit_content(self, pack_id: int) -> tuple[int, int]:
+        """Переимпорт с заменой: удаляет каналы и KIT-источники набора (XMLTV-источники и сам набор не трогает)."""
+        with self.write() as db:
+            ids = [r[0] for r in db.execute("SELECT id FROM sources WHERE pack_id=? AND kind='kit'", (pack_id,))]
+            n_ch = 0
+            for sid in ids:
+                n_ch += db.execute("DELETE FROM channels WHERE source_id=?", (sid,)).rowcount
+                db.execute("DELETE FROM sources WHERE id=?", (sid,))
+            return len(ids), n_ch
+
     def delete_source(self, source_id: int) -> bool:
         with self.write() as db:
             cur = db.execute("DELETE FROM sources WHERE id=?", (source_id,))
