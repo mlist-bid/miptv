@@ -361,3 +361,6 @@ h1 + .muted { margin-top: 0; }
 
 .playlist-list .scroll { max-height: none; overflow: visible; border: 0; }
 .playlist-list .scroll .table { width: 100%; }
+
+.nowrap { white-space: nowrap; }
+.nowrap button { white-space: nowrap; width: fit-content; }

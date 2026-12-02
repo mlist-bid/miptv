@@ -46,7 +46,7 @@ class Schedule:
 
     @staticmethod
     def rules_candidates(db, rules):
-        where, args = ["f.missing=0", "COALESCE(f.suitable,1)=1"], []
+        where, args = ["f.missing=0", "COALESCE(f.suitable,1)=1", "f.id NOT IN (SELECT film_id FROM bad_films WHERE status IN ('bad','manual'))"], []
         for key, op, column in (
             ("min_year", ">=", "year"), ("max_year", "<=", "year"),
             ("min_minutes", ">=", "minutes"), ("max_minutes", "<=", "minutes"),
@@ -97,7 +97,7 @@ class Schedule:
         """Все фильмы канала: отбор по правилам + свои фильмы, добавленные вручную. «Только мои» — без отбора."""
         extras = db.execute(
             """SELECT f.id,f.minutes,c.position FROM channel_films c JOIN films f ON f.id=c.film_id
-               WHERE c.channel=? AND f.missing=0 AND COALESCE(f.suitable,1)=1 ORDER BY c.position,f.folded_title""", (channel,)).fetchall()
+               WHERE c.channel=? AND f.missing=0 AND COALESCE(f.suitable,1)=1 AND f.id NOT IN (SELECT film_id FROM bad_films WHERE status IN ('bad','manual')) ORDER BY c.position,f.folded_title""", (channel,)).fetchall()
         found = {}
         tail = [row for row in extras if row["position"] >= MOVED_TO_END]
         gone_to_end = {row["id"] for row in tail}
@@ -143,7 +143,8 @@ class Schedule:
                 raise QueueError("Канал не найден")
             db.execute(
                 """UPDATE schedule SET state='skipped',starts=NULL,ends=NULL WHERE channel=?
-                   AND state='queued' AND film_id IN(SELECT id FROM films WHERE missing=1 OR suitable=0)""",
+                   AND state='queued' AND film_id IN(SELECT id FROM films WHERE missing=1 OR suitable=0
+                   OR id IN(SELECT film_id FROM bad_films WHERE status IN ('bad','manual')))""",
                 (channel,),
             )
             # убранный из канала фильм не должен возвращаться в эфир даже после перезапуска (прерванный фильм встаёт в голову очереди)

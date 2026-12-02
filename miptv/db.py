@@ -206,6 +206,18 @@ MIGRATIONS = (
     """
     ALTER TABLE channels ADD COLUMN logo TEXT NOT NULL DEFAULT ''
     """,
+    # 1.105: вечный журнал сбоев (channel_log хранит только 72 часа), список битых фильмов и замеры связи/нагрузки «Оператора»
+    """
+    CREATE TABLE incidents(id INTEGER PRIMARY KEY, at REAL NOT NULL, channel TEXT NOT NULL, film_id INTEGER, title TEXT NOT NULL DEFAULT '',
+                           kind TEXT NOT NULL, minute INTEGER, code INTEGER, detail TEXT NOT NULL DEFAULT '');
+    CREATE INDEX incidents_at ON incidents(at);
+    CREATE INDEX incidents_film ON incidents(film_id,at);
+    CREATE TABLE bad_films(film_id INTEGER PRIMARY KEY, title TEXT NOT NULL, first_at REAL NOT NULL, last_at REAL NOT NULL,
+                           incidents INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL, reason TEXT NOT NULL, minute INTEGER,
+                           status TEXT NOT NULL DEFAULT 'bad' CHECK(status IN ('bad','manual','cleared')), cleared_at REAL);
+    CREATE TABLE health_samples(at INTEGER PRIMARY KEY, load1 REAL, cpu_idle REAL, iowait REAL, steal REAL, mem_free REAL,
+                                link_ms REAL, playing INTEGER, stale INTEGER, procs INTEGER)
+    """,
 )
 
 
