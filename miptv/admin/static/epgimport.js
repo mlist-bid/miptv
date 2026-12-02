@@ -431,7 +431,8 @@ export function listChannelBox(options = {}) {
   let have = new Set();   // фильмы, которые уже есть в этом канале (только когда блок открыт в карточке канала)
   const mark = id => have.has(Number(id));
   // Каждое название из списка → группа одинаковых строк: найденный фильм, другие варианты и другие части. Зелёная только строка фильма, который уже в канале.
-  const paint = () => {
+  // Только строка-счётчик: при отметке галочки список не перерисовывается (иначе страница прыгала наверх)
+  const count = () => {
     const rows = lines.flatMap(line => line.rows);
     const none = lines.filter(line => !line.item.candidates.length).length;
     const present = rows.filter(row => mark(row.film.id)).length;
@@ -439,12 +440,15 @@ export function listChannelBox(options = {}) {
     const again = rows.filter(row => row.box.checked && mark(row.film.id)).length;
     summary.textContent = `Названий в списке: ${lines.length}, не найдено в базе: ${none}. Фильмов найдено: ${rows.length}` + (own ? `, из них уже в канале: ${present} (зелёные)` : '') +
       `. Отмечено: ${picked}` + (again ? ` (из них уже в канале, будут переставлены вместе с остальными: ${again})` : '') + '.';
+  };
+  const paint = () => {
+    count();
     list.replaceChildren(...lines.map(line => el('div', {className: 'stack'},
       el('strong', {}, line.item.title), 
       ...(line.item.candidates.length ? [] : [el('span', {className: 'muted'}, 'В вашей базе не найден')]),
       ...(line.rows.length > 1 ? [el('div', {className: 'bar'},
-        action('Отметить все', async () => { for (const row of line.rows) row.box.checked = true; paint(); }),
-        action('Снять', async () => { for (const row of line.rows) row.box.checked = false; paint(); }))] : []),
+        action('Отметить все', async () => { for (const row of line.rows) row.box.checked = true; count(); }),
+        action('Снять', async () => { for (const row of line.rows) row.box.checked = false; count(); }))] : []),
       ...line.rows.map(row => el('label', {className: mark(row.film.id) ? 'found-row found-in' : 'found-row'}, row.box,
         ` ${row.film.year || '—'} · ${row.film.title}`, el('span', {className: 'muted'}, row.kind ? ' · ' + row.kind : ''),
         mark(row.film.id) ? el('strong', {}, '  ✔ уже в канале (отметьте, чтобы переставить вместе с остальными)') : null)))));
@@ -458,7 +462,7 @@ export function listChannelBox(options = {}) {
     lines = found.map(item => {
       const make = (film, kind, checked) => {
         const box = el('input', {type: 'checkbox', checked});
-        box.addEventListener('change', paint);
+        box.addEventListener('change', count);
         return {film, kind, box};
       };
       const exact = item.status === 'found';
