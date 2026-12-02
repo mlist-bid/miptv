@@ -390,20 +390,43 @@ def test_manual_channels_prefix_discover_and_delete(authorized, services):
                         json={"name": "1+1 Україна", "source_number": "1805"}, headers=csrf)
     assert again.json()["id"] == ch.json()["id"]  # не дублирует
     # «Каналы с сайта» только для KIT-источников
-    assert client.post(f"/api/admin/kit/sources/{src['id']}/discover", headers=csrf).status_code == 422
+    assert client.post(f"/api/admin/kit/sources/{src['id']}/catalog/scan", headers=csrf).status_code == 422
     assert client.delete(f"/api/admin/kit/channels/{ch.json()['id']}", headers=csrf).status_code == 204
     assert client.get(f"/api/admin/kit/packs/{pack_id}/channels").json()["channels"] == []
 
 
-def test_discover_channels_from_site(tmp_path):
-    svc = KitService(tmp_path, fetcher=lambda url, **kw: (
-        '<select><option value=channel_346 selected>1+1</option><option value=channel_357>Інтер (на укр.)</option></select>'))
+def test_catalog_scan_select_new_and_bulk(tmp_path):
+    html = ['<select><option value=channel_346 selected>1+1</option><option value=channel_357>Інтер (на укр.)</option></select>']
+    svc = KitService(tmp_path, fetcher=lambda url, **kw: html[0])
     store = svc.store
     store.upsert_provider("vsetv.com", "vsetv.com", _load_provider_files("vsetv.com"))
-    pack = store.create_pack("UA")
+    pack = store.create_pack("UA", group_name="Группа")
+    assert pack["group_name"] == "Группа"
     src = store.create_source(pack["id"], name="vsetv", kind="kit", provider_key="vsetv.com", config={"region": "2"})
-    saved = svc.discover_source_channels(src["id"])
-    assert [(c["source_number"], c["slug"]) for c in saved] == [("357", "inter")]
+    info = svc.scan_source_catalog(src["id"])
+    assert info["total"] >= 1 and info["new"] == 0
+    assert store.list_channels(pack["id"]) == []  # сканирование ничего не добавляет
+    cat = store.list_catalog(src["id"])
+    store.add_catalog_channels(src["id"], [cat[0]["id"]])
+    chans = store.list_channels(pack["id"])
+    assert len(chans) == 1 and chans[0]["enabled"]
+    html[0] = html[0].replace("</select>", "<option value=channel_999>Новый (на укр.)</option></select>")
+    info2 = svc.scan_source_catalog(src["id"])
+    assert info2["new"] == 1
+    assert [c["name"] for c in store.list_catalog(src["id"]) if c["is_new"]] == ["Новый"]
+    assert store.bulk_channels(pack["id"], [chans[0]["id"]], "disable") == 1
+    assert store.bulk_channels(pack["id"], [chans[0]["id"]], "delete") == 1
+
+
+def test_schedule_days_and_pack_slot():
+    from datetime import datetime, timezone
+    from miptv.kit.collect import last_pack_slot
+    # среда 2026-12-02 12:00 UTC; расписание: пн и чт в 9:00
+    now = datetime(2026, 12, 2, 12, tzinfo=timezone.utc).timestamp()
+    slot = last_pack_slot(now, "UTC", "9", "1,4")
+    assert datetime.fromtimestamp(slot, timezone.utc).strftime("%Y-%m-%d %H") == "2026-11-30 09"
+    slot = last_pack_slot(now, "UTC", "9", "")
+    assert datetime.fromtimestamp(slot, timezone.utc).strftime("%Y-%m-%d %H") == "2026-12-02 09"
 
 
 def test_scheduler_runs_one_pack_at_a_time(tmp_path):
@@ -413,7 +436,7 @@ def test_scheduler_runs_one_pack_at_a_time(tmp_path):
     gate = __import__("threading").Event()
     calls = []
 
-    def fake_build(pack_id, days=7, background=True):
+    def fake_build(pack_id, days=7, background=True, scheduled=False):
         with svc._lock:
             if pack_id in svc._active_packs:
                 return False

@@ -101,6 +101,25 @@ MIGRATIONS = (
     """,
     # 2: префикс источника на «Сталкере» (только для справки: Сталкер сам приписывает «префикс_» к id канала)
     "ALTER TABLE packs ADD COLUMN stalker_prefix TEXT NOT NULL DEFAULT '';",
+    # 3: 1.115 — группы наборов («Балканы»), расписание по дням недели (набор и источник), метка «новый» у канала, каталог каналов сайта
+    """ALTER TABLE packs ADD COLUMN group_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE packs ADD COLUMN schedule_days TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sources ADD COLUMN schedule_days TEXT NOT NULL DEFAULT '';
+    ALTER TABLE sources ADD COLUMN schedule_hours TEXT NOT NULL DEFAULT '';
+    ALTER TABLE channels ADD COLUMN is_new INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE catalog(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        source_id INTEGER NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
+        number TEXT NOT NULL,
+        name TEXT NOT NULL,
+        region TEXT NOT NULL DEFAULT '',
+        icon_url TEXT NOT NULL DEFAULT '',
+        first_seen REAL NOT NULL,
+        last_seen REAL NOT NULL,
+        is_new INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(source_id, number, region)
+    );
+    CREATE INDEX catalog_source ON catalog(source_id)""",
 )
 
 
@@ -126,6 +145,16 @@ def validate_slug(value: str) -> str:
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", cleaned, re.ASCII):
         raise ValueError("Идентификатор (slug): латиница, цифры, - или _")
     return cleaned
+
+
+def normalize_days(raw) -> str:
+    """Дни недели расписания: '1,4' (1=пн … 7=вс); пусто = каждый день."""
+    if isinstance(raw, (list, tuple)):
+        parts = [str(x) for x in raw]
+    else:
+        parts = str(raw or "").replace(";", ",").split(",")
+    days = sorted({int(p.strip()) for p in parts if p.strip().isdigit() and 1 <= int(p.strip()) <= 7})
+    return "" if len(days) in (0, 7) else ",".join(str(d) for d in days)
 
 
 def resolve_zone(tz_name: str):
@@ -195,7 +224,8 @@ class KitStore:
         return self.one("SELECT * FROM packs WHERE slug=?", (slug,))
 
     def create_pack(self, title: str, slug: str | None = None, tz: str = "Europe/Kyiv",
-                    enabled: bool = True, schedule_hours: str = "9", stalker_prefix: str = "") -> dict:
+                    enabled: bool = True, schedule_hours: str = "9", stalker_prefix: str = "",
+                    group_name: str = "") -> dict:
         title = (title or "").strip()
         if not title:
             raise ValueError("Укажите название набора")
@@ -208,8 +238,13 @@ class KitStore:
                 (final_slug, title, int(bool(enabled)), tz or "Europe/Kyiv", now, str(schedule_hours or "9")),
             )
             pack_id = cur.lastrowid
+        extra = {}
         if stalker_prefix:
-            return self.update_pack(pack_id, stalker_prefix=stalker_prefix)
+            extra["stalker_prefix"] = stalker_prefix
+        if group_name:
+            extra["group_name"] = group_name
+        if extra:
+            return self.update_pack(pack_id, **extra)
         return self.get_pack(pack_id)
 
     def _unique_pack_slug(self, base: str) -> str:
@@ -243,6 +278,10 @@ class KitStore:
             updates["tz"] = str(fields["tz"]).strip() or "Europe/Kyiv"
         if "schedule_hours" in fields and fields["schedule_hours"] is not None:
             updates["schedule_hours"] = str(fields["schedule_hours"]).strip()
+        if "group_name" in fields and fields["group_name"] is not None:
+            updates["group_name"] = str(fields["group_name"]).strip()[:80]
+        if "schedule_days" in fields and fields["schedule_days"] is not None:
+            updates["schedule_days"] = normalize_days(fields["schedule_days"])
         if "stalker_prefix" in fields and fields["stalker_prefix"] is not None:
             pref = str(fields["stalker_prefix"]).strip()
             if pref and not re.fullmatch(r"[A-Za-z0-9._-]{1,40}_?", pref):
@@ -330,6 +369,10 @@ class KitStore:
             updates["provider_key"] = fields["provider_key"]
         if "config" in fields and fields["config"] is not None:
             updates["config_json"] = json.dumps(fields["config"], ensure_ascii=False)
+        if "schedule_days" in fields and fields["schedule_days"] is not None:
+            updates["schedule_days"] = normalize_days(fields["schedule_days"])
+        if "schedule_hours" in fields and fields["schedule_hours"] is not None:
+            updates["schedule_hours"] = str(fields["schedule_hours"]).strip()
         for col in ("last_run_at", "last_ok", "last_error", "last_channels", "last_programmes"):
             if col in fields:
                 updates[col] = fields[col]
@@ -446,6 +489,8 @@ class KitStore:
             updates["slug"] = s
         if "enabled" in fields and fields["enabled"] is not None:
             updates["enabled"] = int(bool(fields["enabled"]))
+        if "is_new" in fields and fields["is_new"] is not None:
+            updates["is_new"] = int(bool(fields["is_new"]))
         if "category" in fields and fields["category"] is not None:
             updates["category"] = str(fields["category"]).strip()
         if "icon_url" in fields and fields["icon_url"] is not None:
@@ -462,6 +507,75 @@ class KitStore:
         with self.write() as db:
             cur = db.execute("DELETE FROM channels WHERE id=?", (channel_id,))
             return cur.rowcount > 0
+
+    def bulk_channels(self, pack_id: int, ids: list[int], action: str) -> int:
+        """Массово: enable / disable / delete / seen (снять метку «новый») для каналов набора."""
+        ids = [int(i) for i in ids if str(i).lstrip("-").isdigit()]
+        if not ids:
+            return 0
+        marks = ",".join("?" for _ in ids)
+        with self.write() as db:
+            if action == "enable":
+                cur = db.execute(f"UPDATE channels SET enabled=1, is_new=0 WHERE pack_id=? AND id IN ({marks})", (pack_id, *ids))
+            elif action == "disable":
+                cur = db.execute(f"UPDATE channels SET enabled=0 WHERE pack_id=? AND id IN ({marks})", (pack_id, *ids))
+            elif action == "seen":
+                cur = db.execute(f"UPDATE channels SET is_new=0 WHERE pack_id=? AND id IN ({marks})", (pack_id, *ids))
+            elif action == "delete":
+                cur = db.execute(f"DELETE FROM channels WHERE pack_id=? AND id IN ({marks})", (pack_id, *ids))
+            else:
+                raise ValueError("Неизвестное действие")
+            return cur.rowcount
+
+    # ---------- каталог каналов сайта (то, что умеет отдать источник; из него оператор выбирает нужные) ----------
+    def save_catalog(self, source_id: int, items: list[dict], region: str = "", now: float | None = None) -> dict:
+        """Сохраняет результат сканирования сайта. Каналы, которых раньше не было (при повторном скане), получают метку is_new."""
+        now = time() if now is None else now
+        had_before = bool(self.one("SELECT 1 AS x FROM catalog WHERE source_id=? LIMIT 1", (source_id,)))
+        new_count = 0
+        with self.write() as db:
+            for it in items:
+                number = str(it.get("number") or "")
+                row = db.execute("SELECT id FROM catalog WHERE source_id=? AND number=? AND region=?",
+                                 (source_id, number, str(region))).fetchone()
+                if row:
+                    db.execute("UPDATE catalog SET name=?, icon_url=COALESCE(NULLIF(?,''),icon_url), last_seen=? WHERE id=?",
+                               (it.get("name") or number, it.get("icon_url") or "", now, row["id"]))
+                else:
+                    is_new = 1 if had_before else 0
+                    new_count += is_new
+                    db.execute(
+                        "INSERT INTO catalog(source_id,number,name,region,icon_url,first_seen,last_seen,is_new) VALUES(?,?,?,?,?,?,?,?)",
+                        (source_id, number, it.get("name") or number, str(region), it.get("icon_url") or "", now, now, is_new))
+        return {"total": len(items), "new": new_count}
+
+    def list_catalog(self, source_id: int) -> list[dict]:
+        rows = self.all(
+            """SELECT k.*, (SELECT c.id FROM channels c WHERE c.source_id=k.source_id AND c.source_number=k.number LIMIT 1) AS channel_id
+               FROM catalog k WHERE k.source_id=? ORDER BY k.name COLLATE NOCASE""", (source_id,))
+        for r in rows:
+            r["added"] = r["channel_id"] is not None
+        return rows
+
+    def clear_catalog_new(self, source_id: int):
+        with self.write() as db:
+            db.execute("UPDATE catalog SET is_new=0 WHERE source_id=?", (source_id,))
+
+    def add_catalog_channels(self, source_id: int, catalog_ids: list[int]) -> list[dict]:
+        source = self.get_source(source_id)
+        if not source:
+            raise KeyError("Источник не найден")
+        added = []
+        for cid in catalog_ids:
+            k = self.one("SELECT * FROM catalog WHERE id=? AND source_id=?", (int(cid), source_id))
+            if not k:
+                continue
+            ch = self.upsert_channel(source["pack_id"], source_id, k["name"], source_number=k["number"],
+                                     region=k["region"], icon_url=k["icon_url"], enabled=True)
+            added.append(ch)
+            with self.write() as db:
+                db.execute("UPDATE catalog SET is_new=0 WHERE id=?", (k["id"],))
+        return added
 
     # ---------- передачи (programmes) ----------
     def replace_channel_programmes(self, channel_id: int, items: list[dict], now: float | None = None):

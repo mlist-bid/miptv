@@ -402,9 +402,13 @@ def collect_source(store: KitStore, pack: dict, source: dict, fetcher=None,
     return {"ok": ok, "channels": channels_done, "programmes": progs_done, "errors": errors}
 
 
+def has_own_schedule(source: dict) -> bool:
+    return bool((source.get("schedule_days") or "").strip() or (source.get("schedule_hours") or "").strip())
+
+
 def collect_pack(store: KitStore, pack_id: int, out_dir, fetcher=None,
                  days: int = 7, min_interval: float = DEFAULT_MIN_INTERVAL,
-                 now: float | None = None) -> dict:
+                 now: float | None = None, scheduled: bool = False) -> dict:
     """Полный цикл набора: сбор по всем включённым источникам + генерация XMLTV."""
     _lower_priority()
     now = time() if now is None else now
@@ -414,6 +418,9 @@ def collect_pack(store: KitStore, pack_id: int, out_dir, fetcher=None,
 
     run_id = store.start_run(pack_id, source_id=None, now=now)
     sources = [s for s in store.list_sources(pack_id) if s["enabled"]]
+    if scheduled:
+        # по расписанию набора собираются только источники без собственного расписания
+        sources = [s for s in sources if not has_own_schedule(s)]
     all_errors: list[dict] = []
     total_channels = 0
     total_progs = 0
@@ -464,13 +471,23 @@ def parse_schedule_hours(raw: str) -> list[int]:
     return sorted(set(hours)) or [9]
 
 
-def last_pack_slot(now: float, tz_name: str, schedule_hours: str) -> float:
+def parse_schedule_days(raw: str) -> set[int]:
+    days = {int(p) for p in str(raw or "").replace(";", ",").split(",") if p.strip().isdigit() and 1 <= int(p.strip()) <= 7}
+    return days or set(range(1, 8))
+
+
+def last_pack_slot(now: float, tz_name: str, schedule_hours: str, schedule_days: str = "") -> float:
+    """Последний наступивший момент расписания (часы + дни недели 1=пн…7=вс; пусто = каждый день)."""
     tz = resolve_zone(tz_name)
     local = datetime.fromtimestamp(now, tz)
     hours = parse_schedule_hours(schedule_hours)
-    slots = [
-        datetime.combine(local.date() + timedelta(days=d), datetime.min.time(), tz).replace(hour=h)
-        for d in (-1, 0)
-        for h in hours
-    ]
-    return max(s for s in slots if s <= local).timestamp()
+    days = parse_schedule_days(schedule_days)
+    slots = []
+    for d in range(-7, 1):
+        day = local.date() + timedelta(days=d)
+        if day.isoweekday() not in days:
+            continue
+        for h in hours:
+            slots.append(datetime.combine(day, datetime.min.time(), tz).replace(hour=h))
+    past = [x for x in slots if x <= local]
+    return max(past).timestamp() if past else 0.0

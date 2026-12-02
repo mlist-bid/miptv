@@ -20,6 +20,7 @@ class PackCreate(BaseModel):
     enabled: bool = True
     schedule_hours: str = Field(default="9", max_length=32)
     stalker_prefix: str = Field(default="", max_length=41)
+    group_name: str = Field(default="", max_length=80)
 
 
 class PackUpdate(BaseModel):
@@ -29,6 +30,8 @@ class PackUpdate(BaseModel):
     enabled: bool | None = None
     schedule_hours: str | None = Field(default=None, max_length=32)
     stalker_prefix: str | None = Field(default=None, max_length=41)
+    group_name: str | None = Field(default=None, max_length=80)
+    schedule_days: str | None = Field(default=None, max_length=20)
 
 
 class SourceCreate(BaseModel):
@@ -44,6 +47,8 @@ class SourceUpdate(BaseModel):
     enabled: bool | None = None
     provider_key: str | None = Field(default=None, max_length=120)
     config: dict | None = None
+    schedule_days: str | None = Field(default=None, max_length=20)
+    schedule_hours: str | None = Field(default=None, max_length=32)
 
 
 class ChannelCreate(BaseModel):
@@ -59,6 +64,16 @@ class ChannelUpdate(BaseModel):
     enabled: bool | None = None
     category: str | None = Field(default=None, max_length=80)
     icon_url: str | None = Field(default=None, max_length=500)
+    is_new: bool | None = None
+
+
+class BulkChannels(BaseModel):
+    ids: list[int] = Field(default_factory=list, max_length=5000)
+    action: Literal["enable", "disable", "delete", "seen"]
+
+
+class CatalogAdd(BaseModel):
+    ids: list[int] = Field(default_factory=list, max_length=5000)
 
 
 def _pack_file_info(kit, cfg, request: Request, pack: dict) -> dict:
@@ -104,7 +119,7 @@ def kit_router(services, require):
             pack = store.create_pack(
                 title=body.title, slug=body.slug, tz=body.tz,
                 enabled=body.enabled, schedule_hours=body.schedule_hours,
-                stalker_prefix=body.stalker_prefix,
+                stalker_prefix=body.stalker_prefix, group_name=body.group_name,
             )
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
@@ -206,18 +221,49 @@ def kit_router(services, require):
             raise HTTPException(409, "Сбор этого источника или набора уже идёт")
         return {"started": True, "source_id": source_id}
 
-    @router.post("/sources/{source_id}/discover")
-    def discover_channels(source_id: int, region: str | None = None):
-        """Загрузить список каналов с сайта источника (скрипт channels.ini) и добавить их в набор."""
+    @router.post("/sources/{source_id}/catalog/scan")
+    def scan_catalog(source_id: int, region: str | None = None):
+        """Спросить у сайта полный список каналов. В набор ничего не добавляется."""
         if kit.is_source_busy(source_id):
             raise HTTPException(409, "Источник сейчас собирается, попробуйте позже")
         try:
-            saved = kit.discover_source_channels(source_id, region=region)
+            return kit.scan_source_catalog(source_id, region=region)
         except KeyError:
             raise HTTPException(404, "Источник не найден") from None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(422, f"Не удалось получить каналы с сайта: {exc}"[:300]) from None
-        return {"added_or_updated": len(saved)}
+
+    @router.get("/sources/{source_id}/catalog")
+    def get_catalog(source_id: int):
+        if not store.get_source(source_id):
+            raise HTTPException(404, "Источник не найден")
+        items = store.list_catalog(source_id)
+        return {"items": items, "new_count": sum(1 for i in items if i["is_new"]),
+                "added_count": sum(1 for i in items if i["added"])}
+
+    @router.post("/sources/{source_id}/catalog/add")
+    def add_from_catalog(source_id: int, body: CatalogAdd):
+        try:
+            added = store.add_catalog_channels(source_id, body.ids)
+        except KeyError:
+            raise HTTPException(404, "Источник не найден") from None
+        return {"added": len(added)}
+
+    @router.post("/sources/{source_id}/catalog/seen")
+    def catalog_seen(source_id: int):
+        store.clear_catalog_new(source_id)
+        return {"ok": True}
+
+    @router.post("/packs/{pack_id}/channels/bulk")
+    def bulk_channels(pack_id: int, body: BulkChannels):
+        if not store.get_pack(pack_id):
+            raise HTTPException(404, "Набор не найден")
+        try:
+            return {"changed": store.bulk_channels(pack_id, body.ids, body.action)}
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
 
     @router.post("/sources/{source_id}/channels", status_code=201)
     def add_channel(source_id: int, body: ChannelCreate):
@@ -249,6 +295,7 @@ def kit_router(services, require):
             "channels": channels,
             "missing_count": sum(1 for c in channels if c["no_programmes"] and c["enabled"]),
             "short_count": sum(1 for c in channels if c["short_programmes"] and c["enabled"]),
+            "new_count": sum(1 for c in channels if c.get("is_new")),
         }
 
     @router.patch("/channels/{channel_id}")
@@ -277,7 +324,7 @@ def kit_router(services, require):
         return {"channel": ch, "day": day, "tz": tz_name, "programmes": items}
 
     @router.post("/import")
-    async def import_kit(request: Request, title: str | None = None, slug: str | None = None, pack_id: int | None = None):
+    async def import_kit(request: Request, title: str | None = None, slug: str | None = None, pack_id: int | None = None, group: str | None = None):
         ctype = (request.headers.get("content-type") or "").lower()
         body = await request.body()
         if not body:
@@ -294,8 +341,9 @@ def kit_router(services, require):
                     title=data.get("title") or title,
                     slug=data.get("slug") or slug,
                     pack_id=data.get("pack_id") or pack_id,
+                    group=data.get("group") or group,
                 )
-            return kit.import_zip_bytes(body, title=title, slug=slug, pack_id=pack_id)
+            return kit.import_zip_bytes(body, title=title, slug=slug, pack_id=pack_id, group=group)
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(422, str(exc)) from None
 

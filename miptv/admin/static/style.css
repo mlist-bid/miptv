@@ -387,3 +387,7 @@ h1 + .muted { margin-top: 0; }
 .kit-w10 { min-width: 10rem; }
 .kit-w12 { min-width: 12rem; }
 .kit-w100 { width: 100%; box-sizing: border-box; }
+.kit-chip.new { background: var(--active); color: #fff; }
+.kit-legend { flex-wrap: wrap; gap: .4rem 1.1rem; font-size: .85rem; }
+.kit-legend-item { display: inline-flex; align-items: center; gap: .3rem; }
+.kit-day { display: inline-flex; align-items: center; gap: .25rem; padding: .2rem .5rem; border: 1px solid var(--line); border-radius: .4rem; }

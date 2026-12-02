@@ -84,7 +84,8 @@ def _extract_version(files: dict[str, str]) -> str:
 
 
 def import_directory(store: KitStore, directory: str | Path, title: str | None = None,
-                     slug: str | None = None, pack_id: int | None = None) -> dict:
+                     slug: str | None = None, pack_id: int | None = None,
+                     group: str | None = None) -> dict:
     """Импортирует папку KIT: settings.xml, Providers/*, epg.db. Повторный импорт дополняет, а не дублирует."""
     raw_path = Path(directory)
     if not raw_path.is_dir():
@@ -134,6 +135,7 @@ def import_directory(store: KitStore, directory: str | Path, title: str | None =
                 slug=target_slug,
                 tz=settings_info["tz"],
                 schedule_hours=settings_info["schedule_hours"],
+                group_name=(group or "").strip(),
             )
 
     # 3. Читаем epg.db (список категорий и каналы)
@@ -208,7 +210,7 @@ def import_directory(store: KitStore, directory: str | Path, title: str | None =
 
 
 def import_zip(store: KitStore, payload: bytes, title: str | None = None,
-               slug: str | None = None, pack_id: int | None = None) -> dict:
+               slug: str | None = None, pack_id: int | None = None, group: str | None = None) -> dict:
     """Распаковывает ZIP-архив KIT во временную папку (с защитой от path traversal) и импортирует его."""
     max_total = 150 * 1024 * 1024
     with tempfile.TemporaryDirectory(prefix="epgkit-zip-") as tmp:
@@ -235,4 +237,4 @@ def import_zip(store: KitStore, payload: bytes, title: str | None = None,
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with zf.open(info, "r") as src, target.open("wb") as dst:
                     dst.write(src.read())
-        return import_directory(store, tmp_root, title=title, slug=slug, pack_id=pack_id)
+        return import_directory(store, tmp_root, title=title, slug=slug, pack_id=pack_id, group=group)
