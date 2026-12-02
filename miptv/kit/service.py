@@ -5,7 +5,7 @@ from pathlib import Path
 import threading
 from time import time
 
-from .collect import collect_pack, collect_source, has_own_schedule, last_pack_slot
+from .collect import explain_error, PoliteFetcher, collect_pack, collect_source, has_own_schedule, last_pack_slot
 from .dsl import KitScriptRunner
 from .importer import import_directory, import_zip
 from .store import KitStore
@@ -21,6 +21,7 @@ DEFAULT_OPTIONS = {
     "desc_mode": "full",               # full — описание в файле, none — без описаний
     "desc_chars": 0,                   # обрезать описание до N символов (0 — не обрезать)
     "desc_dot": False,                 # точка в конце описания
+    "groups": [],                      # группы («папки») наборов на главной, в том числе пустые
 }
 
 
@@ -47,6 +48,13 @@ def clean_options(raw: dict | None, base: dict | None = None) -> dict:
         out["desc_mode"] = raw["desc_mode"]
     if "desc_dot" in raw:
         out["desc_dot"] = bool(raw["desc_dot"])
+    if "groups" in raw:
+        seen = []
+        for g in raw["groups"] or []:
+            g = str(g).strip()[:80]
+            if g and g not in seen:
+                seen.append(g)
+        out["groups"] = seen
     return out
 
 
@@ -198,6 +206,41 @@ class KitService:
         info = self.store.save_catalog(
             source_id, [{"number": ch.number, "name": ch.name, "icon_url": ch.icon_url} for ch in items], region=str(reg))
         return info
+
+    def diagnose_source(self, source_id: int) -> dict:
+        """Проверка «сайт вообще доступен?»: заново открывает адреса, на которых источник падал в последних сборах."""
+        source = self.store.get_source(source_id)
+        if not source:
+            raise KeyError("Источник не найден")
+        urls: list[str] = []
+        if source["kind"] == "xmltv" and source["config"].get("url"):
+            urls.append(source["config"]["url"])
+        for run in self.store.list_runs(pack_id=source["pack_id"], limit=6):
+            for e in run.get("errors") or []:
+                if e.get("source") == source["name"] and str(e.get("url") or "").startswith("http") and e["url"] not in urls:
+                    urls.append(e["url"])
+        urls = urls[:4]
+        if not urls:
+            return {"checks": [], "verdict": "В последних сборах нет адресов с ошибкой — нажмите «Проверить», чтобы источник собрался заново.", "level": "info"}
+        polite = PoliteFetcher(inner=self.fetcher, min_interval=1.0, retries=0)
+        checks = []
+        for url in urls:
+            try:
+                body = polite.fetch(url, timeout=20)
+                checks.append({"url": url, "ok": True, "text": f"отвечает, получено {len(body or '')} символов"})
+            except Exception as exc:  # noqa: BLE001
+                text, temp = explain_error(exc, url)
+                checks.append({"url": url, "ok": False, "text": text, "temporary": temp})
+        good = sum(1 for c in checks if c["ok"])
+        if good == len(checks):
+            verdict, level = "Сайт отвечает: прошлая ошибка, скорее всего, была временной или скачалось криво. Нажмите «Проверить» — источник соберётся заново.", "ok"
+        elif good:
+            verdict, level = "Часть адресов открывается, часть нет — сайт нестабилен или у части каналов поменялись адреса. Повторите «Проверить» позже; если не проходит несколько дней — уберите эти каналы.", "warn"
+        elif any(c.get("temporary") for c in checks):
+            verdict, level = "Сайт сейчас не отвечает (похоже на временный сбой). Подождите и нажмите «Проверить» ещё раз. Источник пока не удаляйте.", "warn"
+        else:
+            verdict, level = "Адреса не открываются (404/403/сайт изменился или закрылся). Если так несколько дней подряд — источник устарел: отключите, скройте ошибки или удалите его.", "bad"
+        return {"checks": checks, "verdict": verdict, "level": level}
 
     def import_dir(self, path: str, title: str | None = None, slug: str | None = None, pack_id: int | None = None,
                    group: str | None = None) -> dict:

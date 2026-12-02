@@ -430,9 +430,11 @@ def collect_pack(store: KitStore, pack_id: int, out_dir, fetcher=None,
         res = collect_source(store, pack, src, fetcher=fetcher, days=days, min_interval=min_interval, now=now)
         total_channels += res["channels"]
         total_progs += res["programmes"]
-        if not res["ok"]:
+        muted = bool(src.get("hide_errors"))
+        if not res["ok"] and not muted:
             all_ok = False
-            all_errors.extend({"source": src["name"], **e} for e in res["errors"])
+        if not res["ok"]:
+            all_errors.extend({"source": src["name"], **({"muted": True} if muted else {}), **e} for e in res["errors"])
 
     store.prune(now=now)
 

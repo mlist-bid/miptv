@@ -535,3 +535,20 @@ def test_options_saved_and_used(tmp_path):
         raise AssertionError("ожидалась ошибка")
     except ValueError:
         pass
+
+
+def test_hidden_errors_groups_and_diagnose(tmp_path):
+    def fetch(url, **kw):
+        raise RuntimeError("нет сети")
+    svc = KitService(tmp_path, fetcher=fetch)
+    store = svc.store
+    pack = store.create_pack("P")
+    src = store.create_source(pack["id"], name="Старый", kind="xmltv", config={"url": "http://old.example/epg.xml"})
+    res = svc.diagnose_source(src["id"])
+    assert res["checks"] and res["checks"][0]["ok"] is False and res["level"] in ("bad", "warn")
+    store.update_source(src["id"], hide_errors=True)
+    assert store.get_source(src["id"])["hide_errors"] == 1
+    out = svc.start_pack_build(pack["id"], background=False)
+    assert any(e.get("muted") for e in out["errors"] if e.get("source") == "Старый")  # ошибки скрытого источника помечены
+    svc.save_options({"groups": ["Русские", " ", "Русские", "Фильмы"]})
+    assert svc.options["groups"] == ["Русские", "Фильмы"]

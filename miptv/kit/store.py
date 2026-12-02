@@ -120,6 +120,8 @@ MIGRATIONS = (
         UNIQUE(source_id, number, region)
     );
     CREATE INDEX catalog_source ON catalog(source_id)""",
+    # 4: 1.117 — «скрыть ошибки источника» (источник устарел, но пока не удалён)
+    "ALTER TABLE sources ADD COLUMN hide_errors INTEGER NOT NULL DEFAULT 0;",
 )
 
 
@@ -370,6 +372,8 @@ class KitStore:
             updates["provider_key"] = fields["provider_key"]
         if "config" in fields and fields["config"] is not None:
             updates["config_json"] = json.dumps(fields["config"], ensure_ascii=False)
+        if "hide_errors" in fields and fields["hide_errors"] is not None:
+            updates["hide_errors"] = int(bool(fields["hide_errors"]))
         if "schedule_days" in fields and fields["schedule_days"] is not None:
             updates["schedule_days"] = normalize_days(fields["schedule_days"])
         if "schedule_hours" in fields and fields["schedule_hours"] is not None:

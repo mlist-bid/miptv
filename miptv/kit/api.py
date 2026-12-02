@@ -49,6 +49,7 @@ class SourceUpdate(BaseModel):
     config: dict | None = None
     schedule_days: str | None = Field(default=None, max_length=20)
     schedule_hours: str | None = Field(default=None, max_length=32)
+    hide_errors: bool | None = None
 
 
 class ChannelCreate(BaseModel):
@@ -124,10 +125,14 @@ def kit_router(services, require):
             p["file"] = _pack_file_info(kit, cfg, request, p)
             done = [r for r in store.list_runs(pack_id=p["id"], limit=8) if r.get("finished_at") is not None]
             r = done[0] if done else None
+            shown = [e for e in (r.get("errors") or []) if not e.get("muted")] if r else []
+            hidden = len((r.get("errors") or [])) - len(shown) if r else 0
             p["last_run"] = {
                 "at": r["finished_at"], "scope": r.get("source_name") or "весь набор", "channels": r["channels"],
-                "programmes": r["programmes"], "errors": len(r.get("errors") or []), "ok": r.get("ok"),
+                "programmes": r["programmes"], "errors": len(shown), "hidden_errors": hidden, "ok": r.get("ok"),
             } if r else None
+            if p.get("last_build_ok") == 0 and r and not shown and hidden:
+                p["last_build_ok"] = 1  # остались только ошибки источников, которые вы скрыли
             p["new_channels"] = sum(
                 (store.one("SELECT COUNT(*) AS n FROM catalog WHERE source_id=? AND is_new=1", (s["id"],)) or {"n": 0})["n"]
                 for s in store.list_sources(p["id"]))
@@ -240,6 +245,13 @@ def kit_router(services, require):
         if not started:
             raise HTTPException(409, "Сбор этого источника или набора уже идёт")
         return {"started": True, "source_id": source_id}
+
+    @router.post("/sources/{source_id}/diagnose")
+    def diagnose_source(source_id: int):
+        try:
+            return kit.diagnose_source(source_id)
+        except KeyError:
+            raise HTTPException(404, "Источник не найден") from None
 
     @router.post("/sources/{source_id}/catalog/scan")
     def scan_catalog(source_id: int, region: str | None = None):

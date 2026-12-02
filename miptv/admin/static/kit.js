@@ -44,6 +44,40 @@ function freshnessBadge(pack) {
   return box;
 }
 
+// Часовые пояса цифрами, как в КИТ (+1, +2 …); переход на летнее время учитывается автоматически
+const TZ_OPTIONS = [
+  ['Atlantic/Reykjavik', 'UTC+0 · Лондон, Лиссабон, Рейкьявик'],
+  ['Europe/London', 'UTC+0/+1 · Великобритания, Ирландия (лето +1)'],
+  ['Europe/Berlin', 'UTC+1 · Центральная Европа: Берлин, Рим, Париж, Варшава, Белград'],
+  ['Europe/Kyiv', 'UTC+2 · Киев, Бухарест, София, Афины, Рига, Вильнюс, Хельсинки'],
+  ['Europe/Moscow', 'UTC+3 · Москва, Минск, Стамбул, Эр-Рияд'],
+  ['Asia/Dubai', 'UTC+4 · Дубай, Баку, Ереван, Тбилиси, Самара'],
+  ['Asia/Tashkent', 'UTC+5 · Ташкент, Алма-Ата, Екатеринбург'],
+  ['Asia/Bishkek', 'UTC+6 · Бишкек, Омск, Дакка'],
+  ['Asia/Bangkok', 'UTC+7 · Бангкок, Новосибирск, Джакарта'],
+  ['Asia/Shanghai', 'UTC+8 · Пекин, Сингапур, Иркутск'],
+  ['Asia/Tokyo', 'UTC+9 · Токио, Сеул'],
+  ['Australia/Brisbane', 'UTC+10 · Брисбен, Владивосток'],
+  ['Asia/Kolkata', 'UTC+5:30 · Индия'],
+  ['America/Sao_Paulo', 'UTC−3 · Бразилия (Сан-Паулу)'],
+  ['America/Halifax', 'UTC−4 · Канада (Атлантика)'],
+  ['America/New_York', 'UTC−5/−4 · США, Канада: Нью-Йорк, Торонто'],
+  ['America/Chicago', 'UTC−6/−5 · Чикаго, Мехико'],
+  ['America/Denver', 'UTC−7/−6 · Денвер'],
+  ['America/Los_Angeles', 'UTC−8/−7 · Лос-Анджелес, Ванкувер'],
+];
+function tzOptions(current) {
+  const list = TZ_OPTIONS.slice();
+  if (current && !list.some(([v]) => v === current)) list.push([current, current + ' (особый пояс)']);
+  return list;
+}
+function utcOffsetLabel(tz) {
+  try {
+    const part = new Intl.DateTimeFormat('en', {timeZone: tz, timeZoneName: 'shortOffset'}).formatToParts(new Date()).find(x => x.type === 'timeZoneName');
+    return String(part?.value || tz).replace('GMT', 'UTC');
+  } catch { return tz; }
+}
+
 const DAY_NAMES = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 function scheduleText(days, hours) {
   const set = String(days || '').split(',').map(x => Number(x)).filter(x => x >= 1 && x <= 7);
@@ -90,6 +124,7 @@ function legend() {
 // ---------- список наборов (#epg/kit) ----------
 async function packsListView() {
   let data = await api('/kit/packs');
+  let opts = await api('/kit/options');
   const holder = el('div', {className: 'stack'});
   const modalHost = el('div', {className: 'stack'});
   let timer = null;
@@ -120,7 +155,7 @@ async function packsListView() {
       },
       el('h3', {}, 'Для новых наборов'),
       grid(
-        field('Часовой пояс (по умолчанию)', 'default_tz', o.default_tz),
+        select('Часовой пояс (по умолчанию)', 'default_tz', tzOptions(o.default_tz), o.default_tz),
         field('Час автосбора (0–23, можно несколько через запятую)', 'default_hours', o.default_hours),
       ),
       el('div', {className: 'bar'}, el('span', {}, 'Дни автосбора:'), dayBoxes.map(b => el('label', {className: 'kit-day'}, b.input, b.name))),
@@ -158,7 +193,7 @@ async function packsListView() {
       grid(
         field('Название набора (например, Украина или Италия)', 'title', '', {required: true, placeholder: 'Украина'}),
         field('Короткое имя файла (латиницей, можно пусто)', 'slug', '', {placeholder: 'ukraine'}),
-        field('Часовой пояс', 'tz', o.default_tz || 'Europe/Kyiv', {placeholder: 'Europe/Kyiv'}),
+        select('Часовой пояс', 'tz', tzOptions(o.default_tz || 'Europe/Kyiv'), o.default_tz || 'Europe/Kyiv'),
         field('Час ежедневного сбора (0–23, можно несколько через запятую)', 'schedule_hours', o.default_hours || '9', {placeholder: '9'}),
         field('Префикс ID каналов на выходе (добавится к каждому каналу в XML, например UA_)', 'stalker_prefix', '', {placeholder: 'UA_'}),
         field('Группа (папка) на главной, можно пусто', 'group_name', '', {placeholder: 'Балканы'}),
@@ -215,10 +250,108 @@ async function packsListView() {
     ));
   }
 
+  const refresh = async () => { [data, opts] = await Promise.all([api('/kit/packs'), api('/kit/options')]); paint(); };
+  const knownGroups = packs => [...new Set([...(opts.groups || []), ...packs.map(p => p.group_name || '').filter(Boolean)])].sort((x, y) => x.localeCompare(y, 'ru'));
+
+  async function setGroups(list) { opts = await api('/kit/options', 'PUT', {groups: list}); }
+  async function newGroup() {
+    const name = (prompt('Название новой группы (например: Русские каналы, Фильмы):') || '').trim();
+    if (!name) return;
+    await setGroups([...(opts.groups || []), name]);
+    tell('Группа «' + name + '» создана. Переносите наборы в неё списком «Группа» у набора.');
+    await refresh();
+  }
+
+  function packCard(p, groups) {
+    const groupSel = el('select', {className: 'kit-groupsel', title: 'Переместить набор в группу'},
+      el('option', {value: ''}, 'Без группы'),
+      groups.map(g => el('option', {value: g}, g)),
+      el('option', {value: '__new'}, '➕ Новая группа…'));
+    groupSel.value = p.group_name || '';
+    groupSel.addEventListener('change', async () => {
+      let g = groupSel.value;
+      if (g === '__new') {
+        g = (prompt('Название новой группы:') || '').trim();
+        if (!g) { groupSel.value = p.group_name || ''; return; }
+        await setGroups([...(opts.groups || []), g]);
+      }
+      try { await api('/kit/packs/' + p.id, 'PATCH', {group_name: g}); tell('Набор «' + p.title + '» перенесён' + (g ? ' в «' + g + '»' : ' из группы')); }
+      catch (e) { tell(e.message, true); }
+      await refresh();
+    });
+    const lr = p.last_run;
+    return el('article', {className: 'kit-pack' + (p.enabled ? '' : ' off')},
+      el('div', {className: 'kit-pack-main'},
+        el('a', {href: '#epg/kit/' + p.id, className: 'kit-pack-title'}, p.title),
+        el('div', {className: 'muted'}, (p.enabled ? '' : 'ВЫКЛЮЧЕН · ') + scheduleText(p.schedule_days, p.schedule_hours) + ' · ' + utcOffsetLabel(p.tz)),
+        p.file?.gz_exists || p.file?.xml_exists ? urlCell(p.file.gz_exists ? p.file.gz_url : p.file.xml_url) : el('span', {className: 'muted'}, 'файл ещё не собран')),
+      el('div', {className: 'kit-pack-stat'},
+        el('div', {}, el('strong', {}, num(p.channels_count)), ' каналов · ', el('strong', {}, num(p.programmes_count)), ' передач'),
+        freshnessBadge(p),
+        lr ? el('div', {className: lr.errors ? 'bad' : 'ok'},
+          `Обновлено: ${lr.scope} · каналов ${num(lr.channels)}, передач ${num(lr.programmes)}` + (lr.errors ? `, ошибок ${lr.errors}` : ', без ошибок')) : null,
+        lr?.hidden_errors ? el('div', {className: 'muted'}, 'Скрытых ошибок источников: ' + lr.hidden_errors) : null,
+        el('div', {className: 'bar'},
+          p.new_channels ? el('span', {className: 'badge kit-chip new'}, 'NEW на сайтах: ' + p.new_channels) : null,
+          !p.running && (p.last_build_ok === 0 || lr?.errors) ? action('Причина ошибки', () => showReason(p)) : null)),
+      el('div', {className: 'kit-actions'},
+        action('Собрать', async () => {
+          await api('/kit/packs/' + p.id + '/build', 'POST');
+          tell('Запущен сбор для «' + p.title + '»');
+          await refresh();
+        }, true),
+        el('a', {href: '#epg/kit/' + p.id, className: 'button'}, 'Открыть'),
+        action('Новые каналы', async () => {
+          const r = await api('/kit/packs/' + p.id + '/catalog/scan', 'POST');
+          tell(`Сайты отдали каналов: ${r.total}, новых: ${r.new}` + (r.failed ? `, не открылось источников: ${r.failed} (${r.problems.join('; ')})` : ''), !!r.failed);
+          await refresh();
+        }),
+        action('Расписание', () => scheduleDialog(modalHost, 'Расписание: ' + p.title, p.schedule_days, p.schedule_hours, async v => {
+          await api('/kit/packs/' + p.id, 'PATCH', v);
+          tell('Расписание сохранено');
+          await refresh();
+        })),
+        action(p.enabled ? 'Выключить' : 'Включить', async () => {
+          await api('/kit/packs/' + p.id, 'PATCH', {enabled: !p.enabled});
+          tell(p.enabled ? 'Набор выключен: автосбор и проверка не идут' : 'Набор включён');
+          await refresh();
+        }),
+        action('Переименовать', async () => {
+          const next = prompt('Новое название набора:', p.title);
+          if (!next || !next.trim()) return;
+          await api('/kit/packs/' + p.id, 'PATCH', {title: next.trim()});
+          await refresh();
+        }),
+        el('label', {className: 'kit-grouplabel'}, 'Группа', groupSel)));
+  }
+
+  function groupSections(packs) {
+    const groups = knownGroups(packs);
+    const names = ['', ...groups];
+    const sections = names.map(g => {
+      const list = packs.filter(p => (p.group_name || '') === g);
+      if (!g && !list.length) return null;
+      const key = 'kit-group-' + (g || '_none');
+      let isOpen = true;
+      try { isOpen = localStorage.getItem(key) !== 'closed'; } catch { /* без памяти браузера */ }
+      const body = list.length ? el('div', {className: 'kit-packs'}, list.map(p => packCard(p, groups))) : el('p', {className: 'muted'}, 'В группе пока пусто — перенесите наборы списком «Группа» у набора.');
+      const box = el('details', {className: 'kit-group', ...(isOpen ? {open: true} : {})},
+        el('summary', {className: 'kit-grouphead'},
+          el('h2', {}, g || (groups.length ? 'Без группы' : 'Наборы')),
+          el('span', {className: 'muted'}, list.length + ' наб. · ' + list.reduce((n, p) => n + (p.channels_count || 0), 0).toLocaleString('ru-RU') + ' каналов'),
+          list.some(p => p.last_build_ok === 0) ? el('span', {className: 'bad'}, 'есть ошибки') : null,
+          g && !list.length ? action('Удалить пустую группу', async () => { await setGroups((opts.groups || []).filter(x => x !== g)); await refresh(); }) : null),
+        body);
+      box.addEventListener('toggle', () => { try { localStorage.setItem(key, box.open ? 'open' : 'closed'); } catch { /* ok */ } });
+      return box;
+    }).filter(Boolean);
+    return sections;
+  }
+
   async function showReason(p) {
     const res = await api('/kit/runs?pack=' + p.id + '&limit=5');
     const run = (res.runs || []).find(r => r.finished_at != null && !r.ok) || (res.runs || [])[0];
-    const errs = run?.errors || [];
+    const errs = (run?.errors || []).filter(e => !e.muted);
     modalHost.replaceChildren(card(
       el('h2', {}, 'Почему ошибка: ' + p.title),
       run ? muted('Сбор от ' + stamp(run.started_at) + (run.source_name ? ' · ' + run.source_name : '') + '. Прежний готовый файл при ошибке не стирается.') : muted('Записей о сборах нет.'),
@@ -234,63 +367,7 @@ async function packsListView() {
     if (!packs.length) {
       holder.replaceChildren(card(el('p', {className: 'empty'}, 'Наборов пока нет. Нажмите «Импорт KIT» или «Новый набор».')));
     } else {
-      const refresh = async () => { data = await api('/kit/packs'); paint(); };
-      const groups = [...new Set(packs.map(p => p.group_name || ''))].sort((x, y) => (x === '' ? -1 : y === '' ? 1 : x.localeCompare(y, 'ru')));
-      const cards = groups.map(g => {
-        const rows = packs.filter(p => (p.group_name || '') === g).map(p => [
-          el('div', {className: 'stack'},
-            el('a', {href: '#epg/kit/' + p.id}, el('strong', {}, p.title)),
-            el('span', {className: 'muted'}, (p.enabled ? 'включён' : 'выключен') + ' · ' + scheduleText(p.schedule_days, p.schedule_hours) + ' · пояс ' + p.tz)),
-          el('code', {}, p.slug),
-          p.file?.gz_exists || p.file?.xml_exists ? urlCell(p.file.gz_exists ? p.file.gz_url : p.file.xml_url) : el('span', {className: 'muted'}, 'файл ещё не собран'),
-          num(p.channels_count),
-          num(p.programmes_count),
-          el('div', {className: 'stack'}, freshnessBadge(p),
-            p.last_run ? el('span', {className: p.last_run.errors ? 'bad' : 'ok'},
-              `Обновлено: ${p.last_run.scope} · каналов ${num(p.last_run.channels)}, передач ${num(p.last_run.programmes)}` + (p.last_run.errors ? `, ошибок ${p.last_run.errors}` : ', без ошибок')) : null,
-            p.new_channels ? el('span', {className: 'badge kit-chip new'}, 'NEW на сайтах: ' + p.new_channels) : null,
-            !p.running && (p.last_build_ok === 0 || p.last_run?.errors) ? action('Причина ошибки', () => showReason(p)) : null),
-          bar(
-            action('Собрать', async () => {
-              await api('/kit/packs/' + p.id + '/build', 'POST');
-              tell('Запущен сбор для «' + p.title + '»');
-              await refresh();
-            }, true),
-            el('a', {href: '#epg/kit/' + p.id, className: 'button'}, 'Открыть'),
-            action(p.enabled ? 'Выключить' : 'Включить', async () => {
-              await api('/kit/packs/' + p.id, 'PATCH', {enabled: !p.enabled});
-              tell(p.enabled ? 'Набор выключен: автосбор и проверка не идут' : 'Набор включён');
-              await refresh();
-            }),
-            action('Проверить новые каналы', async () => {
-              const r = await api('/kit/packs/' + p.id + '/catalog/scan', 'POST');
-              tell(`Сайты отдали каналов: ${r.total}, новых: ${r.new}` + (r.failed ? `, не открылось источников: ${r.failed} (${r.problems.join('; ')})` : ''), !!r.failed);
-              await refresh();
-            }),
-            action('Расписание', () => scheduleDialog(modalHost, 'Расписание: ' + p.title, p.schedule_days, p.schedule_hours, async v => {
-              await api('/kit/packs/' + p.id, 'PATCH', v);
-              tell('Расписание сохранено');
-              await refresh();
-            })),
-            action('Переименовать', async () => {
-              const next = prompt('Новое название набора:', p.title);
-              if (!next || !next.trim()) return;
-              await api('/kit/packs/' + p.id, 'PATCH', {title: next.trim()});
-              await refresh();
-            }),
-            action('В группу', async () => {
-              const known = groups.filter(Boolean).join(', ');
-              const next = prompt('Название группы (папки)' + (known ? '. Есть: ' + known : '') + '. Пусто — вынуть из группы:', p.group_name || '');
-              if (next === null) return;
-              await api('/kit/packs/' + p.id, 'PATCH', {group_name: next.trim()});
-              await refresh();
-            }),
-          ),
-        ]);
-        return card(el('h2', {}, g || (groups.length > 1 ? 'Без группы' : 'Наборы')),
-          table(['Набор и расписание', 'Slug', 'Адрес файла', 'Каналов', 'Передач', 'Обновление', ''], rows));
-      });
-      holder.replaceChildren(...cards);
+      holder.replaceChildren(...groupSections(packs));
     }
     clearInterval(timer);
     if (packs.some(p => p.running)) {
@@ -308,6 +385,7 @@ async function packsListView() {
         action('Импорт KIT', openImport, true),
         action('Новый набор', openNewPack),
         action('Параметры', openOptions),
+        action('Новая группа', newGroup),
         action('Обновить', async () => { data = await api('/kit/packs'); paint(); })),
       muted('Автоматический сбор телепрограммы с сайтов по скриптам KIT или готовых XMLTV и раздача файлов для Stalker-портала.'),
       howItWorks(false),
@@ -402,7 +480,7 @@ async function packDetailView(packId, initialTab = 'guide') {
         grid(
           field('Название', 'title', pack.title, {required: true}),
           field('Slug файла', 'slug', pack.slug, {required: true}),
-          field('Часовой пояс', 'tz', pack.tz),
+          select('Часовой пояс', 'tz', tzOptions(pack.tz), pack.tz),
           field('Час автосбора (0–23, можно несколько через запятую)', 'schedule_hours', pack.schedule_hours),
           field('Префикс ID каналов на выходе (добавляется к каждому каналу в XML, например UA_; пусто — без префикса)', 'stalker_prefix', pack.stalker_prefix || ''),
           field('Группа (папка) на главной странице', 'group_name', pack.group_name || ''),
@@ -491,6 +569,7 @@ async function packDetailView(packId, initialTab = 'guide') {
       const ok = s.last_ok === 1;
       const bad = s.last_ok === 0;
       const statusEl = !s.enabled ? el('span', {className: 'muted'}, 'выключен')
+        : bad && s.hide_errors ? el('span', {className: 'muted'}, 'ошибки скрыты')
         : ok ? el('span', {className: 'ok'}, '✓ работает')
           : bad ? el('span', {className: 'bad'}, '✗ ошибка')
             : el('span', {className: 'muted'}, 'ещё не запускался');
@@ -499,7 +578,7 @@ async function packDetailView(packId, initialTab = 'guide') {
       const errText = errLines.length ? el('details', {},
         el('summary', {className: 'bad kit-pointer'}, shortLine + (errLines.length > 1 ? `  (+ ещё причин: ${errLines.length - 1})` : '')),
         el('div', {className: 'bad kit-errbox'}, errLines.join('\n')),
-        el('div', {className: 'muted'}, 'По каждому каналу — вкладка «Сборы».')) : null;
+        el('div', {className: 'muted'}, 'По каждому каналу — вкладка «Сборы». Если сайта больше нет или он закрылся — нажмите «Проверить доступ»; когда подтвердится, что он не работает, удалите источник или скройте его ошибки.')) : null;
       const own = s.schedule_days || s.schedule_hours;
       return [
         el('div', {className: 'stack'}, el('strong', {}, s.name),
@@ -516,6 +595,35 @@ async function packDetailView(packId, initialTab = 'guide') {
             renderSources();
           }, true),
           s.kind === 'kit' ? action('Каналы с сайта', () => openCatalog(s)) : null,
+          action('Проверить доступ', async () => {
+            const r = await api('/kit/sources/' + s.id + '/diagnose', 'POST');
+            catalogHost.replaceChildren(card(
+              el('h2', {}, 'Проверка доступа: ' + s.name),
+              el('p', {className: r.level === 'ok' ? 'ok' : r.level === 'bad' ? 'bad' : ''}, el('strong', {}, r.verdict)),
+              r.checks.length ? el('ul', {}, r.checks.map(c => el('li', {}, el('span', {className: c.ok ? 'ok' : 'bad'}, c.ok ? '✓ ' : '✗ '), c.text, el('div', {className: 'muted'}, c.url)))) : null,
+              bar(action('Закрыть', () => catalogHost.replaceChildren()),
+                action('Проверить источник заново', async () => {
+                  await api('/kit/sources/' + s.id + '/run', 'POST');
+                  tell('Проверка источника «' + s.name + '» запущена');
+                  catalogHost.replaceChildren();
+                  pack = await api('/kit/packs/' + packId);
+                  renderSources();
+                }, true),
+                action(s.hide_errors ? 'Показывать ошибки' : 'Скрыть ошибки источника', async () => {
+                  await api('/kit/sources/' + s.id, 'PATCH', {hide_errors: !s.hide_errors});
+                  catalogHost.replaceChildren();
+                  pack = await api('/kit/packs/' + packId);
+                  paintHeader();
+                  renderSources();
+                }))));
+          }),
+          action(s.hide_errors ? 'Показывать ошибки' : 'Скрыть ошибки', async () => {
+            await api('/kit/sources/' + s.id, 'PATCH', {hide_errors: !s.hide_errors});
+            tell(s.hide_errors ? 'Ошибки источника снова показываются' : 'Ошибки источника скрыты: не влияют на статус набора. Источник по-прежнему собирается.');
+            pack = await api('/kit/packs/' + packId);
+            paintHeader();
+            renderSources();
+          }),
           action('График', () => scheduleDialog(catalogHost, 'График источника «' + s.name + '»', s.schedule_days, s.schedule_hours, async v => {
             await api('/kit/sources/' + s.id, 'PATCH', v);
             tell('График источника сохранён');
