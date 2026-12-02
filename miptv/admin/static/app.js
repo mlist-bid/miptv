@@ -12,7 +12,7 @@ import {viewersCard} from './viewers.js';
 import {auditView, dialog, overview, playlistPicker, playlistView} from './playlists.js';
 import {stalkerView} from './stalker.js';
 import {epgView} from './epg.js';
-import {brokenView, healthView} from './health.js';
+import {auditTabs, brokenView, collectView, healthView, incidentsView} from './health.js';
 
 const main = document.querySelector('#main');
 const keysOfRules = ['min_year', 'max_year', 'min_minutes', 'max_minutes', 'min_rating', 'max_rating'];
@@ -913,7 +913,11 @@ async function render() {
         card(channels.length ? channels.map(channel => el('a', {href: '#schedule/' + encodeURIComponent(channel.id)}, channel.name))
           : el('p', {className: 'empty'}, 'ТВ-каналов пока нет')))};
     } else if (page === 'overview') view = await overview();
-    else if (page === 'audit') view = await auditView();
+    else if (page === 'audit') { view = await auditView(); view.node.insertBefore(auditTabs('audit'), view.node.children[1]); }
+    else if (page === 'audit/health' || page === 'health') view = await healthView();
+    else if (page === 'audit/incidents') view = await incidentsView();
+    else if (page === 'audit/broken') view = await brokenView();
+    else if (page === 'audit/collect') view = await collectView();
     else if (page === 'stalker' || page.startsWith('stalker/')) view = await stalkerView(page);
     else if (page === 'epg' || page.startsWith('epg/')) view = await epgView(page);
     else if (['playlists/users', 'playlists/channels', 'playlists/portals', 'playlists/session'].includes(page))
@@ -923,7 +927,6 @@ async function render() {
     else if (page === 'franchises') view = await franchisesView();
     else if (page === 'journal') view = await journalView();
     else if (page === 'broken') view = await brokenView();
-    else if (page === 'health') view = await healthView();
     else if (page === 'subscribers') view = await subscriberView();
     else if (page === 'settings') view = await settingsView();
     else if (page === 'cinemas') {

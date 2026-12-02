@@ -40,4 +40,21 @@ def health_router(services, require):
                          (start, start + 3600))
         return {"incidents": rows, "samples": samples}
 
+    @router.get("/health/timeline")
+    def health_timeline(days: int = 1):
+        return health.timeline(db, max(1, min(days, 7)))
+
+    @router.get("/health/incidents")
+    def health_incidents(days: int = 1, kind: str = "", channel: str = "", limit: int = 300):
+        result = health.incidents(db, max(1, min(days, 180)), kind[:20], channel[:80], limit)
+        for row in result["rows"]:
+            row["kind_title"] = broken.KINDS.get(row["kind"], row["kind"])
+        for row in result["counts"]:
+            row["kind_title"] = broken.KINDS.get(row["kind"], row["kind"])
+        return result
+
+    @router.get("/health/collect")
+    def health_collect():
+        return health.collect_info(db, services.config)
+
     return router

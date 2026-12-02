@@ -237,7 +237,12 @@ class Database:
             for index, migration in enumerate(MIGRATIONS[version:], version + 1):
                 for statement in migration.split(";"):
                     if statement.strip():
-                        db.execute(statement)
+                        try:
+                            db.execute(statement)
+                        except sqlite3.OperationalError as exc:
+                            # колонка уже добавлена (1.105 поставлялась в двух вариантах) — это не ошибка миграции
+                            if "duplicate column name" not in str(exc):
+                                raise
                 if index == 2:
                     db.executemany(
                         "UPDATE films SET folded_title=? WHERE id=?",

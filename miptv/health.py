@@ -171,3 +171,93 @@ def verdict(rows):
     if rest:
         parts.append(f"В {len(rest)} из них связь и нагрузка были в норме — тогда виноваты отдельные файлы фильмов (см. «Битые фильмы»).")
     return " ".join(parts)
+
+
+BUCKET = 600  # график: одно деление — 10 минут
+
+
+def timeline(db, days=1, now=None):
+    """Для графика: по 10-минутным отрезкам — сбои, нагрузка «Оператора», процессор «Сталкера», связь, замирания."""
+    now = time() if now is None else now
+    since = int(now) // BUCKET * BUCKET - days * 86400
+    out = {}
+    blank = lambda t: {"t": t, "inc": 0, "mux": 0, "load": None, "idle": None, "link": None, "lost": 0, "stale": 0, "lag": 0, "scpu": None, "n": 0}
+    for r in db.all("SELECT at,load1,cpu_idle,link_ms,stale,lag FROM health_samples WHERE at>=? ORDER BY at", (since,)):
+        b = out.setdefault(int(r["at"]) // BUCKET * BUCKET, blank(int(r["at"]) // BUCKET * BUCKET))
+        b["n"] += 1
+        if r["load1"] is not None:
+            b["load"] = max(b["load"] or 0, r["load1"])
+        if r["cpu_idle"] is not None:
+            b["idle"] = min(100 if b["idle"] is None else b["idle"], r["cpu_idle"])
+        if r["link_ms"] is None:
+            b["lost"] += 1
+        else:
+            b["link"] = max(b["link"] or 0, r["link_ms"])
+        b["stale"] = max(b["stale"], r["stale"] or 0)
+        b["lag"] = max(b["lag"], r["lag"] or 0)
+    for r in db.all("SELECT at,kind FROM incidents WHERE at>=?", (since,)):
+        b = out.setdefault(int(r["at"]) // BUCKET * BUCKET, blank(int(r["at"]) // BUCKET * BUCKET))
+        b["inc"] += 1
+        b["mux"] += r["kind"] == "mux"
+    for r in db.all("SELECT at,cpu FROM stalker_samples WHERE at>=? ORDER BY at", (since,)):
+        b = out.setdefault(int(r["at"]) // BUCKET * BUCKET, blank(int(r["at"]) // BUCKET * BUCKET))
+        if r["cpu"] is not None:
+            b["scpu"] = max(b["scpu"] or 0, r["cpu"])
+    return {"since": since, "now": int(now), "bucket": BUCKET, "points": [out[k] for k in sorted(out)]}
+
+
+def incidents(db, days=1, kind="", channel="", limit=300, now=None):
+    now = time() if now is None else now
+    where, args = ["at>?"], [now - days * 86400]
+    if kind:
+        where.append("kind=?")
+        args.append(kind)
+    if channel:
+        where.append("channel=?")
+        args.append(channel)
+    rows = db.all("SELECT at,channel,film_id,title,kind,minute,code,detail FROM incidents WHERE " + " AND ".join(where)
+                  + " ORDER BY at DESC LIMIT ?", (*args, max(1, min(limit, 1000))))
+    counts = db.all("SELECT kind,COUNT(*) AS n FROM incidents WHERE at>? GROUP BY kind ORDER BY n DESC", (now - days * 86400,))
+    channels = [r["channel"] for r in db.all("SELECT DISTINCT channel FROM incidents WHERE at>? ORDER BY channel", (now - days * 86400,))]
+    return {"rows": rows, "counts": counts, "channels": channels}
+
+
+def collect_info(db, config):
+    """Что именно панель замеряет и пишет, как часто, сколько хранит и сколько записей накопилось."""
+    from . import broken, engine
+    spec = WORKERS["stalker"]
+
+    def stat(table, column="at"):
+        row = db.one(f"SELECT COUNT(*) AS n, MIN({column}) AS a, MAX({column}) AS b FROM {table}") or {}
+        return {"rows": row.get("n", 0), "first": row.get("a"), "last": row.get("b")}
+
+    items = [
+        {"name": "Замеры «Оператора»", "table": "health_samples", "every": "каждые 30 секунд", "keep": "30 суток",
+         "reads": "нагрузка (load), свободный/занятый процессор, ожидание диска, время, которое забирает хостер, свободная память, "
+                  "число процессов ffmpeg, сколько каналов играет и сколько стоит (плейлист не обновлялся > 20 с), опоздание самого замера "
+                  "(если панель или сервер замирали)", **stat("health_samples")},
+        {"name": f"Связь со «Сталкером» ({spec['host']}:{spec['port']})", "table": "health_samples.link_ms", "every": "в каждом замере (30 с)",
+         "keep": "30 суток", "reads": "время установки TCP-соединения с ssh «Сталкера» (мс); пусто — соединение не прошло за 3 секунды",
+         **stat("health_samples")},
+        {"name": "Замеры «Сталкера»", "table": "stalker_samples", "every": "раз в минуту", "keep": "7 суток",
+         "reads": "онлайн абонентов портала, процессор, нагрузка, память, сеть сервера «Сталкер»", **stat("stalker_samples")},
+        {"name": "Журнал сбоев (вечный)", "table": "incidents", "every": "при каждом сбое", "keep": "180 суток",
+         "reads": "время, канал, фильм, вид сбоя (" + ", ".join(broken.KINDS.values()) + "), минута фильма, код ffmpeg, хвост журнала ffmpeg",
+         **stat("incidents")},
+        {"name": "Битые фильмы", "table": "bad_films", "every": "при каждом сбое фильма пересчитывается",
+         "keep": "пока оператор не вернёт фильм", "reads": "фильм, причина, число сбоев, место сбоя, статус", **stat("bad_films", "last_at")},
+        {"name": "Журнал каналов", "table": "channel_log", "every": "при каждом событии канала", "keep": "72 часа (до 3000 записей на канал)",
+         "reads": "всё, что канал пишет сам: фильм в эфире, повторы, пропуски, ошибки", **stat("channel_log")},
+    ]
+    return {
+        "items": items,
+        "rules": [
+            f"Фильм зависшим считается, если плейлист канала не обновлялся {engine.STALL_SECONDS} секунд.",
+            f"После сбоя панель продолжает фильм с того же места до {engine.RETRIES} раз, пауза {engine.RETRY_PAUSE} секунд.",
+            f"Фильм попадает в «Битые», если 3+ сбоя в пределах {broken.SAME_PLACE} минут одного места за 7 дней, "
+            "либо пропущен после повторов, либо не принимается мультиплексором, либо дважды не открылся, либо 5+ сбоев в разных местах.",
+            "Общие обрывы мультиплексора (несколько каналов сразу) записываются, но виной фильма не считаются.",
+            "Час считается «со сбоями» от 3 сбоев; в выводе «Связь и нагрузка» он относится к замиранию панели (замер опоздал на 20 с+), "
+            "потере/тормозам связи (>500 мс или соединение не прошло), перегрузке (процессор свободен <5%, диск >30%, хостер >10%) или к самим файлам.",
+        ],
+    }

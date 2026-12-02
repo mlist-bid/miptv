@@ -103,3 +103,32 @@ def test_sampler_lag_is_recorded_and_named_in_verdict(tmp_path):
         broken.record(db, f"c{i}", film(db, 1), "mux", now=base + 1200 + i)
     result = health.report(db, days=3650, now=base + 4000)
     assert result["hours"][0]["lag_max"] == 75.0 and "замирали" in result["verdict"]
+
+
+def test_timeline_incidents_collect_and_duplicate_column_migration(tmp_path):
+    import sqlite3
+    db = make_db(tmp_path)
+    base = 1_800_000_000 // 600 * 600
+    with db.write() as c:
+        for i in range(40):
+            c.execute("INSERT INTO health_samples(at,load1,cpu_idle,iowait,steal,mem_free,link_ms,playing,stale,procs,lag) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                      (base + i * 30, 3.0 + i / 10, 50.0, 0.0, 0.0, 1000, None if i == 5 else 20.0, 40, 0, 79, 30.0 if i == 7 else 0.0))
+        c.execute("INSERT INTO stalker_samples(at,online,cpu,load1,mem_used,rx,tx) VALUES(?,?,?,?,?,?,?)", (base + 60, 500, 12.0, 1.0, 10.0, 1, 1))
+    broken.record(db, "ch", film(db, 1), "ffmpeg", 10, 183, "tail", now=base + 100)
+    broken.record(db, "ch2", film(db, 1), "mux", now=base + 110)
+    tl = health.timeline(db, days=1, now=base + 1200)
+    first = tl["points"][0]
+    assert first["inc"] == 2 and first["mux"] == 1 and first["lost"] == 1 and first["lag"] == 30.0 and first["scpu"] == 12.0
+    res = health.incidents(db, days=1, kind="ffmpeg", now=base + 1200)
+    assert [r["code"] for r in res["rows"]] == [183] and {c["kind"] for c in res["counts"]} == {"ffmpeg", "mux"}
+    info = health.collect_info(db, None)
+    assert {i["table"] for i in info["items"]} >= {"health_samples", "incidents", "bad_films", "stalker_samples", "channel_log"}
+    assert any(i["rows"] == 40 for i in info["items"] if i["table"] == "health_samples")
+    # повторное открытие базы, где колонка lag уже есть: миграция не падает
+    path = tmp_path / "dup.db"
+    Database(path)
+    raw = sqlite3.connect(path)
+    raw.execute("PRAGMA user_version=%d" % (raw.execute("PRAGMA user_version").fetchone()[0] - 1))
+    raw.commit()
+    raw.close()
+    Database(path)
