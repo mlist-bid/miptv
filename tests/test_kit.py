@@ -522,3 +522,16 @@ def test_site_503_is_explained_retried_and_second_pass(tmp_path, monkeypatch):
 
     res2 = collect_source(store, pack, store.get_source(src["id"]), fetcher=flaky, min_interval=0)
     assert res2["channels"] == 1 and not res2["errors"] and res2["ok"] is True
+
+
+def test_options_saved_and_used(tmp_path):
+    svc = KitService(tmp_path)
+    assert svc.options["days_ahead"] == 7
+    svc.save_options({"days_ahead": 14, "desc_chars": 10, "desc_dot": True, "default_days": "1,4", "request_pause": "1,5".replace(",", ".")})
+    again = KitService(tmp_path)
+    assert again.options["days_ahead"] == 14 and again.options["default_days"] == "1,4" and again.min_interval == 1.5
+    try:
+        svc.save_options({"days_ahead": "много"})
+        raise AssertionError("ожидалась ошибка")
+    except ValueError:
+        pass

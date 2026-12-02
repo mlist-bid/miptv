@@ -101,6 +101,17 @@ def kit_router(services, require):
     store = kit.store
     cfg = services.config
 
+    @router.get("/options")
+    def get_options():
+        return kit.options
+
+    @router.put("/options")
+    def put_options(body: dict):
+        try:
+            return kit.save_options(body)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
     @router.get("/providers")
     def list_providers():
         return {"providers": store.list_providers()}
@@ -111,6 +122,15 @@ def kit_router(services, require):
         for p in packs:
             p["running"] = kit.is_pack_running(p["id"])
             p["file"] = _pack_file_info(kit, cfg, request, p)
+            done = [r for r in store.list_runs(pack_id=p["id"], limit=8) if r.get("finished_at") is not None]
+            r = done[0] if done else None
+            p["last_run"] = {
+                "at": r["finished_at"], "scope": r.get("source_name") or "весь набор", "channels": r["channels"],
+                "programmes": r["programmes"], "errors": len(r.get("errors") or []), "ok": r.get("ok"),
+            } if r else None
+            p["new_channels"] = sum(
+                (store.one("SELECT COUNT(*) AS n FROM catalog WHERE source_id=? AND is_new=1", (s["id"],)) or {"n": 0})["n"]
+                for s in store.list_sources(p["id"]))
         return {"packs": packs}
 
     @router.post("/packs", status_code=201)
@@ -175,7 +195,7 @@ def kit_router(services, require):
                 p.unlink(missing_ok=True)
 
     @router.post("/packs/{pack_id}/build")
-    def build_pack(pack_id: int, days: int = Query(default=7, ge=1, le=21)):
+    def build_pack(pack_id: int, days: int | None = Query(default=None, ge=1, le=21)):
         try:
             started = kit.start_pack_build(pack_id, days=days, background=True)
         except KeyError:
@@ -212,7 +232,7 @@ def kit_router(services, require):
             raise HTTPException(404, "Источник не найден")
 
     @router.post("/sources/{source_id}/run")
-    def run_source(source_id: int, days: int = Query(default=7, ge=1, le=21)):
+    def run_source(source_id: int, days: int | None = Query(default=None, ge=1, le=21)):
         try:
             started = kit.start_source_run(source_id, days=days, background=True)
         except KeyError:
@@ -255,6 +275,27 @@ def kit_router(services, require):
     def catalog_seen(source_id: int):
         store.clear_catalog_new(source_id)
         return {"ok": True}
+
+    @router.post("/packs/{pack_id}/catalog/scan")
+    def scan_pack_catalogs(pack_id: int):
+        """«Проверить новые каналы»: спрашивает у сайтов всех включённых источников-сайтов набора их списки каналов."""
+        if not store.get_pack(pack_id):
+            raise HTTPException(404, "Набор не найден")
+        if kit.is_pack_running(pack_id):
+            raise HTTPException(409, "Набор сейчас собирается, попробуйте позже")
+        total = new = failed = 0
+        problems = []
+        for src in store.list_sources(pack_id):
+            if src["kind"] != "kit" or not src["enabled"]:
+                continue
+            try:
+                info = kit.scan_source_catalog(src["id"])
+                total += info["total"]
+                new += info["new"]
+            except Exception as exc:  # noqa: BLE001
+                failed += 1
+                problems.append(f"{src['name']}: {exc}"[:200])
+        return {"total": total, "new": new, "failed": failed, "problems": problems}
 
     @router.post("/packs/{pack_id}/channels/bulk")
     def bulk_channels(pack_id: int, body: BulkChannels):

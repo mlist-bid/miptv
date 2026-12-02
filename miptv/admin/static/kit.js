@@ -94,7 +94,53 @@ async function packsListView() {
   const modalHost = el('div', {className: 'stack'});
   let timer = null;
 
-  function openNewPack() {
+  async function openOptions() {
+    const o = await api('/kit/options');
+    const chosen = new Set(String(o.default_days || '').split(',').map(x => Number(x)).filter(Boolean));
+    const dayBoxes = DAY_NAMES.map((n, i) => ({i: i + 1, input: el('input', {type: 'checkbox', checked: !chosen.size || chosen.has(i + 1)}), name: n}));
+    const val = (name, v, attrs = {}) => field(name, 'f_' + name, v, attrs);
+    modalHost.replaceChildren(card(
+      el('h2', {}, 'Параметры EPG KIT'),
+      muted('Общие настройки, как в окне «Параметры» программы КИТ. Часы, дни и пояс ниже подставляются в НОВЫЕ наборы; у существующих наборов своё расписание (кнопка «Расписание»).'),
+      form(async fd => {
+        const picked = dayBoxes.filter(b => b.input.checked).map(b => b.i);
+        if (!picked.length) throw new Error('Отметьте хотя бы один день недели');
+        await api('/kit/options', 'PUT', {
+          default_tz: String(fd.get('default_tz') || '').trim(),
+          default_hours: String(fd.get('default_hours') || '').trim(),
+          default_days: picked.length === 7 ? '' : picked.join(','),
+          days_ahead: Number(fd.get('days_ahead') || 7),
+          request_pause: Number(String(fd.get('request_pause') || '0.4').replace(',', '.')),
+          desc_mode: String(fd.get('desc_mode') || 'full'),
+          desc_chars: Number(fd.get('desc_chars') || 0),
+          desc_dot: fd.get('desc_dot') === 'on',
+        });
+        tell('Параметры сохранены. Описания и точка применятся при следующей сборке файла.');
+        modalHost.replaceChildren();
+      },
+      el('h3', {}, 'Для новых наборов'),
+      grid(
+        field('Часовой пояс (по умолчанию)', 'default_tz', o.default_tz),
+        field('Час автосбора (0–23, можно несколько через запятую)', 'default_hours', o.default_hours),
+      ),
+      el('div', {className: 'bar'}, el('span', {}, 'Дни автосбора:'), dayBoxes.map(b => el('label', {className: 'kit-day'}, b.input, b.name))),
+      el('h3', {}, 'Сбор'),
+      grid(
+        field('На сколько дней вперёд собирать (1–21; 14 = «на следующую неделю»)', 'days_ahead', String(o.days_ahead), {type: 'number', min: '1', max: '21'}),
+        field('Пауза между запросами к сайту, секунд (больше — бережнее к сайтам, дольше сбор)', 'request_pause', String(o.request_pause)),
+      ),
+      el('h3', {}, 'Описание передач в файле'),
+      grid(
+        select('Описание', 'desc_mode', [['full', 'Писать описание'], ['none', 'Без описаний (файл легче)']], o.desc_mode),
+        field('Обрезать описание до N символов (0 — не обрезать)', 'desc_chars', String(o.desc_chars), {type: 'number', min: '0'}),
+      ),
+      check('Добавлять точку в конце описания', 'desc_dot', o.desc_dot),
+      bar(submit('Сохранить'), action('Отмена', () => modalHost.replaceChildren()))),
+    ));
+  }
+
+  async function openNewPack() {
+    const o = await api('/kit/options');
     modalHost.replaceChildren(card(
       el('h2', {}, 'Новый набор каналов'),
       form(async fd => {
@@ -105,14 +151,15 @@ async function packsListView() {
         const stalker_prefix = String(fd.get('stalker_prefix') || '').trim();
         const group_name = String(fd.get('group_name') || '').trim();
         const created = await api('/kit/packs', 'POST', {title, slug, tz, schedule_hours, stalker_prefix, group_name});
+        if (o.default_days) await api('/kit/packs/' + created.id, 'PATCH', {schedule_days: o.default_days});
         tell('Набор «' + created.title + '» создан');
         location.hash = '#epg/kit/' + created.id;
       },
       grid(
         field('Название набора (например, Украина или Италия)', 'title', '', {required: true, placeholder: 'Украина'}),
         field('Короткое имя файла (латиницей, можно пусто)', 'slug', '', {placeholder: 'ukraine'}),
-        field('Часовой пояс', 'tz', 'Europe/Kyiv', {placeholder: 'Europe/Kyiv'}),
-        field('Час ежедневного сбора (0–23, можно несколько через запятую)', 'schedule_hours', '9', {placeholder: '9'}),
+        field('Часовой пояс', 'tz', o.default_tz || 'Europe/Kyiv', {placeholder: 'Europe/Kyiv'}),
+        field('Час ежедневного сбора (0–23, можно несколько через запятую)', 'schedule_hours', o.default_hours || '9', {placeholder: '9'}),
         field('Префикс ID каналов на выходе (добавится к каждому каналу в XML, например UA_)', 'stalker_prefix', '', {placeholder: 'UA_'}),
         field('Группа (папка) на главной, можно пусто', 'group_name', '', {placeholder: 'Балканы'}),
       ),
@@ -199,7 +246,10 @@ async function packsListView() {
           num(p.channels_count),
           num(p.programmes_count),
           el('div', {className: 'stack'}, freshnessBadge(p),
-            !p.running && p.last_build_ok === 0 ? action('Причина ошибки', () => showReason(p)) : null),
+            p.last_run ? el('span', {className: p.last_run.errors ? 'bad' : 'ok'},
+              `Обновлено: ${p.last_run.scope} · каналов ${num(p.last_run.channels)}, передач ${num(p.last_run.programmes)}` + (p.last_run.errors ? `, ошибок ${p.last_run.errors}` : ', без ошибок')) : null,
+            p.new_channels ? el('span', {className: 'badge kit-chip new'}, 'NEW на сайтах: ' + p.new_channels) : null,
+            !p.running && (p.last_build_ok === 0 || p.last_run?.errors) ? action('Причина ошибки', () => showReason(p)) : null),
           bar(
             action('Собрать', async () => {
               await api('/kit/packs/' + p.id + '/build', 'POST');
@@ -207,6 +257,16 @@ async function packsListView() {
               await refresh();
             }, true),
             el('a', {href: '#epg/kit/' + p.id, className: 'button'}, 'Открыть'),
+            action(p.enabled ? 'Выключить' : 'Включить', async () => {
+              await api('/kit/packs/' + p.id, 'PATCH', {enabled: !p.enabled});
+              tell(p.enabled ? 'Набор выключен: автосбор и проверка не идут' : 'Набор включён');
+              await refresh();
+            }),
+            action('Проверить новые каналы', async () => {
+              const r = await api('/kit/packs/' + p.id + '/catalog/scan', 'POST');
+              tell(`Сайты отдали каналов: ${r.total}, новых: ${r.new}` + (r.failed ? `, не открылось источников: ${r.failed} (${r.problems.join('; ')})` : ''), !!r.failed);
+              await refresh();
+            }),
             action('Расписание', () => scheduleDialog(modalHost, 'Расписание: ' + p.title, p.schedule_days, p.schedule_hours, async v => {
               await api('/kit/packs/' + p.id, 'PATCH', v);
               tell('Расписание сохранено');
@@ -247,6 +307,7 @@ async function packsListView() {
       heading('EPG KIT',
         action('Импорт KIT', openImport, true),
         action('Новый набор', openNewPack),
+        action('Параметры', openOptions),
         action('Обновить', async () => { data = await api('/kit/packs'); paint(); })),
       muted('Автоматический сбор телепрограммы с сайтов по скриптам KIT или готовых XMLTV и раздача файлов для Stalker-портала.'),
       howItWorks(false),

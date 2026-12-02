@@ -63,15 +63,25 @@ def build_xmltv_bytes(store: KitStore, pack: dict, now: float | None = None) -> 
         SubElement(p_el, "title", {"lang": "ru"}).text = title_text
         if pr.get("subtitle"):
             SubElement(p_el, "sub-title", {"lang": "ru"}).text = clean_xml_text(pr["subtitle"])
+        opts = getattr(store, "options", None) or {}
+        desc_mode = opts.get("desc_mode", "short")
         desc_parts = []
-        if pr.get("country"):
+        if desc_mode == "none":
+            pass
+        elif pr.get("country"):
             desc_parts.append(clean_xml_text(pr["country"]))
-        if pr.get("year"):
+        if desc_mode != "none" and pr.get("year"):
             desc_parts.append(str(pr["year"]))
-        if pr.get("description"):
+        if desc_mode != "none" and pr.get("description"):
             desc_parts.append(clean_xml_text(pr["description"]))
         if desc_parts:
-            SubElement(p_el, "desc", {"lang": "ru"}).text = ". ".join(p for p in desc_parts if p)
+            desc_text = ". ".join(p for p in desc_parts if p)
+            limit = int(opts.get("desc_chars") or 0)
+            if limit > 0 and len(desc_text) > limit:
+                desc_text = desc_text[:limit].rstrip()
+            if opts.get("desc_dot") and desc_text and desc_text[-1] not in ".!?…":
+                desc_text += "."
+            SubElement(p_el, "desc", {"lang": "ru"}).text = desc_text
         if pr.get("category"):
             for cat in str(pr["category"]).split(","):
                 c = clean_xml_text(cat.strip())

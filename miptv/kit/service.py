@@ -12,6 +12,44 @@ from .store import KitStore
 from .xmltv import write_pack_xmltv
 
 
+DEFAULT_OPTIONS = {
+    "default_tz": "Europe/Kyiv",       # для новых наборов
+    "default_hours": "9",              # час автосбора для новых наборов
+    "default_days": "",                # дни автосбора для новых наборов ("" = каждый день)
+    "days_ahead": 7,                   # на сколько дней вперёд собирать (1–21)
+    "request_pause": 0.4,              # пауза между запросами к сайту, секунд
+    "desc_mode": "full",               # full — описание в файле, none — без описаний
+    "desc_chars": 0,                   # обрезать описание до N символов (0 — не обрезать)
+    "desc_dot": False,                 # точка в конце описания
+}
+
+
+def clean_options(raw: dict | None, base: dict | None = None) -> dict:
+    out = dict(DEFAULT_OPTIONS)
+    out.update(base or {})
+    raw = raw or {}
+    def num(key, lo, hi, cast):
+        if key in raw and raw[key] not in (None, ""):
+            try:
+                out[key] = min(max(cast(raw[key]), lo), hi)
+            except (TypeError, ValueError):
+                raise ValueError(f"Неверное значение: {key}") from None
+    num("days_ahead", 1, 21, int)
+    num("request_pause", 0.1, 10.0, float)
+    num("desc_chars", 0, 5000, int)
+    for key in ("default_tz", "default_hours"):
+        if key in raw and str(raw[key]).strip():
+            out[key] = str(raw[key]).strip()[:64]
+    if "default_days" in raw:
+        from .store import normalize_days
+        out["default_days"] = normalize_days(raw["default_days"])
+    if raw.get("desc_mode") in ("full", "none"):
+        out["desc_mode"] = raw["desc_mode"]
+    if "desc_dot" in raw:
+        out["desc_dot"] = bool(raw["desc_dot"])
+    return out
+
+
 class KitService:
     def __init__(self, root: Path, fetcher=None, min_interval: float = 0.4):
         self.root = Path(root)
@@ -19,10 +57,29 @@ class KitService:
         self.out_dir = self.root / "data/kit"
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.fetcher = fetcher
-        self.min_interval = min_interval
+        self._options_path = self.root / "data/kit_options.json"
+        self.options = self._load_options()
+        self.store.options = self.options
+        self.min_interval = min_interval if min_interval != 0.4 else self.options["request_pause"]
         self._lock = threading.Lock()
         self._active_packs: set[int] = set()
         self._active_sources: set[int] = set()
+
+    def _load_options(self) -> dict:
+        try:
+            import json
+            return clean_options(json.loads(self._options_path.read_text(encoding="utf-8")))
+        except Exception:  # noqa: BLE001
+            return dict(DEFAULT_OPTIONS)
+
+    def save_options(self, raw: dict) -> dict:
+        import json
+        new = clean_options(raw, base=self.options)
+        self._options_path.write_text(json.dumps(new, ensure_ascii=False, indent=1), encoding="utf-8")
+        self.options.clear()
+        self.options.update(new)
+        self.min_interval = new["request_pause"]
+        return dict(self.options)
 
     def is_pack_running(self, pack_id: int) -> bool:
         with self._lock:
@@ -42,10 +99,11 @@ class KitService:
             return None
         return self.out_dir / (slug + (".xml.gz" if compressed else ".xml"))
 
-    def start_pack_build(self, pack_id: int, days: int = 7, background: bool = True, scheduled: bool = False) -> bool | dict:
+    def start_pack_build(self, pack_id: int, days: int | None = None, background: bool = True, scheduled: bool = False) -> bool | dict:
         pack = self.store.get_pack(pack_id)
         if not pack:
             raise KeyError("Набор не найден")
+        days = days or int(self.options["days_ahead"])
         with self._lock:
             if pack_id in self._active_packs:
                 return False
@@ -53,10 +111,18 @@ class KitService:
 
         def run():
             try:
-                return collect_pack(
+                result = collect_pack(
                     self.store, pack_id, self.out_dir,
                     fetcher=self.fetcher, days=days, min_interval=self.min_interval, scheduled=scheduled,
                 )
+                if scheduled:  # ежедневный автосбор заодно ищет новые каналы на сайтах (метка NEW), в набор они не добавляются
+                    for src in self.store.list_sources(pack_id):
+                        if src["kind"] == "kit" and src["enabled"]:
+                            try:
+                                self.scan_source_catalog(src["id"])
+                            except Exception:  # noqa: BLE001
+                                pass
+                return result
             finally:
                 with self._lock:
                     self._active_packs.discard(pack_id)
@@ -67,13 +133,14 @@ class KitService:
         t.start()
         return True
 
-    def start_source_run(self, source_id: int, days: int = 7, background: bool = True, rebuild: bool = False) -> bool | dict:
+    def start_source_run(self, source_id: int, days: int | None = None, background: bool = True, rebuild: bool = False) -> bool | dict:
         source = self.store.get_source(source_id)
         if not source:
             raise KeyError("Источник не найден")
         pack = self.store.get_pack(source["pack_id"])
         if not pack:
             raise KeyError("Набор не найден")
+        days = days or int(self.options["days_ahead"])
         with self._lock:
             if source["pack_id"] in self._active_packs or source_id in self._active_sources:
                 return False

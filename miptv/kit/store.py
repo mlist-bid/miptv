@@ -167,6 +167,7 @@ def resolve_zone(tz_name: str):
 class KitStore:
     def __init__(self, path):
         self.path = path
+        self.options: dict = {}  # общие параметры EPG KIT (задаёт сервис), читает генератор XMLTV
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.read() as db:
             db.execute("PRAGMA journal_mode=WAL")
