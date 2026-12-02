@@ -67,8 +67,8 @@ def test_health_report_links_incidents_with_load_and_link_loss(tmp_path):
     base = 1_800_000_000 // 3600 * 3600
     with db.write() as c:
         for i in range(120):
-            c.execute("INSERT INTO health_samples(at,load1,cpu_idle,iowait,steal,mem_free,link_ms,playing,stale,procs) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                      (base + i * 30, 6.0, 30.0, 0.0, 0.0, 1000, None if i == 40 else 20.0, 40, 5 if i == 40 else 0, 79))
+            c.execute("INSERT INTO health_samples(at,load1,cpu_idle,iowait,steal,mem_free,link_ms,playing,stale,procs,lag) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                      (base + i * 30, 6.0, 30.0, 0.0, 0.0, 1000, None if i == 40 else 20.0, 40, 5 if i == 40 else 0, 79, 0))
     for i in range(4):
         broken.record(db, f"c{i}", film(db, 1), "mux", now=base + 1200 + i)
     result = health.report(db, days=3650, now=base + 4000)
@@ -90,3 +90,16 @@ def test_cpu_shares_and_sample_runs(tmp_path):
     h.sample(now=1030)
     row = db.one("SELECT * FROM health_samples ORDER BY at DESC LIMIT 1")
     assert row["link_ms"] == 12.5 and row["playing"] == 0
+
+
+def test_sampler_lag_is_recorded_and_named_in_verdict(tmp_path):
+    db = make_db(tmp_path)
+    base = 1_800_000_000 // 3600 * 3600
+    with db.write() as c:
+        for i in range(120):
+            c.execute("INSERT INTO health_samples(at,load1,cpu_idle,iowait,steal,mem_free,link_ms,playing,stale,procs,lag) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                      (base + i * 30, 2.0, 60.0, 0.0, 0.0, 1000, 20.0, 40, 0, 79, 75.0 if i == 40 else 0.0))
+    for i in range(4):
+        broken.record(db, f"c{i}", film(db, 1), "mux", now=base + 1200 + i)
+    result = health.report(db, days=3650, now=base + 4000)
+    assert result["hours"][0]["lag_max"] == 75.0 and "замирали" in result["verdict"]

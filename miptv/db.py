@@ -216,7 +216,7 @@ MIGRATIONS = (
                            incidents INTEGER NOT NULL DEFAULT 0, kind TEXT NOT NULL, reason TEXT NOT NULL, minute INTEGER,
                            status TEXT NOT NULL DEFAULT 'bad' CHECK(status IN ('bad','manual','cleared')), cleared_at REAL);
     CREATE TABLE health_samples(at INTEGER PRIMARY KEY, load1 REAL, cpu_idle REAL, iowait REAL, steal REAL, mem_free REAL,
-                                link_ms REAL, playing INTEGER, stale INTEGER, procs INTEGER)
+                                link_ms REAL, playing INTEGER, stale INTEGER, procs INTEGER, lag REAL)
     """,
 )
 

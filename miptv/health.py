@@ -65,6 +65,7 @@ class Health:
     def __init__(self, database, config, engine=None):
         self.db, self.config, self.engine = database, config, engine
         self.before = None
+        self.last = None       # монотонное время прошлого замера: если замер опоздал — сама панель/сервер замирали
 
     def channels(self):
         playing = stale = 0
@@ -101,9 +102,12 @@ class Health:
         spec = WORKERS["stalker"]
         ms = link_ms(spec["host"], int(spec["port"]))
         playing, stale = self.channels()
+        tick = monotonic()
+        lag = max(0.0, tick - self.last - INTERVAL) if self.last is not None else 0.0
+        self.last = tick
         with self.db.write() as conn:
-            conn.execute("INSERT OR REPLACE INTO health_samples(at,load1,cpu_idle,iowait,steal,mem_free,link_ms,playing,stale,procs) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                         (now, load1, idle, wait, steal, free, ms, playing, stale, ffmpeg_count()))
+            conn.execute("INSERT OR REPLACE INTO health_samples(at,load1,cpu_idle,iowait,steal,mem_free,link_ms,playing,stale,procs,lag) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                         (now, load1, idle, wait, steal, free, ms, playing, stale, ffmpeg_count(), lag))
             conn.execute("DELETE FROM health_samples WHERE at<?", (now - KEEP_SECONDS,))
 
 
@@ -112,10 +116,10 @@ def report(db, days=7, now=None):
     now = time() if now is None else now
     since = int(now) - days * 86400
     hours = {}
-    for r in db.all("SELECT at,load1,cpu_idle,iowait,steal,link_ms,playing,stale FROM health_samples WHERE at>? ORDER BY at", (since,)):
+    for r in db.all("SELECT at,load1,cpu_idle,iowait,steal,link_ms,playing,stale,lag FROM health_samples WHERE at>? ORDER BY at", (since,)):
         key = int(r["at"]) // 3600 * 3600
         h = hours.setdefault(key, {"hour": key, "samples": 0, "load": [], "idle": [], "wait": [], "steal": [], "link": [], "link_lost": 0,
-                                   "stale_max": 0, "playing": 0, "incidents": 0, "films": 0, "mux": 0, "kinds": {}})
+                                   "stale_max": 0, "lag_max": 0, "playing": 0, "incidents": 0, "films": 0, "mux": 0, "kinds": {}})
         h["samples"] += 1
         for name, col in (("load", "load1"), ("idle", "cpu_idle"), ("wait", "iowait"), ("steal", "steal")):
             if r[col] is not None:
@@ -125,11 +129,12 @@ def report(db, days=7, now=None):
         else:
             h["link"].append(r["link_ms"])
         h["stale_max"] = max(h["stale_max"], r["stale"] or 0)
+        h["lag_max"] = max(h["lag_max"], r["lag"] or 0)
         h["playing"] = max(h["playing"], r["playing"] or 0)
     for r in db.all("SELECT at,kind FROM incidents WHERE at>?", (since,)):
         key = int(r["at"]) // 3600 * 3600
         h = hours.setdefault(key, {"hour": key, "samples": 0, "load": [], "idle": [], "wait": [], "steal": [], "link": [], "link_lost": 0,
-                                   "stale_max": 0, "playing": 0, "incidents": 0, "films": 0, "mux": 0, "kinds": {}})
+                                   "stale_max": 0, "lag_max": 0, "playing": 0, "incidents": 0, "films": 0, "mux": 0, "kinds": {}})
         h["incidents"] += 1
         h["mux"] += r["kind"] == "mux"
         h["kinds"][r["kind"]] = h["kinds"].get(r["kind"], 0) + 1
@@ -142,7 +147,7 @@ def report(db, days=7, now=None):
                      "idle_min": min(h["idle"]) if h["idle"] else None, "wait_max": max(h["wait"]) if h["wait"] else None,
                      "steal_max": max(h["steal"]) if h["steal"] else None,
                      "link_avg": avg(h["link"]), "link_max": max(h["link"]) if h["link"] else None, "link_lost": h["link_lost"],
-                     "stale_max": h["stale_max"], "playing": h["playing"]})
+                     "stale_max": h["stale_max"], "lag_max": h["lag_max"], "playing": h["playing"]})
     return {"hours": rows, "verdict": verdict(rows), "since": since,
             "total": db.one("SELECT COUNT(*) AS n FROM health_samples")["n"]}
 
@@ -152,10 +157,13 @@ def verdict(rows):
     bad = [r for r in rows if r["incidents"] >= 3 and r["samples"] >= 10]
     if not bad:
         return "Часов с заметными сбоями и замерами пока нет — вывод появится, когда накопятся данные (замеры идут каждые 30 секунд)."
-    lost = [r for r in bad if r["link_lost"] >= 1 or (r["link_max"] or 0) > 500]
+    froze = [r for r in bad if (r["lag_max"] or 0) >= 20]
+    lost = [r for r in bad if r not in froze and (r["link_lost"] >= 1 or (r["link_max"] or 0) > 500)]
     busy = [r for r in bad if (r["idle_min"] is not None and r["idle_min"] < 5) or (r["wait_max"] or 0) > 30 or (r["steal_max"] or 0) > 10]
-    rest = [r for r in bad if r not in lost and r not in busy]
+    rest = [r for r in bad if r not in lost and r not in busy and r not in froze]
     parts = [f"Часов со сбоями (3 и больше): {len(bad)}."]
+    if froze:
+        parts.append(f"В {len(froze)} из них сама панель/«Оператор» замирали на 20 секунд и дольше (замер опоздал) — это не связь и не файлы, а зависание на «Операторе».")
     if lost:
         parts.append(f"В {len(lost)} из них пропадала или тормозила связь с «Сталкером» — вероятная причина: сеть между серверами.")
     if busy:

@@ -36,7 +36,7 @@ def health_router(services, require):
                       (start, start + 3600))
         for row in rows:
             row["kind_title"] = broken.KINDS.get(row["kind"], row["kind"])
-        samples = db.all("SELECT at,load1,cpu_idle,iowait,steal,link_ms,playing,stale FROM health_samples WHERE at>=? AND at<? ORDER BY at",
+        samples = db.all("SELECT at,load1,cpu_idle,iowait,steal,link_ms,playing,stale,lag FROM health_samples WHERE at>=? AND at<? ORDER BY at",
                          (start, start + 3600))
         return {"incidents": rows, "samples": samples}
 

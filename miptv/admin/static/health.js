@@ -69,7 +69,8 @@ export async function healthView() {
       h.wait_max == null ? '—' : num(h.wait_max, 0) + '%', h.steal_max == null ? '—' : num(h.steal_max, 0) + '%',
       h.samples ? el('span', {}, h.link_lost ? el('span', {className: 'bad'}, 'потерь связи: ' + h.link_lost + ' · ') : '',
         num(h.link_avg, 0) + ' / ' + num(h.link_max, 0) + ' мс') : 'нет замеров',
-      h.stale_max ? el('span', {className: 'bad'}, String(h.stale_max)) : '0'];
+      h.stale_max ? el('span', {className: 'bad'}, String(h.stale_max)) : '0',
+      h.lag_max >= 20 ? el('span', {className: 'bad'}, num(h.lag_max, 0) + ' с') : h.samples ? 'нет' : '—'];
   });
   return {node: el('div', {className: 'stack'},
     heading('Связь и нагрузка', el('label', {}, 'Период: ', pick), action('Обновить', () => location.reload())),
@@ -78,7 +79,7 @@ export async function healthView() {
       + 'из-за перегрузки или из-за самих файлов. Замеры хранятся 30 суток. Ничего на серверах это не меняет.'),
     card(el('p', {}, el('strong', {}, 'Вывод: '), data.verdict), el('p', {className: 'muted'}, 'Замеров в базе: ' + data.total)),
     card(rows.length ? table(['Час', 'Сбоев', 'из них обрыв мультиплексора', 'Нагрузка средняя / макс.', 'Процессор свободен (мин.)',
-      'Ожидание диска (макс.)', 'Забирает хостер (макс.)', 'Связь со «Сталкером»', 'Каналов стоит (макс.)'], rows)
+      'Ожидание диска (макс.)', 'Забирает хостер (макс.)', 'Связь со «Сталкером»', 'Каналов стоит (макс.)', 'Замирание «Оператора» (макс.)'], rows)
       : el('p', {className: 'empty'}, 'За выбранный период сбоев и потерь связи нет (или замеры только начались).')),
     detail)};
 }
