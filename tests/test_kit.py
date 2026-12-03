@@ -606,6 +606,76 @@ def test_import_maps_region_id_to_number(tmp_path):
     # переимпорт с заменой не плодит дубли
     res = import_directory(store, root, title="Armenia", replace=True)
     assert len(store.list_channels(pid)) == 1 and len(store.list_sources(pid)) == 1
+    # выключенный канал и свои название/ID переживают замену (раньше возвращались включёнными)
+    ch = store.list_channels(pid)[0]
+    store.update_channel(ch["id"], enabled=False, name="Мой Первый", slug="moy-pervyy")
+    store.update_source(store.list_sources(pid)[0]["id"], enabled=False, hide_errors=True)
+    res = import_directory(store, root, title="Armenia", replace=True)
+    ch = store.list_channels(pid)[0]
+    assert len(store.list_channels(pid)) == 1 and ch["enabled"] == 0 and ch["name"] == "Мой Первый" and ch["slug"] == "moy-pervyy"
+    src = store.list_sources(pid)[0]
+    assert src["enabled"] == 0 and src["hide_errors"] == 1
+    assert res["restored"]["channels_off"] == 1
+
+
+def test_bulk_actions_and_batch(tmp_path):
+    import time
+    from miptv.kit.service import KitService
+    svc = KitService(tmp_path, fetcher=None, min_interval=0.0)
+    store = svc.store
+    a = store.create_pack("A", slug="pa", enabled=False)
+    b = store.create_pack("B", slug="pb", enabled=False)
+    sa = store.create_source(a["id"], "x1", "xmltv", config={"url": "https://x.invalid/a.xml"})
+    sb = store.create_source(a["id"], "x2", "xmltv", config={"url": "https://x.invalid/b.xml"})
+    store.update_source(sa["id"], last_ok=0, last_error="плохо")
+    store.update_pack(a["id"], last_build_ok=0)
+    assert store.bulk_packs("enable") == 2 and all(p["enabled"] for p in store.list_packs())
+    assert store.bulk_packs("disable", [b["id"]]) == 1
+    assert store.get_pack(b["id"])["enabled"] == 0 and store.get_pack(a["id"])["enabled"] == 1
+    assert store.bulk_sources(a["id"], "disable") == 2 and store.bulk_sources(a["id"], "enable") == 2
+    assert store.bulk_sources(a["id"], "hide_errors", [sa["id"]]) == 1
+    assert store.bulk_sources(a["id"], "clear_errors") == 1
+    assert store.get_source(sa["id"])["last_error"] is None and store.get_source(sa["id"])["last_ok"] is None
+    assert store.bulk_packs("clear_errors") == 1 and store.get_pack(a["id"])["last_build_ok"] is None
+    # пачка: все наборы собираются, одновременно не больше N
+    active, peak = [0], [0]
+    import threading
+    guard = threading.Lock()
+    real = svc.start_pack_build
+
+    def fake(pack_id, days=None, background=True, scheduled=False):
+        with guard:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        time.sleep(0.15)
+        with guard:
+            active[0] -= 1
+        return {"ok": True}
+
+    svc.start_pack_build = fake
+    store.bulk_packs("enable")
+    c = store.create_pack("C", slug="pc")
+    d = store.create_pack("D", slug="pd")
+    assert svc.start_batch(parallel=3) and not svc.start_batch()
+    for _ in range(100):
+        if not svc.batch_state()["running"]:
+            break
+        time.sleep(0.05)
+    st = svc.batch_state()
+    assert st["done"] == st["total"] == 4 and st["failed"] == 0 and peak[0] == 3
+    svc.start_pack_build = real
+
+
+def test_source_run_rebuilds_xml(tmp_path):
+    import time
+    from miptv.kit.service import KitService
+    svc = KitService(tmp_path, fetcher=None, min_interval=0.0)
+    store = svc.store
+    pack = store.create_pack("A", slug="pa")
+    src = store.create_source(pack["id"], "x", "xmltv", config={"url": ""})
+    store.upsert_channel(pack["id"], src["id"], "K", source_number="k")
+    assert svc.start_source_run(src["id"], background=False, rebuild=True) is not None
+    assert (tmp_path / "data/kit/pa.xml").is_file()
 
 
 def test_provider_editor_api(authorized, monkeypatch):

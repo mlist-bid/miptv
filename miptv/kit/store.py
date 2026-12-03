@@ -405,6 +405,89 @@ class KitStore:
                 db.execute("DELETE FROM sources WHERE id=?", (sid,))
             return len(ids), n_ch
 
+    # ---------- сохранение ваших настроек при повторном импорте с заменой ----------
+    def snapshot_kit_state(self, pack_id: int) -> dict:
+        """Запоминает, что оператор уже настроил: выключенные источники и каналы, свои названия и ID, расписания."""
+        sources, channels = {}, {}
+        for r in self.all("SELECT * FROM sources WHERE pack_id=? AND kind='kit'", (pack_id,)):
+            sources[r["provider_key"]] = {"enabled": r["enabled"], "schedule_days": r["schedule_days"],
+                                          "schedule_hours": r["schedule_hours"], "hide_errors": r["hide_errors"]}
+            for c in self.all("SELECT * FROM channels WHERE source_id=?", (r["id"],)):
+                channels[(r["provider_key"], str(c["source_number"] or ""), str(c["region"] or ""), "" if c["source_number"] else c["name"])] = {
+                    "enabled": c["enabled"], "slug": c["slug"], "name": c["name"], "position": c["position"]}
+        return {"sources": sources, "channels": channels}
+
+    def restore_kit_state(self, pack_id: int, snap: dict) -> dict:
+        """Возвращает сохранённое после импорта: выключенное остаётся выключенным, свои названия и ID не теряются."""
+        off_sources = off_channels = renamed = 0
+        for src in self.all("SELECT * FROM sources WHERE pack_id=? AND kind='kit'", (pack_id,)):
+            old = snap["sources"].get(src["provider_key"])
+            if not old:
+                continue
+            fields = {k: old[k] for k in ("schedule_days", "schedule_hours", "hide_errors")}
+            if not old["enabled"]:
+                fields["enabled"] = False
+                off_sources += 1
+            self.update_source(src["id"], **fields)
+            for c in self.all("SELECT * FROM channels WHERE source_id=?", (src["id"],)):
+                key = (src["provider_key"], str(c["source_number"] or ""), str(c["region"] or ""), "" if c["source_number"] else c["name"])
+                keep = snap["channels"].get(key)
+                if not keep:
+                    continue
+                changes = {}
+                if not keep["enabled"]:
+                    changes["enabled"] = False
+                    off_channels += 1
+                if keep["name"] != c["name"]:
+                    changes["name"] = keep["name"]
+                if keep["slug"] != c["slug"]:
+                    changes["slug"] = keep["slug"]
+                if changes:
+                    try:
+                        self.update_channel(c["id"], **changes)
+                        renamed += 1 if ("name" in changes or "slug" in changes) else 0
+                    except ValueError:
+                        changes.pop("slug", None)
+                        if changes:
+                            self.update_channel(c["id"], **changes)
+        return {"sources_off": off_sources, "channels_off": off_channels, "renamed": renamed}
+
+    # ---------- массовые действия ----------
+    def bulk_sources(self, pack_id: int, action: str, ids: list[int] | None = None) -> int:
+        """enable / disable / clear_errors / hide_errors / show_errors для источников набора (ids=None — все)."""
+        where, args = "pack_id=?", [pack_id]
+        if ids is not None:
+            ids = [int(i) for i in ids]
+            if not ids:
+                return 0
+            where += " AND id IN (%s)" % ",".join("?" for _ in ids)
+            args += ids
+        sets = {"enable": "enabled=1", "disable": "enabled=0", "hide_errors": "hide_errors=1", "show_errors": "hide_errors=0",
+                "clear_errors": "last_ok=NULL, last_error=NULL"}
+        if action not in sets:
+            raise ValueError("Неизвестное действие")
+        if action == "clear_errors":
+            where += " AND (last_ok=0 OR last_error IS NOT NULL)"
+        if action == "enable":  # источники, которым нужен браузер, массово не включаем: они всё равно не соберутся
+            where += " AND COALESCE(last_error,'') NOT LIKE 'unsupported: browser%'"
+        with self.write() as db:
+            return db.execute(f"UPDATE sources SET {sets[action]} WHERE {where}", args).rowcount
+
+    def bulk_packs(self, action: str, ids: list[int] | None = None) -> int:
+        """enable / disable наборов; clear_errors — стереть отметки и записи об ошибках (новый сбор покажет актуальные)."""
+        if action not in ("enable", "disable", "clear_errors"):
+            raise ValueError("Неизвестное действие")
+        packs = [p["id"] for p in self.list_packs() if ids is None or p["id"] in {int(i) for i in ids}]
+        if not packs:
+            return 0
+        marks = ",".join("?" for _ in packs)
+        with self.write() as db:
+            if action == "clear_errors":
+                db.execute(f"UPDATE runs SET errors_json='[]' WHERE pack_id IN ({marks})", packs)
+                db.execute(f"UPDATE sources SET last_ok=NULL, last_error=NULL WHERE pack_id IN ({marks}) AND (last_ok=0 OR last_error IS NOT NULL)", packs)
+                return db.execute(f"UPDATE packs SET last_build_ok=NULL WHERE id IN ({marks}) AND last_build_ok=0", packs).rowcount
+            return db.execute(f"UPDATE packs SET enabled=? WHERE id IN ({marks})", (int(action == "enable"), *packs)).rowcount
+
     def delete_source(self, source_id: int) -> bool:
         with self.write() as db:
             cur = db.execute("DELETE FROM sources WHERE id=?", (source_id,))

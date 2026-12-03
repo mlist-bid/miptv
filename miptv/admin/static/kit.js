@@ -371,13 +371,44 @@ async function packsListView() {
     } else {
       holder.replaceChildren(...groupSections(packs));
     }
+    paintBatch();
     clearInterval(timer);
-    if (packs.some(p => p.running)) {
+    if (packs.some(p => p.running) || (data.batch && data.batch.running)) {
       timer = setInterval(async () => {
         try { data = await api('/kit/packs'); } catch { return; }
         paint();
       }, 2500);
     }
+  }
+
+  // ---------- все наборы сразу ----------
+  const batchBox = el('div', {className: 'muted'});
+  function paintBatch() {
+    const b = data.batch || {};
+    batchBox.textContent = b.running
+      ? `Идёт сбор пачкой: готово ${b.done} из ${b.total} (одновременно до ${b.parallel}, сейчас ${(b.current || []).length}), с ошибками ${b.failed}`
+      : b.finished_at ? `Последняя пачка: собрано ${b.done} из ${b.total}, с ошибками ${b.failed}` : '';
+  }
+  async function bulkPacks(action, text) {
+    const r = await api('/kit/packs/bulk', 'POST', {action});
+    tell(text + ': ' + r.changed);
+    data = await api('/kit/packs');
+    paint();
+  }
+  function bulkBar() {
+    return el('div', {className: 'stack'},
+      bar(
+        action('Включить все наборы', () => bulkPacks('enable', 'Включено наборов')),
+        action('Выключить все наборы', async () => { if (confirm('Выключить ВСЕ наборы? Автосбор по расписанию перестанет идти.')) await bulkPacks('disable', 'Выключено наборов'); }),
+        action('Сбросить ошибки', () => bulkPacks('clear_errors', 'Ошибки сброшены у наборов')),
+        action('Собрать все включённые (по 3)', async () => {
+          if (!confirm('Собрать все включённые наборы? Идут по очереди, до 3 одновременно. Нагрузка на сервер заметная — не запускайте ночью.')) return;
+          data = {...data, batch: await api('/kit/batch/build', 'POST', {parallel: 3})};
+          paintBatch();
+          paint();
+        }, true),
+        action('Остановить пачку', async () => { await api('/kit/batch/cancel', 'POST'); tell('Новые наборы из пачки запускаться не будут, идущие доработают'); })),
+      batchBox);
   }
 
   paint();
@@ -390,6 +421,7 @@ async function packsListView() {
         el('a', {href: '#epg/kit/scripts', className: 'button'}, 'Скрипты сайтов'),
         action('Новая группа', newGroup),
         action('Обновить', async () => { data = await api('/kit/packs'); paint(); })),
+      bulkBar(),
       muted('Автоматический сбор телепрограммы с сайтов по скриптам KIT или готовых XMLTV и раздача файлов для Stalker-портала.'),
       howItWorks(false),
       modalHost,
@@ -414,7 +446,8 @@ function howItWorks(open) {
       el('p', {}, el('strong', {}, 'Что нажимать:')),
       el('ul', {},
         li(el('strong', {}, 'Собрать сейчас'), ' — собрать весь набор прямо сейчас (вверху страницы набора). Идёт по очереди, с паузами между запросами, чтобы не нагружать сайты и «Эфир».'),
-        li(el('strong', {}, 'Проверить'), ' (у источника, вкладка «Источники») — собрать только этот источник и увидеть, работает ли он. Ошибка пишется рядом.'),
+        li(el('strong', {}, 'Собрать источник'), ' (вкладка «Источники») — пересобрать только этот источник, остальные источники набора не трогаются; готовый файл набора обновится. Ошибка пишется рядом.'),
+        li(el('strong', {}, 'Включить/выключить все, Сбросить ошибки'), ' — массовые кнопки на странице «EPG KIT» (все наборы) и на вкладке «Источники» (все источники набора). «Собрать все включённые (по 3)» — наборы идут по очереди, до 3 одновременно.'),
         li(el('strong', {}, 'Каналы с сайта'), ' — подтянуть с сайта весь список его каналов и добавить новые в набор (так находятся новые каналы). Уже добавленные не дублируются.'),
         li(el('strong', {}, 'Ежедневное обновление'), ' — «Настройки набора» → «Час автосбора» (например 9 или 4,16) и галка «Включён автосбор по расписанию» → «Сохранить». Раз в сутки панель сама пересоберёт набор в этот час.'),
         li('Каналы красным — у них нет программы или она короче 3 суток; «Показать только красные» (вкладка «Каналы»).')),
@@ -591,9 +624,9 @@ async function packDetailView(packId, initialTab = 'guide') {
         s.last_run_at ? stamp(s.last_run_at) : '—',
         `${num(s.last_channels)} / ${num(s.last_programmes)}`,
         bar(
-          action('Проверить', async () => {
+          action('Собрать источник', async () => {
             await api('/kit/sources/' + s.id + '/run', 'POST');
-            tell('Проверка источника «' + s.name + '» запущена');
+            tell('Сбор источника «' + s.name + '» запущен: после него готовый файл набора обновится');
             pack = await api('/kit/packs/' + packId);
             renderSources();
           }, true),
@@ -717,8 +750,23 @@ async function packDetailView(packId, initialTab = 'guide') {
       bar(submit('Добавить канал'))),
     ) : null;
 
+    const bulkSources = async (action, text) => {
+      const r = await api('/kit/packs/' + packId + '/sources/bulk', 'POST', {action});
+      tell(text + ': ' + r.changed);
+      pack = await api('/kit/packs/' + packId);
+      paintHeader();
+      renderSources();
+    };
+    const bulkBox = sources.length ? bar(
+      action('Включить все источники', () => bulkSources('enable', 'Включено источников')),
+      action('Выключить все источники', async () => { if (confirm('Выключить все источники набора?')) await bulkSources('disable', 'Выключено источников'); }),
+      action('Сбросить ошибки', () => bulkSources('clear_errors', 'Ошибки сброшены у источников')),
+      action('Скрыть ошибки у всех', () => bulkSources('hide_errors', 'Ошибки скрыты у источников')),
+      action('Показывать ошибки у всех', () => bulkSources('show_errors', 'Ошибки снова показываются у источников'))) : null;
+
     body.replaceChildren(
       catalogHost,
+      bulkBox,
       card(rows.length ? table(['Источник', 'Статус', 'Последний запуск', 'Каналов / передач', 'Действия'], rows)
         : el('p', {className: 'empty'}, 'Источников пока нет. Добавьте источник ниже или импортируйте папку KIT.')),
       addBox,

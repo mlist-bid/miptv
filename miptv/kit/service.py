@@ -72,6 +72,7 @@ class KitService:
         self._lock = threading.Lock()
         self._active_packs: set[int] = set()
         self._active_sources: set[int] = set()
+        self._batch: dict = {}
 
     def _load_options(self) -> dict:
         try:
@@ -178,6 +179,62 @@ class KitService:
         t.start()
         return True
 
+    # ---------- сбор пачками: несколько наборов, по N одновременно ----------
+    def batch_state(self) -> dict:
+        with self._lock:
+            return dict(self._batch)
+
+    def start_batch(self, pack_ids: list[int] | None = None, parallel: int = 3) -> bool:
+        """Собирает наборы по очереди, но не больше `parallel` одновременно (по умолчанию 3). False — пачка уже идёт."""
+        parallel = max(1, min(int(parallel), 5))
+        with self._lock:
+            if self._batch.get("running"):
+                return False
+            enabled = [p["id"] for p in self.store.list_packs() if p["enabled"]]
+            queue = [i for i in (pack_ids if pack_ids is not None else enabled) if self.store.get_pack(i)]
+            self._batch = {"running": True, "total": len(queue), "done": 0, "failed": 0, "parallel": parallel,
+                           "started_at": time(), "current": [], "cancel": False}
+        threading.Thread(target=self._run_batch, args=(queue, parallel), daemon=True, name="kit-batch").start()
+        return True
+
+    def cancel_batch(self) -> bool:
+        with self._lock:
+            if not self._batch.get("running"):
+                return False
+            self._batch["cancel"] = True
+            return True
+
+    def _run_batch(self, queue: list[int], parallel: int):
+        todo, todo_lock = list(queue), threading.Lock()
+
+        def worker():
+            while True:
+                with todo_lock, self._lock:
+                    if self._batch.get("cancel") or not todo:
+                        return
+                    pack_id = todo.pop(0)
+                    self._batch["current"].append(pack_id)
+                ok = False
+                try:
+                    res = self.start_pack_build(pack_id, background=False)
+                    ok = bool(res) and bool(res.get("ok")) if isinstance(res, dict) else res is not False
+                except Exception:  # noqa: BLE001 — один набор не должен останавливать остальные
+                    ok = False
+                with self._lock:
+                    self._batch["current"] = [i for i in self._batch["current"] if i != pack_id]
+                    self._batch["done"] += 1
+                    self._batch["failed"] += 0 if ok else 1
+
+        try:
+            threads = [threading.Thread(target=worker, daemon=True, name=f"kit-batch-{n}") for n in range(parallel)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        finally:
+            with self._lock:
+                self._batch.update(running=False, finished_at=time(), current=[])
+
     def rebuild_xml_only(self, pack_id: int) -> dict:
         pack = self.store.get_pack(pack_id)
         if not pack:
@@ -256,7 +313,7 @@ class KitService:
         started = []
         # Не больше одного автосбора одновременно: сайты опрашиваются по очереди, эфир не нагружается.
         # Остальное, чей час уже наступил, запустится на следующих минутах.
-        if self.active_packs() or self._active_sources:
+        if self.active_packs() or self._active_sources or self._batch.get("running"):
             return started
         for pack in self.store.list_packs():
             if not pack["enabled"]:

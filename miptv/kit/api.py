@@ -203,6 +203,21 @@ class BulkChannels(BaseModel):
     action: Literal["enable", "disable", "delete", "seen"]
 
 
+class BulkSources(BaseModel):
+    action: Literal["enable", "disable", "clear_errors", "hide_errors", "show_errors"]
+    ids: list[int] | None = Field(default=None, max_length=2000)
+
+
+class BulkPacks(BaseModel):
+    action: Literal["enable", "disable", "clear_errors"]
+    ids: list[int] | None = Field(default=None, max_length=2000)
+
+
+class BatchBuild(BaseModel):
+    ids: list[int] | None = Field(default=None, max_length=2000)
+    parallel: int = Field(default=3, ge=1, le=5)
+
+
 class CatalogAdd(BaseModel):
     ids: list[int] = Field(default_factory=list, max_length=5000)
 
@@ -325,7 +340,7 @@ def kit_router(services, require):
             p["new_channels"] = sum(
                 (store.one("SELECT COUNT(*) AS n FROM catalog WHERE source_id=? AND is_new=1", (s["id"],)) or {"n": 0})["n"]
                 for s in store.list_sources(p["id"]))
-        return {"packs": packs}
+        return {"packs": packs, "batch": kit.batch_state()}
 
     @router.post("/packs", status_code=201)
     def create_pack(body: PackCreate, request: Request):
@@ -388,6 +403,33 @@ def kit_router(services, require):
             if p:
                 p.unlink(missing_ok=True)
 
+    @router.post("/packs/bulk")
+    def bulk_packs(body: BulkPacks):
+        """Все наборы сразу (или выбранные): включить, выключить, сбросить ошибки."""
+        return {"changed": store.bulk_packs(body.action, body.ids)}
+
+    @router.get("/batch")
+    def batch_state():
+        return kit.batch_state()
+
+    @router.post("/batch/build")
+    def batch_build(body: BatchBuild):
+        """Собрать несколько наборов (по умолчанию все включённые) по очереди, не больше N одновременно."""
+        if not kit.start_batch(body.ids, body.parallel):
+            raise HTTPException(409, "Пачка уже идёт")
+        return kit.batch_state()
+
+    @router.post("/batch/cancel")
+    def batch_cancel():
+        return {"cancelled": kit.cancel_batch()}
+
+    @router.post("/packs/{pack_id}/sources/bulk")
+    def bulk_sources(pack_id: int, body: BulkSources):
+        """Источники набора: включить / выключить / сбросить ошибки / скрыть ошибки — все сразу или выбранные."""
+        if not store.get_pack(pack_id):
+            raise HTTPException(404, "Набор не найден")
+        return {"changed": store.bulk_sources(pack_id, body.action, body.ids)}
+
     @router.post("/packs/{pack_id}/build")
     def build_pack(pack_id: int, days: int | None = Query(default=None, ge=1, le=21)):
         try:
@@ -428,7 +470,7 @@ def kit_router(services, require):
     @router.post("/sources/{source_id}/run")
     def run_source(source_id: int, days: int | None = Query(default=None, ge=1, le=21)):
         try:
-            started = kit.start_source_run(source_id, days=days, background=True)
+            started = kit.start_source_run(source_id, days=days, background=True, rebuild=True)
         except KeyError:
             raise HTTPException(404, "Источник не найден") from None
         if not started:

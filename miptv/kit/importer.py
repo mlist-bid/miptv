@@ -166,7 +166,9 @@ def import_directory(store: KitStore, directory: str | Path, title: str | None =
                 group_name=(group or "").strip(),
             )
 
+    saved = None
     if replace:
+        saved = store.snapshot_kit_state(pack["id"])  # выключенные каналы/источники и свои названия переживут замену
         store.clear_kit_content(pack["id"])
 
     # 3. Читаем epg.db (список категорий и каналы)
@@ -235,7 +237,9 @@ def import_directory(store: KitStore, directory: str | Path, title: str | None =
         finally:
             conn.close()
 
+    restored = store.restore_kit_state(pack["id"], saved) if saved else None
     return {
+        "restored": restored,
         "pack": store.get_pack(pack["id"]),
         "providers_imported": len(imported_providers),
         "providers": imported_providers,
