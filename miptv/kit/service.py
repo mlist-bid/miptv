@@ -58,6 +58,9 @@ def clean_options(raw: dict | None, base: dict | None = None) -> dict:
     return out
 
 
+SCHEDULE_PARALLEL = 4  # автосбор по расписанию: не больше стольких одновременно
+
+
 class KitService:
     def __init__(self, root: Path, fetcher=None, min_interval: float = 0.4):
         self.root = Path(root)
@@ -193,7 +196,7 @@ class KitService:
             enabled = [p["id"] for p in self.store.list_packs() if p["enabled"]]
             queue = [i for i in (pack_ids if pack_ids is not None else enabled) if self.store.get_pack(i)]
             self._batch = {"running": True, "total": len(queue), "done": 0, "failed": 0, "parallel": parallel,
-                           "started_at": time(), "current": [], "cancel": False}
+                           "started_at": time(), "current": [], "cancel": False, "items": []}
         threading.Thread(target=self._run_batch, args=(queue, parallel), daemon=True, name="kit-batch").start()
         return True
 
@@ -214,13 +217,18 @@ class KitService:
                         return
                     pack_id = todo.pop(0)
                     self._batch["current"].append(pack_id)
-                ok = False
+                ok, item = False, {"id": pack_id, "title": (self.store.get_pack(pack_id) or {}).get("title", str(pack_id))}
                 try:
                     res = self.start_pack_build(pack_id, background=False)
                     ok = bool(res) and bool(res.get("ok")) if isinstance(res, dict) else res is not False
-                except Exception:  # noqa: BLE001 — один набор не должен останавливать остальные
+                    if isinstance(res, dict):
+                        item.update(channels=res.get("channels"), programmes=res.get("programmes"), errors=len(res.get("errors") or []))
+                except Exception as exc:  # noqa: BLE001 — один набор не должен останавливать остальные
                     ok = False
+                    item["error"] = f"{type(exc).__name__}: {exc}"[:200]
+                item.update(ok=ok, at=time())
                 with self._lock:
+                    self._batch.setdefault("items", []).append(item)
                     self._batch["current"] = [i for i in self._batch["current"] if i != pack_id]
                     self._batch["done"] += 1
                     self._batch["failed"] += 0 if ok else 1
@@ -311,10 +319,37 @@ class KitService:
         """Раз в минуту проверяет, пора ли собрать набор или отдельный источник по расписанию."""
         now = time() if now is None else now
         started = []
-        # Не больше одного автосбора одновременно: сайты опрашиваются по очереди, эфир не нагружается.
-        # Остальное, чей час уже наступил, запустится на следующих минутах.
-        if self.active_packs() or self._active_sources or self._batch.get("running"):
+        # Автосбор идёт «по 4»: не больше SCHEDULE_PARALLEL наборов/источников одновременно, остальные — на следующих минутах.
+        if self._batch.get("running"):
             return started
+        free = SCHEDULE_PARALLEL - len(self.active_packs()) - len(self._active_sources)
+        if free <= 0:
+            return started
+        busy = set(self.active_packs())
+        for pack in self.store.list_packs():
+            if not pack["enabled"] or pack["id"] in busy:
+                continue
+            tz = pack.get("tz") or "Europe/Kyiv"
+            slot = last_pack_slot(now, tz, pack.get("schedule_hours") or "9", pack.get("schedule_days") or "")
+            last_at = pack.get("last_build_at") or 0
+            if last_at < slot and self.start_pack_build(pack["id"], background=True, scheduled=True):
+                started.append(pack["id"])
+                free -= 1
+                if free <= 0:
+                    return started
+                continue
+            # источники со своим расписанием («этот — 2 раза в неделю»)
+            for src in self.store.list_sources(pack["id"]):
+                if not src["enabled"] or not has_own_schedule(src):
+                    continue
+                s_slot = last_pack_slot(now, tz, src.get("schedule_hours") or pack.get("schedule_hours") or "9",
+                                        src.get("schedule_days") or "")
+                if (src.get("last_run_at") or 0) < s_slot and self.start_source_run(src["id"], background=True, rebuild=True):
+                    started.append(-src["id"])
+                    free -= 1
+                    if free <= 0:
+                        return started
+        return started
         for pack in self.store.list_packs():
             if not pack["enabled"]:
                 continue

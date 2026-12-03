@@ -208,8 +208,13 @@ class BulkSources(BaseModel):
     ids: list[int] | None = Field(default=None, max_length=2000)
 
 
+class RemovedKey(BaseModel):
+    pack_id: int
+    provider_key: str = Field(max_length=200)
+
+
 class BulkPacks(BaseModel):
-    action: Literal["enable", "disable", "clear_errors", "hide_errors", "show_errors"]
+    action: Literal["enable", "disable", "clear_errors", "hide_errors", "show_errors", "weekly"]
     ids: list[int] | None = Field(default=None, max_length=2000)
 
 
@@ -409,6 +414,15 @@ def kit_router(services, require):
     def bulk_packs(body: BulkPacks):
         """Все наборы сразу (или выбранные): включить, выключить, сбросить ошибки."""
         return {"changed": store.bulk_packs(body.action, body.ids)}
+
+    @router.get("/errors")
+    def errors_journal():
+        """Журнал ошибок: какие наборы и источники плохо собираются + удалённые источники (их можно вернуть)."""
+        return {"packs": store.error_journal(), "removed": store.list_removed()}
+
+    @router.post("/removed/restore")
+    def restore_removed(body: RemovedKey):
+        return {"restored": store.unremove_source(body.pack_id, body.provider_key)}
 
     @router.get("/batch")
     def batch_state():

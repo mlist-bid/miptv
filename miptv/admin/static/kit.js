@@ -388,8 +388,16 @@ async function packsListView() {
 
   // ---------- все наборы сразу ----------
   const batchBox = el('div', {className: 'muted'});
+  const batchList = el('div', {className: 'stack'});
   function paintBatch() {
     const b = data.batch || {};
+    const items = (b.items || []).slice().reverse();
+    batchList.replaceChildren(...(items.length ? [el('details', {...(b.running ? {open: true} : {})},
+      el('summary', {}, 'Что уже обновлено в этой пачке: ' + items.length),
+      table(['Набор', 'Итог', 'Каналов', 'Передач', 'Ошибок'], items.map(i => [i.title,
+        i.ok ? el('span', {className: 'ok'}, '✓ обновлён') : el('span', {className: 'bad'}, '✗ ' + (i.error || 'с ошибками')),
+        i.channels ?? '—', i.programmes ?? '—', i.errors ?? '—']))
+    )] : []));
     batchBox.textContent = b.running
       ? `Идёт сбор пачкой: готово ${b.done} из ${b.total} (одновременно до ${b.parallel}, сейчас ${(b.current || []).length}), с ошибками ${b.failed}`
       : b.finished_at ? `Последняя пачка: собрано ${b.done} из ${b.total}, с ошибками ${b.failed}` : '';
@@ -422,8 +430,11 @@ async function packsListView() {
           paintBatch();
           paint();
         }, true),
+        action('Всем: только по понедельникам в 9:00', async () => {
+          if (confirm('Поставить ВСЕМ наборам расписание «понедельник, 9:00»? Те, что нужны каждый день, потом отметьте в «Расписание» набора.')) await bulkPacks('weekly', 'Расписание «по понедельникам» у наборов');
+        }),
         action('Остановить пачку', async () => { await api('/kit/batch/cancel', 'POST'); tell('Новые наборы из пачки запускаться не будут, идущие доработают'); })),
-      batchBox);
+      batchBox, batchList);
   }
 
   paint();
@@ -433,6 +444,7 @@ async function packsListView() {
         action('Импорт KIT', openImport, true),
         action('Новый набор', openNewPack),
         action('Параметры', openOptions),
+        el('a', {href: '#epg/kit/errors', className: 'button'}, 'Журнал ошибок'),
         el('a', {href: '#epg/kit/scripts', className: 'button'}, 'Скрипты сайтов'),
         action('Новая группа', newGroup),
         action('Обновить', async () => { data = await api('/kit/packs'); paint(); })),
@@ -1185,6 +1197,37 @@ export function kitView(page) {
   const parts = page.split('/');
   const packId = parts[2] ? Number(parts[2]) : null;
   if (parts[2] === 'scripts') return scriptsView();
+  if (parts[2] === 'errors') return errorsView();
   if (packId) return packDetailView(packId, parts[3] || 'guide');
   return packsListView();
+}
+
+
+async function errorsView() {
+  let d = await api('/kit/errors');
+  const holder = el('div', {className: 'stack'});
+  const reload = async () => { d = await api('/kit/errors'); paint(); };
+  function paint() {
+    const blocks = d.packs.map(p => card(
+      el('h2', {}, el('a', {href: '#epg/kit/' + p.pack_id + '/sources'}, p.pack), p.enabled ? '' : ' (выключен)'),
+      p.sources.length ? table(['Источник', 'Что не так', 'Каналов', 'Последняя попытка', ''], p.sources.map(s => [
+        s.name + (s.hidden ? ' · ошибки скрыты' : ''),
+        s.browser ? 'нужен браузер (Chromium) — на сервере не работает' : s.error,
+        s.channels, s.last_run_at ? stamp(s.last_run_at) : '—',
+        bar(
+          el('a', {href: '#epg/kit/' + p.pack_id + '/sources', className: 'button'}, 'Открыть набор'),
+          s.enabled ? action('Отключить', async () => { await api('/kit/sources/' + s.id, 'PATCH', {enabled: false}); tell('Источник отключён (остаётся в наборе)'); await reload(); }) : null,
+          action('Удалить насовсем', async () => {
+            if (!confirm('Удалить источник «' + s.name + '» вместе с его каналами в этом наборе? Новый импорт KIT его не вернёт.')) return;
+            await api('/kit/sources/' + s.id, 'DELETE'); tell('Источник удалён и больше не вернётся при импорте'); await reload();
+          }))])) : muted('Источники в порядке.'),
+      p.run_errors.length ? el('div', {}, el('strong', {}, 'Ошибки последнего сбора по каналам:'), el('ul', {}, p.run_errors.map(r => el('li', {}, r.source + ': ' + r.count + ' — например, ' + r.sample)))) : null));
+    const removed = d.removed.length ? card(el('h2', {}, 'Удалённые источники (не возвращаются при импорте)'), table(['Набор', 'Источник', 'Удалён', ''], d.removed.map(r => [
+      r.pack_title, r.name, stamp(r.removed_at),
+      action('Разрешить снова', async () => { await api('/kit/removed/restore', 'POST', {pack_id: r.pack_id, provider_key: r.provider_key}); tell('Разрешено: при следующем импорте источник появится'); await reload(); })]))) : null;
+    holder.replaceChildren(...(blocks.length ? blocks : [card(el('p', {className: 'empty'}, 'Ошибок нет — всё собирается.'))]), ...(removed ? [removed] : []));
+  }
+  paint();
+  return {node: el('div', {className: 'stack'}, heading('Журнал ошибок EPG KIT', el('a', {href: '#epg/kit', className: 'button'}, '← К наборам'), action('Обновить', reload)),
+    muted('Здесь видно, какие наборы и сайты-источники собираются плохо. Если сайт уже не актуален — «Удалить насовсем»: он не вернётся при следующем импорте скриптов KIT. «Отключить» оставляет источник в наборе, но не опрашивает.'), holder)};
 }

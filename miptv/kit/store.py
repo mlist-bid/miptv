@@ -122,6 +122,14 @@ MIGRATIONS = (
     CREATE INDEX catalog_source ON catalog(source_id)""",
     # 4: 1.117 — «скрыть ошибки источника» (источник устарел, но пока не удалён)
     "ALTER TABLE sources ADD COLUMN hide_errors INTEGER NOT NULL DEFAULT 0;",
+    # 5: 1.125 — удалённые источники (чтобы повторный импорт KIT их не возвращал)
+    """CREATE TABLE removed_sources(
+        pack_id INTEGER NOT NULL REFERENCES packs(id) ON DELETE CASCADE,
+        provider_key TEXT NOT NULL,
+        name TEXT NOT NULL DEFAULT '',
+        removed_at REAL NOT NULL,
+        PRIMARY KEY(pack_id, provider_key)
+    )""",
 )
 
 
@@ -237,8 +245,8 @@ class KitStore:
         now = time()
         with self.write() as db:
             cur = db.execute(
-                "INSERT INTO packs(slug,title,enabled,tz,created_at,schedule_hours) VALUES(?,?,?,?,?,?)",
-                (final_slug, title, int(bool(enabled)), tz or "Europe/Kyiv", now, str(schedule_hours or "9")),
+                "INSERT INTO packs(slug,title,enabled,tz,created_at,schedule_hours,schedule_days) VALUES(?,?,?,?,?,?,?)",
+                (final_slug, title, int(bool(enabled)), tz or "Europe/Kyiv", now, str(schedule_hours or "9"), "1"),  # новые наборы — раз в неделю, по понедельникам
             )
             pack_id = cur.lastrowid
         extra = {}
@@ -475,13 +483,15 @@ class KitStore:
 
     def bulk_packs(self, action: str, ids: list[int] | None = None) -> int:
         """enable / disable наборов; clear_errors — стереть отметки и записи об ошибках (новый сбор покажет актуальные)."""
-        if action not in ("enable", "disable", "clear_errors", "hide_errors", "show_errors"):
+        if action not in ("enable", "disable", "clear_errors", "hide_errors", "show_errors", "weekly"):
             raise ValueError("Неизвестное действие")
         packs = [p["id"] for p in self.list_packs() if ids is None or p["id"] in {int(i) for i in ids}]
         if not packs:
             return 0
         marks = ",".join("?" for _ in packs)
         with self.write() as db:
+            if action == "weekly":  # «обновлять только по понедельникам в 9:00» (отдельные наборы потом можно вернуть на каждый день)
+                return db.execute(f"UPDATE packs SET schedule_days='1', schedule_hours='9' WHERE id IN ({marks})", packs).rowcount
             if action in ("hide_errors", "show_errors"):
                 changed = db.execute(f"UPDATE sources SET hide_errors=? WHERE pack_id IN ({marks})", (int(action == "hide_errors"), *packs)).rowcount
                 if action == "hide_errors":  # скрыли — красное сразу убираем, новый сбор его уже не вернёт
@@ -497,8 +507,53 @@ class KitStore:
 
     def delete_source(self, source_id: int) -> bool:
         with self.write() as db:
+            row = db.execute("SELECT pack_id, name, provider_key FROM sources WHERE id=?", (source_id,)).fetchone()
             cur = db.execute("DELETE FROM sources WHERE id=?", (source_id,))
+            if row and row["provider_key"]:  # запоминаем: при новом импорте этот источник не создаём заново
+                db.execute("INSERT OR REPLACE INTO removed_sources(pack_id, provider_key, name, removed_at) VALUES(?,?,?,?)",
+                           (row["pack_id"], row["provider_key"], row["name"] or row["provider_key"], time()))
             return cur.rowcount > 0
+
+    def removed_keys(self, pack_id: int) -> set[str]:
+        return {r["provider_key"] for r in self.all("SELECT provider_key FROM removed_sources WHERE pack_id=?", (pack_id,))}
+
+    def list_removed(self) -> list[dict]:
+        return self.all("""SELECT r.pack_id, r.provider_key, r.name, r.removed_at, p.title AS pack_title
+                           FROM removed_sources r JOIN packs p ON p.id=r.pack_id ORDER BY r.removed_at DESC""")
+
+    def unremove_source(self, pack_id: int, provider_key: str) -> bool:
+        with self.write() as db:
+            return db.execute("DELETE FROM removed_sources WHERE pack_id=? AND provider_key=?", (pack_id, provider_key)).rowcount > 0
+
+    def error_journal(self) -> list[dict]:
+        """Что плохо собирается: по каждому набору — источники с ошибкой и сводка ошибок последнего сбора."""
+        out = []
+        for pack in self.list_packs():
+            bad = []
+            for src in self.list_sources(pack["id"]):
+                if src.get("last_ok") == 0 or src.get("last_error"):
+                    n = (self.one("SELECT COUNT(*) AS n FROM channels WHERE source_id=?", (src["id"],)) or {"n": 0})["n"]
+                    bad.append({"id": src["id"], "name": src["name"], "kind": src["kind"], "error": src.get("last_error") or "не собрался",
+                                "browser": str(src.get("last_error") or "").startswith("unsupported: browser"),
+                                "enabled": bool(src["enabled"]), "hidden": bool(src.get("hide_errors")),
+                                "last_run_at": src.get("last_run_at"), "channels": n})
+            run = self.one("SELECT id, started_at, finished_at, ok, errors_json FROM runs WHERE pack_id=? AND finished_at IS NOT NULL ORDER BY started_at DESC LIMIT 1", (pack["id"],))
+            groups = {}
+            if run:
+                try:
+                    errs = json.loads(run["errors_json"] or "[]")
+                except Exception:  # noqa: BLE001
+                    errs = []
+                for e in errs:
+                    if e.get("muted"):
+                        continue
+                    g = groups.setdefault(e.get("source") or "—", {"source": e.get("source") or "—", "count": 0, "sample": ""})
+                    g["count"] += 1
+                    g["sample"] = g["sample"] or " · ".join(x for x in (e.get("channel"), e.get("error")) if x)[:200]
+            if bad or groups:
+                out.append({"pack_id": pack["id"], "pack": pack["title"], "enabled": bool(pack["enabled"]),
+                            "last_build_at": pack.get("last_build_at"), "sources": bad, "run_errors": list(groups.values())})
+        return out
 
     # ---------- каналы (channels) ----------
     def unique_channel_slug(self, pack_id: int, name_or_slug: str, exclude_id: int | None = None, db=None) -> str:

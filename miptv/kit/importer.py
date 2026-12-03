@@ -175,6 +175,7 @@ def import_directory(store: KitStore, directory: str | Path, title: str | None =
     db_path = root / "epg.db"
     channels_added = 0
     sources_map: dict[str, dict] = {}
+    removed = store.removed_keys(pack["id"])
     existing_sources = {s["provider_key"]: s for s in store.list_sources(pack["id"]) if s["kind"] == "kit" and s["provider_key"]}
 
     if db_path.is_file():
@@ -194,7 +195,7 @@ def import_directory(store: KitStore, directory: str | Path, title: str | None =
                 ).fetchall()
                 for pos, r in enumerate(rows):
                     prov_key = (r["provider"] or "").strip()
-                    if not prov_key:
+                    if not prov_key or prov_key in removed:  # удалённый вами источник заново не создаём
                         continue
                     regmap = _stored_region_map(store, prov_key)
                     reg_num = regmap.get(str(r["id_region"]), str(r["id_region"] or "1"))

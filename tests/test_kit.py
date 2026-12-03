@@ -263,6 +263,7 @@ def test_collect_xmltv_retries_pruning_and_atomic_replace(tmp_path):
 def test_kit_service_scheduler_and_lock(tmp_path):
     svc = KitService(tmp_path, min_interval=0.0)
     pack = svc.store.create_pack("S", slug="sched", tz="UTC", schedule_hours="9")
+    svc.store.update_pack(pack["id"], schedule_days="")  # каждый день
     # 09:05 UTC -> должен запуститься 1 раз; повторный tick в 09:10 не запускает
     t1 = datetime(2026, 12, 2, 9, 5, tzinfo=timezone.utc).timestamp()
     svc.store.update_pack(pack["id"], last_build_at=t1 - 7200)
@@ -429,11 +430,11 @@ def test_schedule_days_and_pack_slot():
     assert datetime.fromtimestamp(slot, timezone.utc).strftime("%Y-%m-%d %H") == "2026-12-02 09"
 
 
-def test_scheduler_runs_one_pack_at_a_time(tmp_path):
+def test_scheduler_runs_four_packs_at_a_time(tmp_path):
     svc = KitService(tmp_path)
-    a = svc.store.create_pack("A", tz="UTC", schedule_hours="9")
-    b = svc.store.create_pack("B", tz="UTC", schedule_hours="9")
-    gate = __import__("threading").Event()
+    packs = [svc.store.create_pack(f"P{n}", tz="UTC", schedule_hours="9") for n in range(6)]
+    for p in packs:
+        svc.store.update_pack(p["id"], schedule_days="")
     calls = []
 
     def fake_build(pack_id, days=7, background=True, scheduled=False):
@@ -446,13 +447,31 @@ def test_scheduler_runs_one_pack_at_a_time(tmp_path):
 
     svc.start_pack_build = fake_build
     t = datetime(2026, 12, 2, 9, 5, tzinfo=timezone.utc).timestamp()
-    assert svc.tick(now=t) == [a["id"]]
-    assert svc.tick(now=t + 60) == []  # A ещё собирается — B ждёт
-    svc._active_packs.clear()
-    svc.store.update_pack(a["id"], last_build_at=t + 100, last_build_ok=True)
-    assert svc.tick(now=t + 120) == [b["id"]]
-    assert calls == [a["id"], b["id"]]
-    gate.set()
+    assert len(svc.tick(now=t)) == 4          # сразу 4
+    assert svc.tick(now=t + 60) == []         # все 4 ещё идут — остальные ждут
+    first = list(svc._active_packs)[0]
+    svc._active_packs.discard(first)          # один закончился
+    svc.store.update_pack(first, last_build_at=t + 100, last_build_ok=True)
+    assert len(svc.tick(now=t + 120)) == 1    # освободилось место — стартует следующий
+    assert len(calls) == 5
+
+
+def test_new_pack_is_weekly_monday_and_removed_source_not_restored(tmp_path):
+    from miptv.kit.store import KitStore
+    store = KitStore(tmp_path / "k.db")
+    pack = store.create_pack("W", tz="UTC")
+    assert pack["schedule_days"] == "1"
+    src = store.create_source(pack["id"], name="old.site", kind="kit", provider_key="oldsite", config={})
+    assert store.delete_source(src["id"])
+    assert "oldsite" in store.removed_keys(pack["id"])
+    assert store.list_removed()[0]["provider_key"] == "oldsite"
+    assert store.unremove_source(pack["id"], "oldsite")
+    store.create_source(pack["id"], name="bad", kind="kit", provider_key="bad", config={})
+    s2 = store.list_sources(pack["id"])[0]
+    store.update_source(s2["id"], last_ok=0, last_error="HTTP 400")
+    j = store.error_journal()
+    assert j and j[0]["sources"][0]["error"] == "HTTP 400"
+    assert store.bulk_packs("weekly") == 1
 
 
 def test_empty_channel_is_reported(tmp_path):
