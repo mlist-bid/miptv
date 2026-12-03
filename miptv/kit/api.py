@@ -209,13 +209,13 @@ class BulkSources(BaseModel):
 
 
 class BulkPacks(BaseModel):
-    action: Literal["enable", "disable", "clear_errors"]
+    action: Literal["enable", "disable", "clear_errors", "hide_errors", "show_errors"]
     ids: list[int] | None = Field(default=None, max_length=2000)
 
 
 class BatchBuild(BaseModel):
     ids: list[int] | None = Field(default=None, max_length=2000)
-    parallel: int = Field(default=3, ge=1, le=5)
+    parallel: int = Field(default=4, ge=1, le=5)
 
 
 class CatalogAdd(BaseModel):
@@ -337,6 +337,8 @@ def kit_router(services, require):
             } if r else None
             if p.get("last_build_ok") == 0 and r and not shown and hidden:
                 p["last_build_ok"] = 1  # остались только ошибки источников, которые вы скрыли
+            srcs = store.list_sources(p["id"])
+            p["errors_hidden"] = bool(srcs) and all(x.get("hide_errors") for x in srcs)
             p["new_channels"] = sum(
                 (store.one("SELECT COUNT(*) AS n FROM catalog WHERE source_id=? AND is_new=1", (s["id"],)) or {"n": 0})["n"]
                 for s in store.list_sources(p["id"]))

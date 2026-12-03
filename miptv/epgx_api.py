@@ -33,6 +33,10 @@ class SourceInput(BaseModel):
     enabled: bool
 
 
+class BulkInput(BaseModel):
+    enabled: bool
+
+
 class RunInput(BaseModel):
     id: str | None = Field(default=None, max_length=64)
 
@@ -83,6 +87,12 @@ def epgx_router(services, require):
         except ValueError as error:
             raise HTTPException(422, str(error)) from None
         return epgx.summary(base_url(cfg, request))
+
+    @router.post("/sources/bulk")
+    def bulk(body: BulkInput, request: Request):
+        """Включить или выключить сразу все источники (включаются только те, у кого есть исходный файл)."""
+        changed = epgx.set_enabled_many(body.enabled)
+        return {**epgx.summary(base_url(cfg, request)), "changed": changed}
 
     @router.post("/run")
     def run(body: RunInput, request: Request):

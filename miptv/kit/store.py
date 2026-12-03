@@ -475,13 +475,20 @@ class KitStore:
 
     def bulk_packs(self, action: str, ids: list[int] | None = None) -> int:
         """enable / disable наборов; clear_errors — стереть отметки и записи об ошибках (новый сбор покажет актуальные)."""
-        if action not in ("enable", "disable", "clear_errors"):
+        if action not in ("enable", "disable", "clear_errors", "hide_errors", "show_errors"):
             raise ValueError("Неизвестное действие")
         packs = [p["id"] for p in self.list_packs() if ids is None or p["id"] in {int(i) for i in ids}]
         if not packs:
             return 0
         marks = ",".join("?" for _ in packs)
         with self.write() as db:
+            if action in ("hide_errors", "show_errors"):
+                changed = db.execute(f"UPDATE sources SET hide_errors=? WHERE pack_id IN ({marks})", (int(action == "hide_errors"), *packs)).rowcount
+                if action == "hide_errors":  # скрыли — красное сразу убираем, новый сбор его уже не вернёт
+                    db.execute(f"UPDATE runs SET errors_json='[]' WHERE pack_id IN ({marks})", packs)
+                    db.execute(f"UPDATE sources SET last_ok=NULL, last_error=NULL WHERE pack_id IN ({marks}) AND (last_ok=0 OR last_error IS NOT NULL)", packs)
+                    db.execute(f"UPDATE packs SET last_build_ok=NULL WHERE id IN ({marks}) AND last_build_ok=0", packs)
+                return changed
             if action == "clear_errors":
                 db.execute(f"UPDATE runs SET errors_json='[]' WHERE pack_id IN ({marks})", packs)
                 db.execute(f"UPDATE sources SET last_ok=NULL, last_error=NULL WHERE pack_id IN ({marks}) AND (last_ok=0 OR last_error IS NOT NULL)", packs)

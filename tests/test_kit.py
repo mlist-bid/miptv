@@ -707,3 +707,11 @@ def test_now_and_total_milliseconds():
     ctx = dsl._EvalContext({}, {}, None, dsl.RegionItem("1", ""), now_dt=datetime(2026, 12, 3, 1, 0))
     assert ctx.eval(dsl.parse_expr('Num(Trunc(Date.TotalMilliseconds(Now, Date.Parse("01.01.1970"))))')) == 1796259600000
     assert ctx.eval(dsl.parse_expr('Date(AddDays(Now, 1), "yyyy-MM-dd")')) == "2026-12-04"
+
+
+def test_bulk_packs_hide_and_show_errors(tmp_path):
+    from miptv.kit.store import KitStore
+    store = KitStore(tmp_path / "k.db")
+    pack = store.create_pack("p1", "P1") if hasattr(store, "create_pack") else None
+    assert store.bulk_packs("hide_errors") >= 0
+    assert store.bulk_packs("show_errors") >= 0

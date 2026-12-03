@@ -205,11 +205,35 @@ async function epgxView() {
     paint();
     watch();
   });
+  const bulk = (enabled) => action(enabled ? 'Включить все' : 'Выключить все', async () => {
+    data = await api('/epgx/sources/bulk', 'POST', {enabled});
+    tell(enabled ? 'Включены все источники, у которых есть исходный файл: нарезка начнётся сама' : 'Все источники выключены');
+    paint();
+    if (data.running || enabled) watch();
+  });
+  const clock = t => new Date(t * 1000).toLocaleTimeString('ru-RU', {hour: '2-digit', minute: '2-digit'});
+  function statusBox() {
+    const pi = data.progress_info;
+    if (data.running) {
+      const pct = pi ? pi.percent : 0;
+      const eta = pi && pi.eta_at ? ' · закончит примерно в ' + clock(pi.eta_at) : ' · время окончания появится через минуту';
+      return el('div', {className: 'stack'},
+        statusLine('wait', '⏳ Режется: ' + (pi ? pi.name : data.progress) + ' — ' + pct.toFixed(0) + '%' + eta),
+        el('progress', {value: pct, max: 100}),
+        pi && pi.phase ? muted(pi.phase) : null);
+    }
+    const on = data.sources.filter(r => r.enabled).length;
+    const waiting = data.sources.filter(r => r.enabled && !r.meta).length;
+    return statusLine(on ? 'done' : 'late',
+      on ? `Сейчас ничего не режется: все ${on} включённых источников актуальны` + (waiting ? ` (ещё не нарезано: ${waiting})` : '') + '. Сама начнёт, когда обновится исходный файл (IPTVX — в 9:00 и 18:00 по панели, ближайшая проверка около ' + clock(data.next_slot) + ').'
+        : 'Ни один источник не включён — нарезать нечего. Нажмите «Включить все» или включите нужные.');
+  }
   function paint() {
     const rows = data.sources.map(r => {
       const m = r.meta;
+      const mine = data.running && data.progress_info && data.progress_info.id === r.id;
       return [el('div', {}, el('strong', {}, r.name), el('div', {className: 'muted'}, el('code', {}, r.id))),
-        r.enabled ? ok('включён') : 'выключен',
+        mine ? el('span', {}, 'режется ' + data.progress_info.percent.toFixed(0) + '%') : r.enabled ? ok('включён') : 'выключен',
         r.source_exists ? stamp(r.source_at) + ' · ' + bytes(r.source_size) : bad('файла нет'),
         m ? stamp(m.updated) + ' · каналов ' + num(m.channels) + ' · передач ' + num(m.programmes) + ' · ' + m.seconds + ' с' : '—',
         m ? 'файл канала: ' + bytes(m.file_gz_avg) + ' (макс ' + bytes(m.file_gz_max) + ') gz; всего ' + bytes(m.bytes_gz) : '—',
@@ -217,12 +241,13 @@ async function epgxView() {
         bar(toggle(r), r.source_exists ? cut(r) : '', r.urls ? el('a', {href: r.urls.view, target: '_blank', rel: 'noopener', className: 'button'}, 'Смотреть') : '')];
     });
     holder.replaceChildren(
-      data.running ? statusLine('wait', 'Идёт нарезка: ' + data.progress) : statusLine('done', '✓ Нарезка не идёт'),
+      bar(bulk(true), bulk(false)),
+      statusBox(),
       card(el('h2', {}, 'Адреса для плеера'), table(['Что', 'Адрес'], [
         ['Список источников (index.json)', urlCell(data.urls.index)], ['Сайт просмотра', urlCell(data.urls.view)],
         ['Канал источника', el('code', {}, '<панель>/epgx/<источник>/channels.json'), ],
         ['Программа канала', el('code', {}, '<панель>/epgx/<источник>/epg/<id канала>.json')]])),
-      card(el('h2', {}, 'Источники'), table(['Источник', 'Статус', 'Исходный файл', 'Нарезка', 'Размеры', 'Ошибка', ''], rows)),
+      card(el('h2', {}, 'Источники (галочки включения — кнопка «Включить»/«Выключить» в строке)'), table(['Источник', 'Статус', 'Исходный файл', 'Нарезка', 'Размеры', 'Ошибка', ''], rows)),
       card(el('h2', {}, 'Когда нарезается'), el('ul', {}, data.rules.map(t => el('li', {}, t)))));
   }
   function watch() {

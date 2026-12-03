@@ -295,7 +295,7 @@ async function packsListView() {
         lr?.hidden_errors ? el('div', {className: 'muted'}, 'Скрытых ошибок источников: ' + lr.hidden_errors) : null,
         el('div', {className: 'bar'},
           p.new_channels ? el('span', {className: 'badge kit-chip new'}, 'NEW на сайтах: ' + p.new_channels) : null,
-          !p.running && (p.last_build_ok === 0 || lr?.errors) ? action('Причина ошибки', () => showReason(p)) : null)),
+          !p.running && !p.errors_hidden && (p.last_build_ok === 0 || lr?.errors) ? action('Причина ошибки', () => showReason(p)) : null)),
       el('div', {className: 'kit-actions'},
         action('Собрать', async () => {
           await api('/kit/packs/' + p.id + '/build', 'POST');
@@ -303,6 +303,11 @@ async function packsListView() {
           await refresh();
         }, true),
         el('a', {href: '#epg/kit/' + p.id, className: 'button'}, 'Открыть'),
+        action(p.errors_hidden ? 'Показать ошибки' : 'Скрыть ошибки', async () => {
+          await api('/kit/packs/bulk', 'POST', {action: p.errors_hidden ? 'show_errors' : 'hide_errors', ids: [p.id]});
+          tell(p.errors_hidden ? 'Ошибки набора снова показываются' : 'Ошибки набора скрыты (сбор идёт как раньше)');
+          await refresh();
+        }),
         action('Новые каналы', async () => {
           const r = await api('/kit/packs/' + p.id + '/catalog/scan', 'POST');
           tell(`Сайты отдали каналов: ${r.total}, новых: ${r.new}` + (r.failed ? `, не открылось источников: ${r.failed} (${r.problems.join('; ')})` : ''), !!r.failed);
@@ -401,9 +406,19 @@ async function packsListView() {
         action('Включить все наборы', () => bulkPacks('enable', 'Включено наборов')),
         action('Выключить все наборы', async () => { if (confirm('Выключить ВСЕ наборы? Автосбор по расписанию перестанет идти.')) await bulkPacks('disable', 'Выключено наборов'); }),
         action('Сбросить ошибки', () => bulkPacks('clear_errors', 'Ошибки сброшены у наборов')),
-        action('Собрать все включённые (по 3)', async () => {
-          if (!confirm('Собрать все включённые наборы? Идут по очереди, до 3 одновременно. Нагрузка на сервер заметная — не запускайте ночью.')) return;
-          data = {...data, batch: await api('/kit/batch/build', 'POST', {parallel: 3})};
+        action('Скрыть ошибки у всех наборов', () => bulkPacks('hide_errors', 'Ошибки скрыты у наборов')),
+        action('Показывать ошибки у всех', () => bulkPacks('show_errors', 'Ошибки снова показываются у наборов'))),
+      bar(
+        action('Включить все и собрать (по 4)', async () => {
+          if (!confirm('Включить ВСЕ наборы и собрать их по очереди, по 4 одновременно? Нагрузка на сервер заметная — не запускайте ночью.')) return;
+          await api('/kit/packs/bulk', 'POST', {action: 'enable'});
+          data = {...data, batch: await api('/kit/batch/build', 'POST', {parallel: 4})};
+          data = {...data, ...(await api('/kit/packs'))};
+          paintBatch(); paint();
+        }, true),
+        action('Собрать все включённые (по 4)', async () => {
+          if (!confirm('Собрать все включённые наборы? Идут по очереди, по 4 одновременно. Нагрузка на сервер заметная — не запускайте ночью.')) return;
+          data = {...data, batch: await api('/kit/batch/build', 'POST', {parallel: 4})};
           paintBatch();
           paint();
         }, true),
@@ -447,7 +462,7 @@ function howItWorks(open) {
       el('ul', {},
         li(el('strong', {}, 'Собрать сейчас'), ' — собрать весь набор прямо сейчас (вверху страницы набора). Идёт по очереди, с паузами между запросами, чтобы не нагружать сайты и «Эфир».'),
         li(el('strong', {}, 'Собрать источник'), ' (вкладка «Источники») — пересобрать только этот источник, остальные источники набора не трогаются; готовый файл набора обновится. Ошибка пишется рядом.'),
-        li(el('strong', {}, 'Включить/выключить все, Сбросить ошибки'), ' — массовые кнопки на странице «EPG KIT» (все наборы) и на вкладке «Источники» (все источники набора). «Собрать все включённые (по 3)» — наборы идут по очереди, до 3 одновременно.'),
+        li(el('strong', {}, 'Включить/выключить все, Сбросить ошибки'), ' — массовые кнопки на странице «EPG KIT» (все наборы) и на вкладке «Источники» (все источники набора). «Собрать все включённые (по 4)» и «Включить все и собрать (по 4)» — наборы идут по очереди, по 4 одновременно (как только один закончился, стартует следующий). «Скрыть ошибки» рядом с «Собрать» убирает красное у набора.'),
         li(el('strong', {}, 'Каналы с сайта'), ' — подтянуть с сайта весь список его каналов и добавить новые в набор (так находятся новые каналы). Уже добавленные не дублируются.'),
         li(el('strong', {}, 'Ежедневное обновление'), ' — «Настройки набора» → «Час автосбора» (например 9 или 4,16) и галка «Включён автосбор по расписанию» → «Сохранить». Раз в сутки панель сама пересоберёт набор в этот час.'),
         li('Каналы красным — у них нет программы или она короче 3 суток; «Показать только красные» (вкладка «Каналы»).')),

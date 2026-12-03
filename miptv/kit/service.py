@@ -184,8 +184,8 @@ class KitService:
         with self._lock:
             return dict(self._batch)
 
-    def start_batch(self, pack_ids: list[int] | None = None, parallel: int = 3) -> bool:
-        """Собирает наборы по очереди, но не больше `parallel` одновременно (по умолчанию 3). False — пачка уже идёт."""
+    def start_batch(self, pack_ids: list[int] | None = None, parallel: int = 4) -> bool:
+        """Собирает наборы по очереди, но не больше `parallel` одновременно (по умолчанию 4). False — пачка уже идёт."""
         parallel = max(1, min(int(parallel), 5))
         with self._lock:
             if self._batch.get("running"):

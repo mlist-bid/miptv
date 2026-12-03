@@ -77,7 +77,7 @@ def dump_gz(path, payload):
     return len(raw), len(packed)
 
 
-def slice_source(source_path, target, throttle=0.0):
+def slice_source(source_path, target, throttle=0.0, progress=None):
     """Нарезает один XMLTV-файл в папку target. Возвращает словарь с цифрами и замерами."""
     started = time()
     target.mkdir(parents=True)
@@ -88,8 +88,15 @@ def slice_source(source_path, target, throttle=0.0):
     database.execute("PRAGMA synchronous=OFF")
     database.execute("CREATE TABLE p(c TEXT, t INTEGER, e INTEGER, n TEXT, d TEXT)")
     channels, order, rows, programmes, skipped = {}, [], [], 0, 0
+    total_bytes = Path(source_path).stat().st_size
+    raw_file = open(source_path, "rb")
+
+    def report(done, phase):
+        if progress:
+            progress(done, phase)
 
     def flush():
+        report(raw_file.tell() / max(total_bytes, 1) * 0.65, "чтение исходного файла")
         if rows:
             database.executemany("INSERT INTO p VALUES(?,?,?,?,?)", rows)
             rows.clear()
@@ -97,7 +104,8 @@ def slice_source(source_path, target, throttle=0.0):
                 sleep(throttle)
 
     try:
-        with open_source(source_path) as stream:
+        stream = gzip.GzipFile(fileobj=raw_file) if str(source_path).endswith(".gz") else raw_file
+        if True:
             for _, node in ET.iterparse(stream, events=("end",)):
                 if node.tag == "channel":
                     cid = node.get("id") or ""
@@ -130,7 +138,9 @@ def slice_source(source_path, target, throttle=0.0):
                 channels[cid] = {"id": cid, "names": [cid], "icon": ""}
                 order.append(cid)
         sizes_raw, sizes_gz, listing = [], [], []
-        for cid in order:
+        for number, cid in enumerate(order):
+            if number % 50 == 0:
+                report(0.65 + 0.35 * number / max(len(order), 1), "запись файлов каналов")
             data, last, seen = [], 0, None
             for begin, end, name, desc in database.execute("SELECT t,e,n,d FROM p WHERE c=? ORDER BY t,e", (cid,)):
                 if begin == seen:
@@ -147,8 +157,10 @@ def slice_source(source_path, target, throttle=0.0):
         updated = int(time())
         dump_gz(target / "channels.json.gz", {"updated": updated, "channels": listing})
     finally:
+        raw_file.close()
         database.close()
         work.unlink(missing_ok=True)
+    report(1.0, "готово")
     count = len(order)
     meta = {"updated": updated, "channels": count, "programmes": programmes, "skipped": skipped,
             "with_programme": sum(1 for item in listing if item["last"]), "seconds": round(time() - started, 1),
@@ -165,7 +177,7 @@ class Epgx:
         self.config, self.directory, self.sources = config, Path(directory), sources
         self.directory.mkdir(parents=True, exist_ok=True)
         self.lock, self.run_lock, self.swap_lock = threading.RLock(), threading.Lock(), threading.Lock()
-        self.running, self.progress = False, ""
+        self.running, self.progress, self.progress_info = False, "", None
         self.state_path = self.directory / "state.json"
         try:
             self.state = json.loads(self.state_path.read_text(encoding="utf-8"))
@@ -205,7 +217,7 @@ class Epgx:
             return None
 
     # ---------- нарезка ----------
-    def build(self, source, throttle=0.02):
+    def build(self, source, throttle=0.02, share=(0.0, 1.0)):
         """Нарезает один источник и атомарно подменяет папку. Прежние файлы при ошибке остаются."""
         source_id = source["id"]
         live, fresh, old = self.directory / source_id, self.directory / (source_id + ".new"), self.directory / (source_id + ".old")
@@ -213,7 +225,17 @@ class Epgx:
             shutil.rmtree(folder, ignore_errors=True)
         stamp = Path(source["path"]).stat()
         try:
-            meta = slice_source(source["path"], fresh, throttle)
+            started = time()
+
+            def progress(done, phase):
+                fraction = share[0] + (share[1] - share[0]) * done
+                eta = None
+                if done > 0.03:
+                    eta = time() + (time() - started) * (1 - done) / done
+                self.progress_info = {"id": source_id, "name": source["name"], "percent": round(fraction * 100, 1),
+                                      "phase": phase, "started": started, "eta_at": eta}
+
+            meta = slice_source(source["path"], fresh, throttle, progress)
             meta.update(src_mtime=stamp.st_mtime, src_size=stamp.st_size, src_name=source["name"])
             (fresh / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
             with self.swap_lock:
@@ -226,6 +248,19 @@ class Epgx:
             raise
         self.cache.clear()
         return meta
+
+    def set_enabled_many(self, value, ids=None):
+        count = 0
+        for source in self.sources():
+            if ids is not None and source["id"] not in ids:
+                continue
+            if value and not Path(source["path"]).is_file():
+                continue
+            with self.lock:
+                self.entry(source["id"])["enabled"] = bool(value)
+            count += 1
+        self.save_state()
+        return count
 
     def run(self, only=None, force=False, scheduled=False):
         """Запуск в фоне: все включённые источники (или один). False — уже идёт."""
@@ -264,7 +299,7 @@ class Epgx:
             for index, source in enumerate(jobs):
                 self.progress = f"{index + 1}/{len(jobs)}: {source['id']}"
                 try:
-                    meta = self.build(source)
+                    meta = self.build(source, share=(index / len(jobs), (index + 1) / len(jobs)))
                     with self.lock:
                         entry = self.entry(source["id"])
                         entry.update(at=time(), error=None, scheduled=scheduled)
@@ -276,7 +311,7 @@ class Epgx:
                 self.save_state()
                 sleep(2)
         finally:
-            self.running, self.progress = False, ""
+            self.running, self.progress, self.progress_info = False, "", None
             self.run_lock.release()
 
     def tick(self, now=None):
@@ -300,9 +335,13 @@ class Epgx:
                          "error": entry.get("error"), "error_at": entry.get("error_at"),
                          "urls": {"channels": f"{base}/epgx/{source['id']}/channels.json",
                                   "view": f"{base}/epgx/view/{source['id']}/"} if meta else None})
-        return {"running": self.running, "progress": self.progress, "sources": rows,
+        from .extepg import next_slot
+        zone_name = self.config.get("EPG_TIMEZONE", "Europe/Berlin")
+        return {"running": self.running, "progress": self.progress, "progress_info": self.progress_info,
+                "next_slot": next_slot(time(), zone_name), "timezone": zone_name, "sources": rows,
                 "urls": {"index": f"{base}/epgx/index.json", "view": f"{base}/epgx/view/"},
-                "rules": ["после каждого обновления файла источника (IPTVX — в 9:00 и 18:00 по времени панели) — не чаще раза в час",
+                "rules": ["каждый день сама: у каждого ВКЛЮЧЁННОГО источника нарезка запускается после того, как обновился его файл (IPTVX панель скачивает в 9:00 и 18:00 по времени панели), не чаще раза в час",
+                          "наборы EPG KIT — после их сбора по расписанию набора; «own» — после пересборки EPG панели",
                           "вручную кнопкой «Нарезать сейчас»", "нарезка идёт с низким приоритетом и не трогает исходные файлы"]}
 
     def index(self):
