@@ -1,10 +1,13 @@
 from contextlib import asynccontextmanager
 import json
+import re
 from pathlib import Path
 from threading import Event, Thread
 
 from .epgauto import AutoUpdate
 from .extepg import ExtEpg
+from .epgx import FIXED as EPGX_FIXED, Epgx
+from .epgx_api import epgx_router, public_routes as epgx_public
 from .extepg_api import extepg_router, public_routes as extepg_public
 from .health import Health
 from .health_api import health_router
@@ -67,6 +70,7 @@ class Services:
         self.epg = EpgSnapshot(self.db, cfg.root / "data/epg")
         self.extepg = ExtEpg(cfg, cfg.root / "data/extepg")
         self.kit = KitService(cfg.root)
+        self.epgx = Epgx(cfg, cfg.root / "data/epgx", self.epgx_sources)
         self.health = Health(self.db, cfg, self.engine)
         self.viewers = Viewers(self.db)
         self.importer = Importer(self.db)
@@ -76,6 +80,22 @@ class Services:
         self.sessions, self.subscribers = Sessions(self.db), Subscribers(self.db, cfg, self.playlists)
         self.stalker = Stalker(cfg, self.db)
         self.linking = Linking(self.db, cfg, self.subscribers, self.stalker, self.playlists)
+
+    def epgx_sources(self):
+        """Файлы XMLTV, которые можно нарезать для плеера: общий EPG панели, внешние EPG и наборы EPG KIT."""
+        out = [{"id": "own", "name": "Наши телеканалы (общий EPG панели)", "path": self.epg.path("all", True)}]
+        for key, name, (group, file) in EPGX_FIXED:
+            out.append({"id": key, "name": name, "path": self.extepg.path(group, file)})
+        try:
+            for file in sorted(self.kit.out_dir.glob("*.xml.gz")):
+                slug = file.name[:-7]
+                key = "kit-" + re.sub(r"[^a-z0-9-]+", "-", slug.lower()).strip("-")
+                if key != "kit-":
+                    out.append({"id": key, "name": "EPG KIT: " + slug, "path": file})
+        except OSError:
+            pass
+        return out
+
 
 
 EPG_MAX_AGE = 900  # секунд: не реже раза в 15 минут EPG пересобирается, даже если событий не было
@@ -159,6 +179,14 @@ def create_app(root="/opt/miptv", services=None):
                 except Exception as exc:
                     LOG.error("Сбой планировщика EPG KIT (%s)", type(exc).__name__)
 
+        def epgx_tick():
+            # раз в минуту: у включённого источника появился новый файл — нарезать для плеера (/epgx), с низким приоритетом
+            while not finished.wait(60):
+                try:
+                    s.epgx.tick()
+                except Exception as exc:
+                    LOG.error("Сбой нарезки EPG для плеера (%s)", type(exc).__name__)
+
         def health_samples():
             # раз в 30 секунд: нагрузка «Оператора», связь со «Сталкером», сколько каналов стоит — чтобы ночные сбои объяснялись цифрами
             while not finished.wait(30):
@@ -216,6 +244,7 @@ def create_app(root="/opt/miptv", services=None):
             autoupdater.start()
             Thread(target=external_epg, daemon=True, name="extepg-tick").start()
             Thread(target=kit_tick, daemon=True, name="kit-tick").start()
+            Thread(target=epgx_tick, daemon=True, name="epgx-tick").start()
             Thread(target=health_samples, daemon=True, name="health-samples").start()
             sampler.start()
             Thread(target=app_versions, daemon=True, name="app-versions").start()
@@ -245,6 +274,8 @@ def create_app(root="/opt/miptv", services=None):
     app.include_router(extepg_router(s, require_admin))
     app.include_router(health_router(s, require_admin))
     app.include_router(extepg_public(s))
+    app.include_router(epgx_router(s, require_admin))
+    app.include_router(epgx_public(s))
     app.include_router(kit_router(s, require_admin))
     app.include_router(kit_public_routes(s))
     app.include_router(live_routes(s.config, require_admin, s.viewers))
@@ -259,8 +290,9 @@ def create_app(root="/opt/miptv", services=None):
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
         preview_sources = " https: http:" if path in {"/admin", "/admin/", "/admin/player"} else ""
+        pictures = "'self' data: https: http:" if path.startswith("/epgx/view") else "'self' data:"
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src " + pictures + "; "
             f"media-src 'self' blob:{preview_sources}; connect-src 'self'{preview_sources}; "
             "worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
         )

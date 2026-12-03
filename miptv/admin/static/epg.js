@@ -190,6 +190,56 @@ async function iptvxView() {
   dispose: () => clearInterval(timer)};
 }
 
+// ---------- EPG для плеера: нарезка на маленькие файлы (/epgx) ----------
+async function epgxView() {
+  let data = await api('/epgx/state');
+  const holder = el('div', {className: 'stack'});
+  let timer = null;
+  const toggle = row => action(row.enabled ? 'Выключить' : 'Включить', async () => {
+    data = await api('/epgx/source', 'PUT', {id: row.id, enabled: !row.enabled});
+    paint();
+  });
+  const cut = row => action(row.meta ? 'Нарезать сейчас' : 'Нарезать', async () => {
+    data = await api('/epgx/run', 'POST', {id: row.id});
+    tell('Нарезаю в фоне с низким приоритетом');
+    paint();
+    watch();
+  });
+  function paint() {
+    const rows = data.sources.map(r => {
+      const m = r.meta;
+      return [el('div', {}, el('strong', {}, r.name), el('div', {className: 'muted'}, el('code', {}, r.id))),
+        r.enabled ? ok('включён') : 'выключен',
+        r.source_exists ? stamp(r.source_at) + ' · ' + bytes(r.source_size) : bad('файла нет'),
+        m ? stamp(m.updated) + ' · каналов ' + num(m.channels) + ' · передач ' + num(m.programmes) + ' · ' + m.seconds + ' с' : '—',
+        m ? 'файл канала: ' + bytes(m.file_gz_avg) + ' (макс ' + bytes(m.file_gz_max) + ') gz; всего ' + bytes(m.bytes_gz) : '—',
+        r.error ? bad(r.error) : '',
+        bar(toggle(r), r.source_exists ? cut(r) : '', r.urls ? el('a', {href: r.urls.view, target: '_blank', rel: 'noopener', className: 'button'}, 'Смотреть') : '')];
+    });
+    holder.replaceChildren(
+      data.running ? statusLine('wait', 'Идёт нарезка: ' + data.progress) : statusLine('done', '✓ Нарезка не идёт'),
+      card(el('h2', {}, 'Адреса для плеера'), table(['Что', 'Адрес'], [
+        ['Список источников (index.json)', urlCell(data.urls.index)], ['Сайт просмотра', urlCell(data.urls.view)],
+        ['Канал источника', el('code', {}, '<панель>/epgx/<источник>/channels.json'), ],
+        ['Программа канала', el('code', {}, '<панель>/epgx/<источник>/epg/<id канала>.json')]])),
+      card(el('h2', {}, 'Источники'), table(['Источник', 'Статус', 'Исходный файл', 'Нарезка', 'Размеры', 'Ошибка', ''], rows)),
+      card(el('h2', {}, 'Когда нарезается'), el('ul', {}, data.rules.map(t => el('li', {}, t)))));
+  }
+  function watch() {
+    clearInterval(timer);
+    timer = setInterval(async () => {
+      try { data = await api('/epgx/state'); } catch { return; }
+      if (!data.running) clearInterval(timer);
+      paint();
+    }, 3000);
+  }
+  paint();
+  if (data.running) watch();
+  return {node: el('div', {className: 'stack'}, heading('EPG для плеера (папки с маленькими файлами)'),
+    muted('Исходные EPG режутся на файлы по каналам: плеер скачивает только нужный канал, а не весь XMLTV. Включите нужные источники и нажмите «Нарезать».'), holder),
+  dispose: () => clearInterval(timer)};
+}
+
 async function stalkerView() {
   return {node: el('div', {className: 'stack'}, heading('EPG для Сталкер портала'), await stalkerEpgBlock())};
 }
@@ -199,6 +249,7 @@ export function epgView(page) {
   if (sub === 'mlist') return mlistView();
   if (sub === 'iptvx') return iptvxView();
   if (sub === 'kit') return kitView(page);
+  if (sub === 'epgx') return epgxView();
   if (sub === 'stalker') return stalkerView();
   return ownView();
 }
