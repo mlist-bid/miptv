@@ -58,7 +58,8 @@ def clean_options(raw: dict | None, base: dict | None = None) -> dict:
     return out
 
 
-SCHEDULE_PARALLEL = 4  # автосбор по расписанию: не больше стольких одновременно
+SCHEDULE_PARALLEL = 2  # автосбор по расписанию: не больше стольких одновременно (сервер и так занят каналами)
+CATCHUP_SECONDS = 3 * 3600  # пропущенный слот (сервер был выключен/обновлялся) не «догоняем» позже, чем через 3 часа
 
 
 class KitService:
@@ -76,6 +77,11 @@ class KitService:
         self._active_packs: set[int] = set()
         self._active_sources: set[int] = set()
         self._batch: dict = {}
+        try:  # сборы, оборванные перезапуском панели, не должны висеть «идёт» вечно
+            with self.store.write() as db:
+                db.execute("UPDATE runs SET finished_at=started_at, ok=0 WHERE finished_at IS NULL")
+        except Exception:  # noqa: BLE001
+            pass
         self._pack_progress: dict[int, dict] = {}
         self._history_path = self.root / "data/kit_batches.json"
 
@@ -366,7 +372,7 @@ class KitService:
         """Раз в минуту проверяет, пора ли собрать набор или отдельный источник по расписанию."""
         now = time() if now is None else now
         started = []
-        # Автосбор идёт «по 4»: не больше SCHEDULE_PARALLEL наборов/источников одновременно, остальные — на следующих минутах.
+        # Автосбор: не больше SCHEDULE_PARALLEL наборов/источников одновременно, остальные — на следующих минутах.
         if self._batch.get("running"):
             return started
         free = SCHEDULE_PARALLEL - len(self.active_packs()) - len(self._active_sources)
@@ -379,7 +385,7 @@ class KitService:
             tz = pack.get("tz") or "Europe/Kyiv"
             slot = last_pack_slot(now, tz, pack.get("schedule_hours") or "9", pack.get("schedule_days") or "")
             last_at = pack.get("last_build_at") or 0
-            if last_at < slot and self.start_pack_build(pack["id"], background=True, scheduled=True):
+            if last_at < slot and now - slot <= CATCHUP_SECONDS and self.start_pack_build(pack["id"], background=True, scheduled=True):
                 started.append(pack["id"])
                 free -= 1
                 if free <= 0:
@@ -391,7 +397,7 @@ class KitService:
                     continue
                 s_slot = last_pack_slot(now, tz, src.get("schedule_hours") or pack.get("schedule_hours") or "9",
                                         src.get("schedule_days") or "")
-                if (src.get("last_run_at") or 0) < s_slot and self.start_source_run(src["id"], background=True, rebuild=True):
+                if (src.get("last_run_at") or 0) < s_slot and now - s_slot <= CATCHUP_SECONDS and self.start_source_run(src["id"], background=True, rebuild=True):
                     started.append(-src["id"])
                     free -= 1
                     if free <= 0:

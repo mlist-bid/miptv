@@ -430,7 +430,7 @@ def test_schedule_days_and_pack_slot():
     assert datetime.fromtimestamp(slot, timezone.utc).strftime("%Y-%m-%d %H") == "2026-12-02 09"
 
 
-def test_scheduler_runs_four_packs_at_a_time(tmp_path):
+def test_scheduler_runs_two_packs_at_a_time(tmp_path):
     svc = KitService(tmp_path)
     packs = [svc.store.create_pack(f"P{n}", tz="UTC", schedule_hours="9") for n in range(6)]
     for p in packs:
@@ -447,13 +447,19 @@ def test_scheduler_runs_four_packs_at_a_time(tmp_path):
 
     svc.start_pack_build = fake_build
     t = datetime(2026, 12, 2, 9, 5, tzinfo=timezone.utc).timestamp()
-    assert len(svc.tick(now=t)) == 4          # сразу 4
-    assert svc.tick(now=t + 60) == []         # все 4 ещё идут — остальные ждут
+    assert len(svc.tick(now=t)) == 2          # сразу 2
+    assert svc.tick(now=t + 60) == []         # обе ещё идут — остальные ждут
     first = list(svc._active_packs)[0]
     svc._active_packs.discard(first)          # один закончился
     svc.store.update_pack(first, last_build_at=t + 100, last_build_ok=True)
     assert len(svc.tick(now=t + 120)) == 1    # освободилось место — стартует следующий
-    assert len(calls) == 5
+    assert len(calls) == 3
+    # пропущенный слот старше 3 часов не догоняем
+    late = t + 5 * 3600
+    for p in packs:
+        svc.store.update_pack(p['id'], last_build_at=t - 86400)
+    svc._active_packs.clear()
+    assert svc.tick(now=late) == []
 
 
 def test_new_pack_is_weekly_monday_and_removed_source_not_restored(tmp_path):
