@@ -15,12 +15,8 @@ from .store import KitStore, transliterate_slug
 
 
 def _read_text_smart(raw: bytes) -> str:
-    for enc in ("utf-8-sig", "utf-8", "cp1251", "latin-1"):
-        try:
-            return raw.decode(enc)
-        except UnicodeDecodeError:
-            continue
-    return raw.decode("utf-8", errors="replace")
+    from .dsl import smart_decode
+    return smart_decode(raw)
 
 
 def _guess_tz(tz_offset: str, auto_dst: bool, hint: str = "") -> str:

@@ -8,6 +8,7 @@ import {filmIntoSeriesBox, franchiseBox, franchisesView, seriesAddBox, seriesVie
 import {scheduleControls} from './epgimport.js';
 import {orphanFilmsCard, recentFilmsCard} from './newfilms.js';
 import {journalView} from './journal.js';
+import {newsView} from './changelog.js';
 import {viewersCard} from './viewers.js';
 import {auditView, dialog, overview, playlistPicker, playlistView} from './playlists.js';
 import {stalkerView} from './stalker.js';
@@ -930,6 +931,7 @@ async function render() {
     else if (page === 'broken') view = await brokenView();
     else if (page === 'subscribers') view = await subscriberView();
     else if (page === 'settings') view = await settingsView();
+    else if (page === 'news') view = await newsView();
     else if (page === 'cinemas') {
       const viewers = await viewersCard();
       view = {node: el('div', {className: 'stack'}, heading('Плейлист кинозалов'), viewers.node), dispose: viewers.dispose};

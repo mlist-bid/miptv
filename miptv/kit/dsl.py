@@ -15,6 +15,50 @@ except ImportError:  # pragma: no cover
     httpx = None
 
 
+
+_META_CHARSET = re.compile(rb"""charset\s*=\s*["']?\s*([A-Za-z0-9_.:-]+)""", re.I)
+_CZECH_LETTERS = set("ěščřžýáíéúůďťňóĚŠČŘŽÝÁÍÉÚŮĎŤŇÓ")
+
+
+def smart_decode(raw: bytes, declared: str = "", header_charset: str = "") -> str:
+    """Расшифровка ответа сайта. Явно заданная кодировка скрипта главнее; иначе utf-8,
+    потом charset из заголовка/meta, потом чешская/центральноевропейская (cp1250 / iso-8859-2)
+    или кириллица (cp1251) — что похоже на правду. Так чешские сайты не превращаются в кракозябры."""
+    declared = (declared or "").strip().lower()
+    if declared and declared not in ("utf-8", "utf8"):
+        try:
+            return raw.decode(declared, errors="replace")
+        except LookupError:
+            pass
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    candidates = []
+    if header_charset:
+        candidates.append(header_charset)
+    m = _META_CHARSET.search(raw[:4096])
+    if m:
+        candidates.append(m.group(1).decode("ascii", "ignore"))
+    for enc in candidates:
+        enc = enc.strip().lower()
+        if enc in ("utf-8", "utf8"):
+            continue
+        try:
+            return raw.decode(enc)
+        except (LookupError, UnicodeDecodeError):
+            continue
+    # кодировка нигде не указана: сравниваем кириллицу и чешский
+    cyr = raw.decode("cp1251", errors="replace")
+    letters = [c for c in cyr if c.isalpha()]
+    if letters and sum("\u0400" <= c <= "\u04ff" for c in letters) / len(letters) > 0.5:
+        return cyr
+    try:
+        return raw.decode("cp1250")
+    except UnicodeDecodeError:
+        return raw.decode("iso-8859-2", errors="replace")
+
+
 class DslError(Exception):
     """Ошибка разбора или выполнения скрипта KIT."""
 
@@ -593,10 +637,7 @@ class HttpxFetcher:
             resp = client.get(url, headers=req_headers, timeout=timeout)
         resp.raise_for_status()
         raw = resp.content
-        enc = (charset or "").strip()
-        if not enc:
-            enc = resp.encoding or "utf-8"
-        return raw.decode(enc, errors="replace")
+        return smart_decode(raw, charset, resp.charset_encoding or "")
 
     def close(self):
         for c in self.clients.values():

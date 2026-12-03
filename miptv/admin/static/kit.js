@@ -406,6 +406,33 @@ async function packsListView() {
   const packs_all = () => data.packs || [];
   const selBox = el('span', {className: 'muted'});
   const paintSel = () => { selBox.textContent = selected.size ? 'Отмечено наборов: ' + selected.size : ''; };
+  const scanBox = el('div', {className: 'stack'});
+  let scanTimer = null;
+  function paintScan(st) {
+    if (!st || !st.started_at) { scanBox.replaceChildren(); return; }
+    const rows = (st.rows || []).filter(r => r.new.length || r.renamed.length || r.error);
+    const byPack = {};
+    rows.forEach(r => { (byPack[r.pack_id] = byPack[r.pack_id] || {title: r.pack, id: r.pack_id, items: []}).items.push(r); });
+    const packsWith = Object.values(byPack);
+    scanBox.replaceChildren(card(
+      el('h2', {}, st.running ? `Сканирование каналов: ${st.done} из ${st.total}` : 'Итог сканирования каналов · ' + stamp(st.finished_at)),
+      st.running ? el('div', {}, el('progress', {value: st.total ? st.done : 0, max: st.total || 1}), ' ' + (st.current || '')) : null,
+      !st.running ? muted('Просмотрено источников: ' + st.total + '. Новые каналы ещё не добавлены в наборы — откройте набор → «Источники» → «Новые и переименованные каналы» и отметьте нужные.') : null,
+      ...(packsWith.length ? packsWith.map(pk => el('details', {open: !st.running},
+        el('summary', {}, el('a', {href: '#epg/kit/' + pk.id + '/sources'}, pk.title),
+          ' — новых: ' + pk.items.reduce((n, r) => n + r.new.length, 0) + ', переименованных: ' + pk.items.reduce((n, r) => n + r.renamed.length, 0)),
+        ...pk.items.map(r => el('div', {className: 'stack'},
+          el('strong', {}, 'Источник: ' + r.source),
+          r.error ? el('span', {className: 'bad'}, 'ошибка: ' + r.error) : null,
+          r.new.length ? el('div', {}, 'Новые: ', r.new.join(', ')) : null,
+          r.renamed.length ? el('div', {}, 'Переименованы: ', r.renamed.map(x => x.from + ' → ' + x.to).join('; ')) : null)))) : [muted(st.running ? 'Пока ничего нового не найдено…' : 'Новых и переименованных каналов нет.')])));
+    if (st.running && !scanTimer) scanTimer = setInterval(async () => {
+      const cur = await api('/kit/catalog/scan-all');
+      paintScan(cur);
+      if (!cur.running) { clearInterval(scanTimer); scanTimer = null; }
+    }, 4000);
+  }
+  api('/kit/catalog/scan-all').then(paintScan).catch(() => {});
   const batchBox = el('div', {className: 'muted'});
   const batchList = el('div', {className: 'stack'});
   function paintBatch() {
@@ -442,6 +469,10 @@ async function packsListView() {
         action('Скрыть ошибки у всех наборов', () => bulkPacks('hide_errors', 'Ошибки скрыты у наборов')),
         action('Показывать ошибки у всех', () => bulkPacks('show_errors', 'Ошибки снова показываются у наборов'))),
       bar(
+        action('Пересканировать все каналы (найти новые)', async () => {
+          if (!confirm('Спросить у всех включённых сайтов-источников списки каналов, чтобы найти новые и переименованные? Это идёт по очереди и занимает несколько минут; в наборы ничего не добавляется.')) return;
+          paintScan(await api('/kit/catalog/scan-all', 'POST'));
+        }, true),
         action('Включить все и собрать (по 4)', async () => {
           if (!confirm('Включить ВСЕ наборы и собрать их по очереди, по 4 одновременно? Нагрузка на сервер заметная — не запускайте ночью.')) return;
           await api('/kit/packs/bulk', 'POST', {action: 'enable'});
@@ -470,7 +501,7 @@ async function packsListView() {
             data = await api('/kit/packs'); paint();
           })),
         action('Остановить пачку', async () => { await api('/kit/batch/cancel', 'POST'); tell('Новые наборы из пачки запускаться не будут, идущие доработают'); })),
-      selBox, batchBox, batchList, historyBox);
+      selBox, batchBox, batchList, historyBox, scanBox);
   }
 
   paint();
@@ -610,23 +641,26 @@ async function packDetailView(packId, initialTab = 'guide') {
   async function openCatalog(src) {
     let cat = await api('/kit/sources/' + src.id + '/catalog');
     let q = '';
-    let onlyNew = false;
+    let mode = 'all';  // all | new | renamed | gone
     let hideAdded = false;
     const picked = new Set();
     const listBox = el('div', {className: 'kit-pane kit-chlist'});
     const info = el('p', {className: 'muted'});
     const qInput = el('input', {placeholder: 'Фильтр по названию', className: 'kit-w100'});
 
-    const visible = () => cat.items.filter(i => (!q || i.name.toLowerCase().includes(q)) && (!onlyNew || i.is_new) && (!hideAdded || !i.added));
+    const visible = () => cat.items.filter(i => (!q || i.name.toLowerCase().includes(q)) && (mode === 'all' || (mode === 'new' && i.is_new) || (mode === 'renamed' && i.is_renamed) || (mode === 'gone' && i.gone)) && (!hideAdded || !i.added));
     function paintList() {
       const list = visible();
-      info.textContent = `На сайте каналов: ${cat.items.length} · уже в наборе: ${cat.added_count} · новых: ${cat.new_count} · отмечено: ${picked.size}`;
+      info.textContent = `На сайте каналов: ${cat.items.length} · уже в наборе: ${cat.added_count} · новых: ${cat.new_count} · переименованных: ${cat.renamed_count || 0} · пропало с сайта: ${cat.gone_count || 0} · отмечено: ${picked.size}`;
       listBox.replaceChildren(...list.map(i => {
-        const box = el('input', {type: 'checkbox', checked: picked.has(i.id) || i.added, disabled: i.added});
+        const box = el('input', {type: 'checkbox', checked: picked.has(i.id) || (i.added && !i.is_renamed), disabled: i.added && !i.is_renamed});
         box.addEventListener('change', () => { box.checked ? picked.add(i.id) : picked.delete(i.id); paintList(); });
         return el('label', {className: 'kit-ch'}, box,
           i.is_new ? el('span', {className: 'badge kit-chip new'}, 'NEW') : null,
-          el('span', {}, i.name), i.added ? el('span', {className: 'muted'}, ' · уже в наборе') : null);
+          i.is_renamed ? el('span', {className: 'badge kit-chip warn'}, 'ПЕРЕИМЕНОВАН') : null,
+          i.gone ? el('span', {className: 'badge kit-chip'}, 'пропал') : null,
+          el('span', {}, i.name), i.is_renamed ? el('span', {className: 'muted'}, ' · было: ' + i.prev_name) : null,
+          i.added ? el('span', {className: 'muted'}, ' · уже в наборе') : null);
       }));
       if (!list.length) listBox.replaceChildren(el('p', {className: 'empty kit-pad'}, cat.items.length ? 'Нет каналов по фильтру.' : 'Список пуст. Нажмите «Спросить сайт».'));
     }
@@ -635,16 +669,27 @@ async function packDetailView(packId, initialTab = 'guide') {
 
     catalogHost.replaceChildren(card(
       el('h2', {}, 'Каналы сайта: ' + src.name),
-      muted('«Спросить сайт» только читает список каналов, в набор ничего не добавляется. Отметьте нужные и нажмите «Добавить отмеченные» — обновляться будут только они. Если на сайте появятся новые каналы, при следующей проверке они будут помечены NEW.'),
+      muted('«Спросить сайт» только читает список каналов, в набор ничего не добавляется. Отметьте нужные и нажмите «Добавить отмеченные» — обновляться будут только они. Если на сайте появятся новые каналы, при следующей проверке они будут помечены NEW; если канал переименовали — ПЕРЕИМЕНОВАН (видно, как называлось раньше), а если исчез — «пропал».'),
       bar(
         action('Спросить сайт', async () => {
           const r = await api('/kit/sources/' + src.id + '/catalog/scan', 'POST');
-          tell(`Сайт отдал каналов: ${r.total}, новых: ${r.new}`);
+          tell(`Сайт отдал каналов: ${r.total}, новых: ${r.new}, переименованных: ${r.renamed || 0}`);
           await reload();
         }, true),
         action('Отметить все видимые', () => { visible().filter(i => !i.added).forEach(i => picked.add(i.id)); paintList(); }),
         action('Снять отметки', () => { picked.clear(); paintList(); }),
-        action('Только новые', () => { onlyNew = !onlyNew; paintList(); }),
+        action('Только новые', () => { mode = mode === 'new' ? 'all' : 'new'; paintList(); }),
+        action('Только переименованные', () => { mode = mode === 'renamed' ? 'all' : 'renamed'; paintList(); }),
+        action('Пропавшие с сайта', () => { mode = mode === 'gone' ? 'all' : 'gone'; paintList(); }),
+        action('Принять новые названия (отмеченные)', async () => {
+          const ids = [...picked].filter(id => cat.items.find(i => i.id === id && i.is_renamed && i.added));
+          if (!ids.length) throw new Error('Отметьте переименованные каналы, уже добавленные в набор');
+          const r = await api('/kit/sources/' + src.id + '/catalog/accept-rename', 'POST', {ids});
+          tell('Названия обновлены в наборе: ' + r.renamed);
+          ids.forEach(id => picked.delete(id));
+          pack = await api('/kit/packs/' + packId);
+          await reload();
+        }),
         action('Скрыть добавленные', () => { hideAdded = !hideAdded; paintList(); }),
         action('Добавить отмеченные', async () => {
           if (!picked.size) throw new Error('Ничего не отмечено');
@@ -693,7 +738,7 @@ async function packDetailView(packId, initialTab = 'guide') {
             pack = await api('/kit/packs/' + packId);
             renderSources();
           }, true),
-          s.kind === 'kit' ? action('Каналы с сайта', () => openCatalog(s)) : null,
+          s.kind === 'kit' ? action('Новые и переименованные каналы', () => { openCatalog(s).then(() => {}); }) : null,
           action('Проверить доступ', async () => {
             const r = await api('/kit/sources/' + s.id + '/diagnose', 'POST');
             catalogHost.replaceChildren(card(
@@ -859,7 +904,7 @@ async function packDetailView(packId, initialTab = 'guide') {
         default: return true;
       }
     };
-    const list = all.filter(pass);
+    const list = all.filter(pass).sort((a, b) => String(a.name).localeCompare(String(b.name), 'ru', {sensitivity: 'base', numeric: true}));  // по алфавиту названия
     const srcOpts = [['0', 'Все источники'], ...(pack.sources || []).map(x => [String(x.id), x.name])];
     const statusOpts = [['all', 'Все'], ['bad', 'Красные (Er и мало)'], ['er', 'Только Er'], ['new', 'Только NEW'], ['off', 'Только выключенные'], ['hideoff', 'Скрыть выключенные']];
     const mkSelect = (opts, value, onChange) => {
@@ -901,8 +946,8 @@ async function packDetailView(packId, initialTab = 'guide') {
       box.addEventListener('change', () => { box.checked ? chPicked.add(c.id) : chPicked.delete(c.id); });
       return [
         box,
-        el('div', {className: 'stack'}, slugInput, prefix ? el('span', {className: 'muted'}, 'в XML: ' + prefix + c.slug) : null),
         el('div', {className: 'stack'}, nameInput, c.is_new ? el('span', {className: 'badge kit-chip new'}, 'NEW') : null),
+        el('div', {className: 'stack'}, slugInput, prefix ? el('span', {className: 'muted'}, 'в XML: ' + prefix + c.slug) : null),
         el('div', {className: 'stack'}, c.source_name || '—', el('span', {className: 'muted'}, 'на сайте: ' + (c.source_number || '—'))),
         noProg ? el('span', {className: 'bad'}, '0') : num(c.programmes_count),
         statusNode,
@@ -942,7 +987,7 @@ async function packDetailView(packId, initialTab = 'guide') {
         action('Снять NEW', () => bulk('seen')),
         action('Удалить отмеченные', () => bulk('delete', 'Удалить {n} каналов из набора вместе с программой? Отменить нельзя.'))),
       muted('Выключенный канал остаётся в списке, но не обновляется и не попадает в файл. Удобно для каналов с Er, которых на сайте больше нет.'),
-      rows.length ? table([allBox, 'Slug (ID в XMLTV)', 'Название', 'Источник', 'Передач', 'Программа', 'Действия'], rows)
+      rows.length ? table([allBox, 'Название (по алфавиту)', 'Slug (ID в XMLTV)', 'Источник', 'Передач', 'Программа', 'Действия'], rows)
         : el('p', {className: 'empty'}, 'Каналов по фильтру нет.'),
       legend()));
   }

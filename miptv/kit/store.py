@@ -130,6 +130,10 @@ MIGRATIONS = (
         removed_at REAL NOT NULL,
         PRIMARY KEY(pack_id, provider_key)
     )""",
+    # 6: 1.128 — переименованные на сайте каналы (видно «было → стало»)
+    """ALTER TABLE catalog ADD COLUMN prev_name TEXT NOT NULL DEFAULT '';
+    ALTER TABLE catalog ADD COLUMN is_renamed INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE catalog ADD COLUMN renamed_at REAL""",
 )
 
 
@@ -138,7 +142,9 @@ def transliterate_slug(name: str, fallback: str = "channel") -> str:
     text = (name or "").strip().lower().replace("+", "plus")
     out = []
     for ch in text:
-        if ch in TRANSLIT:
+        if ch in "łđøæß":
+            out.append({"ł": "l", "đ": "d", "ø": "o", "æ": "ae", "ß": "ss"}[ch])
+        elif ch in TRANSLIT:
             out.append(TRANSLIT[ch])
         else:
             norm = unicodedata.normalize("NFKD", ch)
@@ -705,25 +711,32 @@ class KitStore:
         now = time() if now is None else now
         had_before = bool(self.one("SELECT 1 AS x FROM catalog WHERE source_id=? LIMIT 1", (source_id,)))
         new_count = 0
+        renamed_count = 0
         with self.write() as db:
             for it in items:
                 number = str(it.get("number") or "")
                 row = db.execute("SELECT id FROM catalog WHERE source_id=? AND number=? AND region=?",
                                  (source_id, number, str(region))).fetchone()
                 if row:
+                    new_name = it.get("name") or number
+                    old = db.execute("SELECT name FROM catalog WHERE id=?", (row["id"],)).fetchone()
+                    if old and old["name"] and old["name"] != new_name and had_before:
+                        db.execute("UPDATE catalog SET prev_name=?, is_renamed=1, renamed_at=? WHERE id=?", (old["name"], now, row["id"]))
+                        renamed_count += 1
                     db.execute("UPDATE catalog SET name=?, icon_url=COALESCE(NULLIF(?,''),icon_url), last_seen=? WHERE id=?",
-                               (it.get("name") or number, it.get("icon_url") or "", now, row["id"]))
+                               (new_name, it.get("icon_url") or "", now, row["id"]))
                 else:
                     is_new = 1 if had_before else 0
                     new_count += is_new
                     db.execute(
                         "INSERT INTO catalog(source_id,number,name,region,icon_url,first_seen,last_seen,is_new) VALUES(?,?,?,?,?,?,?,?)",
                         (source_id, number, it.get("name") or number, str(region), it.get("icon_url") or "", now, now, is_new))
-        return {"total": len(items), "new": new_count}
+        return {"total": len(items), "new": new_count, "renamed": renamed_count}
 
     def list_catalog(self, source_id: int) -> list[dict]:
         rows = self.all(
-            """SELECT k.*, (SELECT c.id FROM channels c WHERE c.source_id=k.source_id AND c.source_number=k.number LIMIT 1) AS channel_id
+            """SELECT k.*, (SELECT c.id FROM channels c WHERE c.source_id=k.source_id AND c.source_number=k.number LIMIT 1) AS channel_id,
+                      (k.last_seen < (SELECT MAX(last_seen) FROM catalog m WHERE m.source_id=k.source_id)) AS gone
                FROM catalog k WHERE k.source_id=? ORDER BY k.name COLLATE NOCASE""", (source_id,))
         for r in rows:
             r["added"] = r["channel_id"] is not None
@@ -731,7 +744,20 @@ class KitStore:
 
     def clear_catalog_new(self, source_id: int):
         with self.write() as db:
-            db.execute("UPDATE catalog SET is_new=0 WHERE source_id=?", (source_id,))
+            db.execute("UPDATE catalog SET is_new=0, is_renamed=0 WHERE source_id=?", (source_id,))
+
+    def accept_catalog_renames(self, source_id: int, catalog_ids: list[int]) -> int:
+        """Принять новое название с сайта: переименовать уже добавленный в набор канал и снять метку."""
+        done = 0
+        for cid in catalog_ids:
+            k = self.one("SELECT * FROM catalog WHERE id=? AND source_id=?", (int(cid), source_id))
+            if not k:
+                continue
+            with self.write() as db:
+                db.execute("UPDATE channels SET name=? WHERE source_id=? AND source_number=?", (k["name"], source_id, k["number"]))
+                db.execute("UPDATE catalog SET is_renamed=0 WHERE id=?", (k["id"],))
+            done += 1
+        return done
 
     def add_catalog_channels(self, source_id: int, catalog_ids: list[int]) -> list[dict]:
         source = self.get_source(source_id)

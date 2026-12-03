@@ -40,7 +40,9 @@ document.querySelector('.skip-link')?.addEventListener('click', event => {
 // Версия панели, которая реально работает на сервере (если здесь старый номер — обновление не применилось).
 fetch('/api/health', {cache: 'no-store'}).then(r => r.json()).then(data => {
   const box = document.querySelector('#version');
-  if (box) box.textContent = 'v' + (data.version || '?');
+  if (box) { box.textContent = 'v' + (data.version || '?'); box.addEventListener('click', () => { location.hash = '#news'; }); }
+  const nav = document.querySelector('#nav-version');
+  if (nav) nav.textContent = 'v' + (data.version || '?');
 }).catch(() => {});
 
 

@@ -527,6 +527,7 @@ def kit_router(services, require):
             raise HTTPException(404, "Источник не найден")
         items = store.list_catalog(source_id)
         return {"items": items, "new_count": sum(1 for i in items if i["is_new"]),
+                "renamed_count": sum(1 for i in items if i["is_renamed"]), "gone_count": sum(1 for i in items if i["gone"]),
                 "added_count": sum(1 for i in items if i["added"])}
 
     @router.post("/sources/{source_id}/catalog/add")
@@ -536,6 +537,21 @@ def kit_router(services, require):
         except KeyError:
             raise HTTPException(404, "Источник не найден") from None
         return {"added": len(added)}
+
+    @router.post("/sources/{source_id}/catalog/accept-rename")
+    def accept_rename(source_id: int, body: CatalogAdd):
+        return {"renamed": store.accept_catalog_renames(source_id, body.ids)}
+
+    @router.post("/catalog/scan-all")
+    def scan_all():
+        """Пересканировать списки каналов у всех включённых сайтов-источников; итог — что нового и где."""
+        if not kit.start_scan_all():
+            raise HTTPException(409, "Уже идёт сканирование или сборка пачки")
+        return kit.scan_all_state()
+
+    @router.get("/catalog/scan-all")
+    def scan_all_state():
+        return kit.scan_all_state()
 
     @router.post("/sources/{source_id}/catalog/seen")
     def catalog_seen(source_id: int):

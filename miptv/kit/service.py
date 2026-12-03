@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import threading
-from time import time
+from time import time, sleep
 
 from .collect import explain_error, PoliteFetcher, collect_pack, collect_source, has_own_schedule, last_pack_slot
 from .dsl import KitScriptRunner
@@ -83,6 +83,8 @@ class KitService:
         except Exception:  # noqa: BLE001
             pass
         self._pack_progress: dict[int, dict] = {}
+        self._scan: dict = {}
+        self._scan_path = self.root / "data/kit_scan.json"
         self._history_path = self.root / "data/kit_batches.json"
 
     def _load_options(self) -> dict:
@@ -196,6 +198,59 @@ class KitService:
         return True
 
     # ---------- сбор пачками: несколько наборов, по N одновременно ----------
+    # ---------- «Пересканировать все»: новые и переименованные каналы по всем наборам ----------
+    def scan_all_state(self) -> dict:
+        import json
+        with self._lock:
+            if self._scan:
+                return dict(self._scan)
+        try:
+            return json.loads(self._scan_path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def start_scan_all(self) -> bool:
+        with self._lock:
+            if self._scan.get("running") or self._batch.get("running"):
+                return False
+            todo = []
+            for pack in self.store.list_packs():
+                for src in self.store.list_sources(pack["id"]):
+                    if src["kind"] == "kit" and src["enabled"]:
+                        todo.append((pack, src))
+            self._scan = {"running": True, "started_at": time(), "total": len(todo), "done": 0, "current": "", "rows": []}
+        threading.Thread(target=self._run_scan_all, args=(todo,), daemon=True, name="kit-scan-all").start()
+        return True
+
+    def _run_scan_all(self, todo):
+        import json
+        try:
+            for pack, src in todo:
+                with self._lock:
+                    self._scan["current"] = f"{pack['title']} · {src['name']}"
+                row = {"pack_id": pack["id"], "pack": pack["title"], "source_id": src["id"], "source": src["name"],
+                       "total": 0, "new": [], "renamed": [], "error": ""}
+                try:
+                    info = self.scan_source_catalog(src["id"])
+                    row["total"] = info["total"]
+                    items = self.store.list_catalog(src["id"])
+                    row["new"] = [i["name"] for i in items if i["is_new"] and not i["added"]]
+                    row["renamed"] = [{"from": i["prev_name"], "to": i["name"]} for i in items if i["is_renamed"]]
+                except Exception as exc:  # noqa: BLE001
+                    row["error"] = f"{exc}"[:200]
+                with self._lock:
+                    self._scan["rows"].append(row)
+                    self._scan["done"] += 1
+                sleep(0.5)
+        finally:
+            with self._lock:
+                self._scan.update(running=False, finished_at=time(), current="")
+                snap = dict(self._scan)
+            try:
+                self._scan_path.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
+            except Exception:  # noqa: BLE001
+                pass
+
     def pack_progress(self, pack_id: int):
         with self._lock:
             return self._pack_progress.get(pack_id)

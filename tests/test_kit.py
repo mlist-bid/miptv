@@ -763,3 +763,39 @@ def test_bulk_schedule_and_batch_rows_history(tmp_path):
     assert st["rows"][0]["state"] == "done" and st["rows"][0]["programmes"] == 30
     hist = svc.batch_history()
     assert hist and hist[0]["rows"][0]["state"] == "done"
+
+
+def test_smart_decode_czech_and_cyrillic():
+    from miptv.kit.dsl import smart_decode
+    from miptv.kit.store import transliterate_slug
+    cz = "Česká televize - Příběhy železných mužů, žluťoučký kůň"
+    assert smart_decode(cz.encode("cp1250")) == cz
+    assert smart_decode(cz.encode("iso-8859-2"), header_charset="iso-8859-2") == cz
+    assert smart_decode(cz.encode("utf-8")) == cz
+    assert smart_decode(cz.encode("cp1250"), declared="windows-1250") == cz
+    ru = "Первый канал — новости и фильмы"
+    assert smart_decode(ru.encode("cp1251")) == ru
+    assert transliterate_slug("Česká televize ČT2") == "ceska-televize-ct2"
+
+
+def test_catalog_rename_detection_and_scan_all(tmp_path):
+    from miptv.kit.store import KitStore
+    store = KitStore(tmp_path / "k.db")
+    pack = store.create_pack("C", tz="UTC")
+    src = store.create_source(pack["id"], "site", "kit", provider_key="x", config={})
+    store.save_catalog(src["id"], [{"number": "1", "name": "Alpha"}, {"number": "2", "name": "Beta"}])
+    r = store.save_catalog(src["id"], [{"number": "1", "name": "Alpha HD"}, {"number": "3", "name": "Gamma"}])
+    assert r["new"] == 1 and r["renamed"] == 1
+    items = {i["number"]: i for i in store.list_catalog(src["id"])}
+    assert items["1"]["is_renamed"] == 1 and items["1"]["prev_name"] == "Alpha"
+    assert items["3"]["is_new"] == 1 and items["2"]["gone"] == 1 and not items["1"]["gone"]
+    ch = store.upsert_channel(pack["id"], src["id"], "Alpha", source_number="1", region="", icon_url="", enabled=True)
+    assert store.accept_catalog_renames(src["id"], [items["1"]["id"]]) == 1
+    assert store.get_channel(ch["id"])["name"] == "Alpha HD"
+
+
+def test_changelog_matches_version():
+    import re
+    from miptv import __version__
+    text = (Path(__file__).resolve().parents[1] / "miptv/admin/static/changelog.js").read_text(encoding="utf-8")
+    assert re.search(r"CHANGELOG = \[\s*\{version: '" + re.escape(__version__) + "'", text)
