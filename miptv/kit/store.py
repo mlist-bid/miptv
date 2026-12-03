@@ -481,15 +481,19 @@ class KitStore:
         with self.write() as db:
             return db.execute(f"UPDATE sources SET {sets[action]} WHERE {where}", args).rowcount
 
-    def bulk_packs(self, action: str, ids: list[int] | None = None) -> int:
+    def bulk_packs(self, action: str, ids: list[int] | None = None, schedule_days: str | None = None, schedule_hours: str | None = None) -> int:
         """enable / disable наборов; clear_errors — стереть отметки и записи об ошибках (новый сбор покажет актуальные)."""
-        if action not in ("enable", "disable", "clear_errors", "hide_errors", "show_errors", "weekly"):
+        if action not in ("enable", "disable", "clear_errors", "hide_errors", "show_errors", "weekly", "schedule"):
             raise ValueError("Неизвестное действие")
         packs = [p["id"] for p in self.list_packs() if ids is None or p["id"] in {int(i) for i in ids}]
         if not packs:
             return 0
         marks = ",".join("?" for _ in packs)
         with self.write() as db:
+            if action == "schedule":  # одно расписание сразу всем (или отмеченным) наборам
+                hours = str(schedule_hours or "").strip() or "9"
+                return db.execute(f"UPDATE packs SET schedule_days=?, schedule_hours=? WHERE id IN ({marks})",
+                                  (normalize_days(schedule_days), hours, *packs)).rowcount
             if action == "weekly":  # «обновлять только по понедельникам в 9:00» (отдельные наборы потом можно вернуть на каждый день)
                 return db.execute(f"UPDATE packs SET schedule_days='1', schedule_hours='9' WHERE id IN ({marks})", packs).rowcount
             if action in ("hide_errors", "show_errors"):

@@ -214,8 +214,10 @@ class RemovedKey(BaseModel):
 
 
 class BulkPacks(BaseModel):
-    action: Literal["enable", "disable", "clear_errors", "hide_errors", "show_errors", "weekly"]
+    action: Literal["enable", "disable", "clear_errors", "hide_errors", "show_errors", "weekly", "schedule"]
     ids: list[int] | None = Field(default=None, max_length=2000)
+    schedule_days: str | None = Field(default=None, max_length=20)
+    schedule_hours: str | None = Field(default=None, max_length=32)
 
 
 class BatchBuild(BaseModel):
@@ -342,6 +344,7 @@ def kit_router(services, require):
             } if r else None
             if p.get("last_build_ok") == 0 and r and not shown and hidden:
                 p["last_build_ok"] = 1  # остались только ошибки источников, которые вы скрыли
+            p["progress"] = kit.pack_progress(p["id"])
             srcs = store.list_sources(p["id"])
             p["errors_hidden"] = bool(srcs) and all(x.get("hide_errors") for x in srcs)
             p["new_channels"] = sum(
@@ -413,7 +416,7 @@ def kit_router(services, require):
     @router.post("/packs/bulk")
     def bulk_packs(body: BulkPacks):
         """Все наборы сразу (или выбранные): включить, выключить, сбросить ошибки."""
-        return {"changed": store.bulk_packs(body.action, body.ids)}
+        return {"changed": store.bulk_packs(body.action, body.ids, body.schedule_days, body.schedule_hours)}
 
     @router.get("/errors")
     def errors_journal():
@@ -423,6 +426,10 @@ def kit_router(services, require):
     @router.post("/removed/restore")
     def restore_removed(body: RemovedKey):
         return {"restored": store.unremove_source(body.pack_id, body.provider_key)}
+
+    @router.get("/batch/history")
+    def batch_history():
+        return {"batches": kit.batch_history()}
 
     @router.get("/batch")
     def batch_state():

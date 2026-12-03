@@ -408,7 +408,7 @@ def has_own_schedule(source: dict) -> bool:
 
 def collect_pack(store: KitStore, pack_id: int, out_dir, fetcher=None,
                  days: int = 7, min_interval: float = DEFAULT_MIN_INTERVAL,
-                 now: float | None = None, scheduled: bool = False) -> dict:
+                 now: float | None = None, scheduled: bool = False, progress=None) -> dict:
     """Полный цикл набора: сбор по всем включённым источникам + генерация XMLTV."""
     _lower_priority()
     now = time() if now is None else now
@@ -426,7 +426,9 @@ def collect_pack(store: KitStore, pack_id: int, out_dir, fetcher=None,
     total_progs = 0
     all_ok = True
 
-    for src in sources:
+    for n, src in enumerate(sources):
+        if progress:
+            progress(n / max(1, len(sources)), src["name"])
         res = collect_source(store, pack, src, fetcher=fetcher, days=days, min_interval=min_interval, now=now)
         total_channels += res["channels"]
         total_progs += res["programmes"]
@@ -436,6 +438,8 @@ def collect_pack(store: KitStore, pack_id: int, out_dir, fetcher=None,
         if not res["ok"]:
             all_errors.extend({"source": src["name"], **({"muted": True} if muted else {}), **e} for e in res["errors"])
 
+    if progress:
+        progress(0.97, "файл XMLTV")
     store.prune(now=now)
 
     # Проверяем, есть ли вообще программы для XMLTV, чтобы при полном сбое не затереть рабочий файл пустым

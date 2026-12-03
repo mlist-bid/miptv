@@ -264,6 +264,7 @@ async function packsListView() {
     await refresh();
   }
 
+  const selected = new Set();
   function packCard(p, groups) {
     const groupSel = el('select', {className: 'kit-groupsel', title: 'Переместить набор в группу'},
       el('option', {value: ''}, 'Без группы'),
@@ -284,7 +285,10 @@ async function packsListView() {
     const lr = p.last_run;
     return el('article', {className: 'kit-pack' + (p.enabled ? '' : ' off')},
       el('div', {className: 'kit-pack-main'},
+        el('label', {className: 'kit-pick'}, el('input', {type: 'checkbox', checked: selected.has(p.id),
+          onchange: e => { e.target.checked ? selected.add(p.id) : selected.delete(p.id); paintSel(); }}), ' отметить'),
         el('a', {href: '#epg/kit/' + p.id, className: 'kit-pack-title'}, p.title),
+        p.running && p.progress ? el('div', {}, el('progress', {value: p.progress.percent, max: 100}), ' собирается ' + p.progress.percent + '%' + (p.progress.what ? ' · ' + p.progress.what : '')) : null,
         el('div', {className: 'muted'}, (p.enabled ? '' : 'ВЫКЛЮЧЕН · ') + scheduleText(p.schedule_days, p.schedule_hours) + ' · ' + utcOffsetLabel(p.tz)),
         p.file?.gz_exists || p.file?.xml_exists ? urlCell(p.file.gz_exists ? p.file.gz_url : p.file.xml_url) : el('span', {className: 'muted'}, 'файл ещё не собран')),
       el('div', {className: 'kit-pack-stat'},
@@ -387,17 +391,38 @@ async function packsListView() {
   }
 
   // ---------- все наборы сразу ----------
+  const historyBox = el('details', {className: 'kit-history'}, el('summary', {}, 'Журнал прошлых пачек'), el('div', {}, 'Загрузка…'));
+  historyBox.addEventListener('toggle', async () => {
+    if (!historyBox.open) return;
+    const h = await api('/kit/batch/history');
+    historyBox.replaceChildren(el('summary', {}, 'Журнал прошлых пачек'), ...(h.batches.length ? h.batches.map(b => el('details', {},
+      el('summary', {}, stamp(b.started_at) + ' → ' + stamp(b.finished_at) + ' · наборов ' + b.total + ', готово ' + b.done + ', с ошибками ' + b.failed + (b.cancel ? ' · остановлена' : '')),
+      table(['Набор', 'Итог', 'Каналов', 'Передач', 'Ошибок'], (b.rows || []).map(r => [r.title,
+        r.state === 'done' ? '✓ обновлён ' + stamp(r.at) : r.state === 'fail' ? '✗ ' + (r.error || 'с ошибками') : r.state === 'skip' ? 'не запускался' : r.state,
+        r.channels ?? '', r.programmes ?? '', r.errors ?? '']))))
+      : [muted('Пачек ещё не было.')]));
+    historyBox.open = true;
+  });
+  const packs_all = () => data.packs || [];
+  const selBox = el('span', {className: 'muted'});
+  const paintSel = () => { selBox.textContent = selected.size ? 'Отмечено наборов: ' + selected.size : ''; };
   const batchBox = el('div', {className: 'muted'});
   const batchList = el('div', {className: 'stack'});
   function paintBatch() {
     const b = data.batch || {};
-    const items = (b.items || []).slice().reverse();
-    batchList.replaceChildren(...(items.length ? [el('details', {...(b.running ? {open: true} : {})},
-      el('summary', {}, 'Что уже обновлено в этой пачке: ' + items.length),
-      table(['Набор', 'Итог', 'Каналов', 'Передач', 'Ошибок'], items.map(i => [i.title,
-        i.ok ? el('span', {className: 'ok'}, '✓ обновлён') : el('span', {className: 'bad'}, '✗ ' + (i.error || 'с ошибками')),
-        i.channels ?? '—', i.programmes ?? '—', i.errors ?? '—']))
-    )] : []));
+    const order = {run: 0, wait: 1, done: 2, fail: 2, skip: 3};
+    const rows = (b.rows || []).map((r, i) => ({...r, i})).sort((x, y) => (order[x.state] - order[y.state]) || (y.at || 0) - (x.at || 0) || x.i - y.i);
+    const pct = b.total ? Math.round(((b.done || 0) + (b.current || []).reduce((n, id) => n + ((b.rows || []).find(r => r.id === id)?.percent || 0) / 100, 0)) / b.total * 100) : 0;
+    batchList.replaceChildren(...(rows.length ? [
+      b.running || b.finished_at ? el('div', {}, el('progress', {value: pct, max: 100}), ' ' + (b.running ? 'Пачка: ' + pct + '%' : 'Пачка завершена')) : null,
+      table(['', 'Набор', 'Что происходит', 'Каналов', 'Передач', 'Ошибок'], rows.map(r => [
+        r.state === 'done' ? el('span', {className: 'ok'}, '✓') : r.state === 'fail' ? el('span', {className: 'bad'}, '✗') : r.state === 'run' ? '⏳' : r.state === 'skip' ? '—' : '·',
+        r.title,
+        r.state === 'run' ? el('span', {}, el('progress', {value: r.percent || 0, max: 100}), ' ' + (r.percent || 0) + '%' + (r.what ? ' · ' + r.what : ''))
+          : r.state === 'wait' ? 'в очереди' : r.state === 'skip' ? 'не запускался (пачку остановили)'
+            : r.state === 'done' ? 'обновлён' + (r.at ? ' ' + stamp(r.at) : '') : 'с ошибками' + (r.error ? ': ' + r.error : '') + (r.at ? ' · ' + stamp(r.at) : ''),
+        r.channels ?? '', r.programmes ?? '', r.errors ?? '']))
+    ].filter(Boolean) : []));
     batchBox.textContent = b.running
       ? `Идёт сбор пачкой: готово ${b.done} из ${b.total} (одновременно до ${b.parallel}, сейчас ${(b.current || []).length}), с ошибками ${b.failed}`
       : b.finished_at ? `Последняя пачка: собрано ${b.done} из ${b.total}, с ошибками ${b.failed}` : '';
@@ -424,17 +449,28 @@ async function packsListView() {
           data = {...data, ...(await api('/kit/packs'))};
           paintBatch(); paint();
         }, true),
+        action('Собрать только отмеченные (по 4)', async () => {
+          if (!selected.size) { tell('Сначала отметьте наборы галочками «отметить»', true); return; }
+          data = {...data, batch: await api('/kit/batch/build', 'POST', {parallel: 4, ids: [...selected]})};
+          paintBatch(); paint();
+        }, true),
+        action('Отметить все', () => { packs_all().forEach(p => selected.add(p.id)); paint(); paintSel(); }),
+        action('Снять отметки', () => { selected.clear(); paint(); paintSel(); }),
         action('Собрать все включённые (по 4)', async () => {
           if (!confirm('Собрать все включённые наборы? Идут по очереди, по 4 одновременно. Нагрузка на сервер заметная — не запускайте ночью.')) return;
           data = {...data, batch: await api('/kit/batch/build', 'POST', {parallel: 4})};
           paintBatch();
           paint();
         }, true),
-        action('Всем: только по понедельникам в 9:00', async () => {
-          if (confirm('Поставить ВСЕМ наборам расписание «понедельник, 9:00»? Те, что нужны каждый день, потом отметьте в «Расписание» набора.')) await bulkPacks('weekly', 'Расписание «по понедельникам» у наборов');
-        }),
+        action('Расписание всем (или отмеченным)…', () => scheduleDialog(modalHost,
+          selected.size ? 'Расписание для отмеченных наборов: ' + selected.size : 'Расписание для ВСЕХ наборов', '1', '9',
+          async v => {
+            const r = await api('/kit/packs/bulk', 'POST', {action: 'schedule', ids: selected.size ? [...selected] : null, ...v});
+            tell('Расписание сохранено у наборов: ' + r.changed);
+            data = await api('/kit/packs'); paint();
+          })),
         action('Остановить пачку', async () => { await api('/kit/batch/cancel', 'POST'); tell('Новые наборы из пачки запускаться не будут, идущие доработают'); })),
-      batchBox, batchList);
+      selBox, batchBox, batchList, historyBox);
   }
 
   paint();
@@ -474,7 +510,7 @@ function howItWorks(open) {
       el('ul', {},
         li(el('strong', {}, 'Собрать сейчас'), ' — собрать весь набор прямо сейчас (вверху страницы набора). Идёт по очереди, с паузами между запросами, чтобы не нагружать сайты и «Эфир».'),
         li(el('strong', {}, 'Собрать источник'), ' (вкладка «Источники») — пересобрать только этот источник, остальные источники набора не трогаются; готовый файл набора обновится. Ошибка пишется рядом.'),
-        li(el('strong', {}, 'Включить/выключить все, Сбросить ошибки'), ' — массовые кнопки на странице «EPG KIT» (все наборы) и на вкладке «Источники» (все источники набора). «Собрать все включённые (по 4)» и «Включить все и собрать (по 4)» — наборы идут по очереди, по 4 одновременно (как только один закончился, стартует следующий). «Скрыть ошибки» рядом с «Собрать» убирает красное у набора.'),
+        li(el('strong', {}, 'Включить/выключить все, Сбросить ошибки'), ' — массовые кнопки на странице «EPG KIT» (все наборы) и на вкладке «Источники» (все источники набора). «Собрать все включённые (по 4)» и «Включить все и собрать (по 4)» — наборы идут по очереди, по 4 одновременно (как только один закончился, стартует следующий). «Скрыть ошибки» рядом с «Собрать» убирает красное у набора. Галочка «отметить» + «Собрать только отмеченные» — пачка из выбранных; «Расписание всем» — день недели и час сразу всем (или только отмеченным).'),
         li(el('strong', {}, 'Каналы с сайта'), ' — подтянуть с сайта весь список его каналов и добавить новые в набор (так находятся новые каналы). Уже добавленные не дублируются.'),
         li(el('strong', {}, 'Ежедневное обновление'), ' — «Настройки набора» → «Час автосбора» (например 9 или 4,16) и галка «Включён автосбор по расписанию» → «Сохранить». Раз в сутки панель сама пересоберёт набор в этот час.'),
         li('Каналы красным — у них нет программы или она короче 3 суток; «Показать только красные» (вкладка «Каналы»).')),

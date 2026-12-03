@@ -734,3 +734,26 @@ def test_bulk_packs_hide_and_show_errors(tmp_path):
     pack = store.create_pack("p1", "P1") if hasattr(store, "create_pack") else None
     assert store.bulk_packs("hide_errors") >= 0
     assert store.bulk_packs("show_errors") >= 0
+
+
+def test_bulk_schedule_and_batch_rows_history(tmp_path):
+    import time
+    svc = KitService(tmp_path, fetcher=None, min_interval=0.0)
+    store = svc.store
+    a = store.create_pack("A", slug="ra")
+    b = store.create_pack("B", slug="rb")
+    assert store.bulk_packs("schedule", [a["id"]], "2,5", "4,16") == 1
+    assert store.get_pack(a["id"])["schedule_days"] == "2,5" and store.get_pack(a["id"])["schedule_hours"] == "4,16"
+    assert store.get_pack(b["id"])["schedule_days"] == "1"
+    assert store.bulk_packs("schedule", None, "", "7") == 2 and store.get_pack(b["id"])["schedule_days"] == ""
+    svc.start_pack_build = lambda pack_id, days=None, background=True, scheduled=False: {"ok": True, "channels": 3, "programmes": 30, "errors": []}
+    assert svc.start_batch([a["id"]], 4)
+    assert svc.batch_state()["rows"][0]["title"] == "A"
+    for _ in range(100):
+        if not svc.batch_state().get("running"):
+            break
+        time.sleep(0.05)
+    st = svc.batch_state()
+    assert st["rows"][0]["state"] == "done" and st["rows"][0]["programmes"] == 30
+    hist = svc.batch_history()
+    assert hist and hist[0]["rows"][0]["state"] == "done"

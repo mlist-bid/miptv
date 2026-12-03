@@ -76,6 +76,8 @@ class KitService:
         self._active_packs: set[int] = set()
         self._active_sources: set[int] = set()
         self._batch: dict = {}
+        self._pack_progress: dict[int, dict] = {}
+        self._history_path = self.root / "data/kit_batches.json"
 
     def _load_options(self) -> dict:
         try:
@@ -123,9 +125,13 @@ class KitService:
 
         def run():
             try:
+                def report(fraction, what=""):
+                    with self._lock:
+                        self._pack_progress[pack_id] = {"percent": round(fraction * 100), "what": what}
+
                 result = collect_pack(
                     self.store, pack_id, self.out_dir,
-                    fetcher=self.fetcher, days=days, min_interval=self.min_interval, scheduled=scheduled,
+                    fetcher=self.fetcher, days=days, min_interval=self.min_interval, scheduled=scheduled, progress=report,
                 )
                 if scheduled:  # ежедневный автосбор заодно ищет новые каналы на сайтах (метка NEW), в набор они не добавляются
                     for src in self.store.list_sources(pack_id):
@@ -138,6 +144,7 @@ class KitService:
             finally:
                 with self._lock:
                     self._active_packs.discard(pack_id)
+                    self._pack_progress.pop(pack_id, None)
 
         if not background:
             return run()
@@ -183,9 +190,38 @@ class KitService:
         return True
 
     # ---------- сбор пачками: несколько наборов, по N одновременно ----------
+    def pack_progress(self, pack_id: int):
+        with self._lock:
+            return self._pack_progress.get(pack_id)
+
     def batch_state(self) -> dict:
         with self._lock:
-            return dict(self._batch)
+            b = dict(self._batch)
+            rows = []
+            for r in b.get("rows", []):
+                r = dict(r)
+                if r["state"] == "run":
+                    r.update(self._pack_progress.get(r["id"], {"percent": 0, "what": ""}))
+                rows.append(r)
+            b["rows"] = rows
+            b.pop("items", None)
+            return b
+
+    def batch_history(self) -> list:
+        import json
+        try:
+            return json.loads(self._history_path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _save_history(self, batch: dict):
+        import json
+        keep = {k: batch.get(k) for k in ("started_at", "finished_at", "total", "done", "failed", "parallel", "cancel")}
+        keep["rows"] = [{k: r.get(k) for k in ("id", "title", "state", "channels", "programmes", "errors", "error", "at")} for r in batch.get("rows", [])]
+        try:
+            self._history_path.write_text(json.dumps(([keep] + self.batch_history())[:30], ensure_ascii=False), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
 
     def start_batch(self, pack_ids: list[int] | None = None, parallel: int = 4) -> bool:
         """Собирает наборы по очереди, но не больше `parallel` одновременно (по умолчанию 4). False — пачка уже идёт."""
@@ -196,7 +232,8 @@ class KitService:
             enabled = [p["id"] for p in self.store.list_packs() if p["enabled"]]
             queue = [i for i in (pack_ids if pack_ids is not None else enabled) if self.store.get_pack(i)]
             self._batch = {"running": True, "total": len(queue), "done": 0, "failed": 0, "parallel": parallel,
-                           "started_at": time(), "current": [], "cancel": False, "items": []}
+                           "started_at": time(), "current": [], "cancel": False,
+                           "rows": [{"id": i, "title": (self.store.get_pack(i) or {}).get("title", str(i)), "state": "wait"} for i in queue]}
         threading.Thread(target=self._run_batch, args=(queue, parallel), daemon=True, name="kit-batch").start()
         return True
 
@@ -217,6 +254,9 @@ class KitService:
                         return
                     pack_id = todo.pop(0)
                     self._batch["current"].append(pack_id)
+                    for r in self._batch["rows"]:
+                        if r["id"] == pack_id:
+                            r["state"] = "run"
                 ok, item = False, {"id": pack_id, "title": (self.store.get_pack(pack_id) or {}).get("title", str(pack_id))}
                 try:
                     res = self.start_pack_build(pack_id, background=False)
@@ -228,7 +268,9 @@ class KitService:
                     item["error"] = f"{type(exc).__name__}: {exc}"[:200]
                 item.update(ok=ok, at=time())
                 with self._lock:
-                    self._batch.setdefault("items", []).append(item)
+                    for r in self._batch["rows"]:
+                        if r["id"] == pack_id:
+                            r.update(item, state="done" if ok else "fail")
                     self._batch["current"] = [i for i in self._batch["current"] if i != pack_id]
                     self._batch["done"] += 1
                     self._batch["failed"] += 0 if ok else 1
@@ -242,6 +284,11 @@ class KitService:
         finally:
             with self._lock:
                 self._batch.update(running=False, finished_at=time(), current=[])
+                for r in self._batch.get("rows", []):
+                    if r["state"] == "wait":
+                        r["state"] = "skip"  # пачку остановили — этот набор не запускался
+                snapshot = dict(self._batch)
+            self._save_history(snapshot)
 
     def rebuild_xml_only(self, pack_id: int) -> dict:
         pack = self.store.get_pack(pack_id)
