@@ -129,3 +129,9 @@
 - [x] IPTVXONE: в пачку добавлен XMLTV-источник «IPTVX лайт (наш сервер)» (https://panel.mlist.bid/iptvx/epg_lite.xml.gz, fill_existing; в файле времена со смещением +0300, tz не нужен) → 452 канала, ~58 тыс. передач. Старый скриптовый источник (403) ОТКЛЮЧЁН (не удалён).
 - [x] DSL: `[url] page = …`, `[page] arr[x] append` без правил = вся страница одним элементом (причина «передач не нашлось» у allente.*), Arr.Join, Arr.Find, Settings.UpdateNextWeek.
 - [ ] Проверить на живых сайтах после установки 1.132: telenet.tv, teliatv.ee, fe.otv.kg, sportklub, playnow.pl, allente.dk/fi/no/se. Ошибки, которые останутся, — записать сюда.
+
+## 1.133 (05.12 утро)
+Задача пользователя 05.12 00:31: у оператора в KIT все зарубежные источники обновились, у нас нет — найти причину.
+- [x] Причина (общая): интерпретатор DSL не знал ряда функций KIT → скрипт молча давал 0 передач. Добавлены: Date.AddMilliseconds, NotEmpty, Round, Fraction, ToLower/ToUpper, Str.Length, Date.AddYears, Date.Month, ToRating, Date.MinValue; Week.Current; пропуск 404 прошедших сегментов (telenet.tv).
+- [x] Проверочное поле probe в POST /kit/providers/{key}/test (кусок ответа сайта вокруг строки).
+- [ ] После установки 1.133 проверить serially: sportklub(UTC), a1.si, telenet.tv, fe.otv.kg, teliatv.ee (таймаут), allente.fi/no/se, filmweb.pl, magticom.ge, tvhebdo.com, meuguia-tv, magentatv.at. Не поддержано пока: Cookie.New, Get(), Date.New, Header[], idx.var, New[] (iltapulu.fi, flixed.io, tvguide.com, programme-tv, beinsports.com.tr, mobiletv.kg, sky.de).

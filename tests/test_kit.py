@@ -1058,3 +1058,58 @@ def test_allente_like_script_pages_array_and_page_key():
     runner = KitScriptRunner("allente.test", {"schedule.ini": sched}, fetcher=fetch, tz_name="UTC")
     items = runner.run_schedule({"source_number": "7", "name": "X"}, days=1, now=datetime(2026, 12, 5, 8, 0))
     assert len(items) >= 4 and {i.title for i in items} >= {"Новости 2026-12-05", "Кино 2026-12-06"}
+
+
+def test_missing_404_page_in_series_is_skipped_but_all_missing_is_error():
+    from miptv.kit.dsl import KitScriptRunner, DslError
+    sched = """version="2.00"
+[settings]
+\tupdate one day
+[url]
+\tcycle = 3
+\turl = "https://x.test/p/" + Idx.Url
+  [container] all turn
+\tstart = "<i>"
+  [container] var[title]
+\t!begin = "t="
+\t!end = ";"
+  [title]
+\tresult = Var[title]
+  [container] var[time]
+\t!begin = "h="
+\t!end = ";"
+  [time]
+\tresult = Date.Parse("05.12.2026 " + Var[time] + ":00", "dd.MM.yyyy HH:mm:ss")
+\tincludes date
+"""
+    mode = {"all_missing": False}
+
+    def fetch(url, **kw):
+        if mode["all_missing"] or url.endswith("/0"):
+            raise RuntimeError("Client error '404 Not Found' for url " + url)
+        return "<i>t=Шоу;h=10;<i>t=Фильм;h=11;<i>t=Ночь;h=12;"
+
+    from miptv.kit.dsl import ChannelItem, _EvalContext, parse_ini
+    runner = KitScriptRunner("t", {"schedule.ini": sched}, fetcher=fetch, tz_name="UTC")
+    secs = parse_ini(sched)
+
+    def pipeline():
+        ctx = _EvalContext({}, {}, ChannelItem(number="1", name="C", icon_url=""), None, now_dt=datetime(2026, 12, 5, 8, 0))
+        return runner._run_url_pipeline(secs, runner._run_settings_and_provider(secs, ctx), ctx)
+
+    assert len(pipeline()) == 2  # страница /0 отсутствует (404) — пропущена, остальные взяты
+    mode["all_missing"] = True
+    with pytest.raises(Exception):
+        pipeline()
+
+
+def test_dsl_extra_functions_addmilliseconds_notempty_round_tolower():
+    from miptv.kit.dsl import _EvalContext, parse_expr
+    ctx = _EvalContext({"v": "AbC", "e": ""}, {}, None, None)
+    ev = lambda t: ctx.eval(parse_expr(t))  # noqa: E731
+    assert ev('Date(Date.AddMilliseconds(Date.Parse("2026-01-01 10:00:00", "yyyy-MM-dd HH:mm:ss"), 90000), "HH:mm:ss")') == "10:01:30"
+    assert ev('ToLower(Var[v])') == "abc"
+    assert ev('NotEmpty(Var[e], "x")') == ""
+    assert ev('NotEmpty(Var[v], "x")') == "x"
+    assert ev('Round(25 / 20, 0)') in (1, 1.0)
+    assert ev('Str.Length(Var[v])') == 3

@@ -743,8 +743,12 @@ class _EvalContext:
                 return PROVIDER_PREFIX.rstrip("/")
             if low == "idx.url":
                 return self.idx_url
+            if low == "week.current":  # номер недели обновления: 0 — текущая, 1 — следующая (цикл по [url])
+                return self.idx_url
             if low == "idx.container":
                 return self.idx_container
+            if low == "date.minvalue":
+                return datetime(1, 1, 1)
             if low in ("date.now", "now"):
                 return self.now_dt
             if low in ("date.current", "current"):
@@ -856,7 +860,10 @@ class _EvalContext:
                     return _format_dotnet_date(v, "dd.MM.yyyy HH:mm:ss", self.lang)
                 return str(v)
             if fn == "num":
-                v = str(self.eval(args[0])).strip()
+                raw = self.eval(args[0])
+                if isinstance(raw, bool):
+                    return int(raw)
+                v = str(raw).strip()
                 try:
                     return int(v)
                 except ValueError:
@@ -882,6 +889,47 @@ class _EvalContext:
                 dt = self.eval(args[0])
                 n = float(str(self.eval(args[1])).strip() or 0)
                 return dt + timedelta(seconds=n)
+            if fn in ("date.addmilliseconds", "addmilliseconds"):
+                dt = self.eval(args[0])
+                n = float(str(self.eval(args[1])).strip() or 0)
+                return dt + timedelta(milliseconds=n)
+            if fn in ("date.addyears", "addyears"):
+                dt = self.eval(args[0])
+                n = int(float(str(self.eval(args[1])).strip() or 0))
+                try:
+                    return dt.replace(year=dt.year + n)
+                except ValueError:  # 29 февраля
+                    return dt.replace(year=dt.year + n, day=28)
+            if fn in ("date.month", "date.get.month"):
+                return self.eval(args[0]).month
+            if fn == "notempty":
+                v = self.eval(args[0])
+                empty = v is None or (isinstance(v, str) and not v.strip())
+                return self.eval(args[1]) if not empty else ""
+            if fn == "tolower":
+                return str(self.eval(args[0])).lower()
+            if fn == "toupper":
+                return str(self.eval(args[0])).upper()
+            if fn == "str.length":
+                return len(str(self.eval(args[0])))
+            if fn == "round":
+                x = float(str(self.eval(args[0])).replace(",", ".") or 0)
+                nd = int(float(str(self.eval(args[1])))) if len(args) > 1 else 0
+                r = round(x, nd)
+                return int(r) if nd == 0 else r
+            if fn == "fraction":
+                try:
+                    x = float(str(self.eval(args[0])).replace(",", ".") or 0)
+                except ValueError:
+                    x = 0.0
+                return x - int(x)
+            if fn == "torating":
+                try:
+                    x = float(str(self.eval(args[0])).replace(",", ".") or 0)
+                    mx = float(str(self.eval(args[1]))) if len(args) > 1 else 10.0
+                except ValueError:
+                    return ""
+                return f"{x:g}/{mx:g}"
             if fn == "date":
                 dt = self.eval(args[0])
                 if not isinstance(dt, datetime):
@@ -1476,13 +1524,18 @@ class KitScriptRunner:
             return [("", ctx)]
         pages = []
         last_page = ""
+        skipped_404 = None
         for pos_idx, sec_i in enumerate(url_indices):
             sec = sections[sec_i]
             next_url_i = url_indices[pos_idx + 1] if pos_idx + 1 < len(url_indices) else len(sections)
             cycle = 1
+            has_cycle = False
             for _, k, expr in sec.lines:
                 if k == "cycle" and expr:
                     cycle = max(1, int(float(str(ctx.eval(parse_expr(expr))))))
+                    has_cycle = True
+            if not has_cycle and any(k == "url" and expr and "week.current" in expr.lower() for _, k, expr in sec.lines):
+                cycle = 2  # адрес зависит от Week.Current: качаем текущую и следующую неделю
             is_last_url = pos_idx == len(url_indices) - 1
             for cyc in range(cycle):
                 uctx = _EvalContext(
@@ -1490,7 +1543,14 @@ class KitScriptRunner:
                     idx_url=cyc, now_dt=ctx.now_dt, current_dt=ctx.current_dt,
                     day_idx=ctx.day_idx, lang=settings["lang"], tz_name=self.tz_name,
                 )
-                page_text = self._fetch_from_url_sec(sec, settings, uctx)
+                try:
+                    page_text = self._fetch_from_url_sec(sec, settings, uctx)
+                except Exception as exc:  # noqa: BLE001
+                    # Из серии страниц одна может отсутствовать (прошедшие сутки у telenet.tv → 404) — это не ошибка источника.
+                    if cycle > 1 and "404" in str(exc):
+                        skipped_404 = exc
+                        continue
+                    raise
                 last_page = page_text
                 # Выполняем [page] var[...] сразу после этого [url]
                 for sub in sections[sec_i + 1:next_url_i]:
@@ -1504,6 +1564,8 @@ class KitScriptRunner:
                 ctx.arrs.update(uctx.arrs)
                 if is_last_url:
                     pages.append((page_text, uctx))
+        if not pages and skipped_404 is not None:
+            raise skipped_404  # все страницы серии отсутствуют — это уже ошибка
         return pages or [(last_page, ctx)]
 
     def _apply_single_global(self, sec: IniSection, text: str, ctx: _EvalContext) -> str:

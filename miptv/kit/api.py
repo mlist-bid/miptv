@@ -30,6 +30,7 @@ class ProviderTest(BaseModel):
     number: str = Field(default="", max_length=200)
     name: str = Field(default="", max_length=200)
     days: int = Field(default=1, ge=1, le=3)
+    probe: str = Field(default="", max_length=80)
 
 
 PROVIDER_TEMPLATE_CHANNELS = """version="1.00"
@@ -80,8 +81,9 @@ PROVIDER_TEMPLATE_SCHEDULE = """version="1.00"
 class _RecordingFetcher:
     """Обёртка над HttpxFetcher: запоминает адреса, коды/размеры и начало ответа — для окна «Проверить» в редакторе скриптов."""
 
-    def __init__(self, inner):
+    def __init__(self, inner, probe: str = ""):
         self.inner = inner
+        self.probe = probe
         self.log: list[dict] = []
 
     def fetch(self, url, method="GET", headers=None, data=None, timeout=30.0, charset="utf-8", cookie_jar="default", blacklist=None, **kw):
@@ -103,6 +105,9 @@ class _RecordingFetcher:
             entry["sent"] = {k: (("скрыто, длина %d, начало %s…" % (len(str(v)), str(v)[:10])) if k.lower() == "authorization" else str(v)[:80]) for k, v in (headers or {}).items()}
         entry["bytes"] = len(body)
         entry["head"] = body[:600]
+        if self.probe:  # кусок ответа вокруг искомой строки: видно, как сайт на самом деле отдаёт нужное поле
+            at = body.find(self.probe)
+            entry["probe_at"] = body[max(0, at - 250): at + 450] if at >= 0 else "(строка не найдена в ответе)"
         return body
 
     def close(self):
@@ -117,10 +122,10 @@ def _provider_view(prov: dict) -> dict:
     }
 
 
-def run_provider_test(prov: dict, what: str, region: str, number: str, name: str, days: int) -> dict:
+def run_provider_test(prov: dict, what: str, region: str, number: str, name: str, days: int, probe: str = "") -> dict:
     """Пробный запуск скрипта: ничего не сохраняет, показывает какие адреса открывались и что получилось."""
     from .dsl import HttpxFetcher, KitScriptRunner
-    rec = _RecordingFetcher(HttpxFetcher())
+    rec = _RecordingFetcher(HttpxFetcher(), probe)
     runner = KitScriptRunner(prov["key"], prov["files"], fetcher=rec)
     result: dict = {"what": what, "ok": True, "error": "", "items": [], "count": 0}
     try:
@@ -332,7 +337,7 @@ def kit_router(services, require):
         prov = store.get_provider(key)
         if not prov:
             raise HTTPException(404, "Скрипт не найден")
-        return run_provider_test(prov, body.what, body.region, body.number, body.name, body.days)
+        return run_provider_test(prov, body.what, body.region, body.number, body.name, body.days, body.probe)
 
     @router.get("/packs")
     def list_packs(request: Request):
