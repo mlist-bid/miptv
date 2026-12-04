@@ -610,7 +610,7 @@ export async function playlistView(tableName) {
   };
   const flagOptions = [['', 'Любой'], ['true', 'Да'], ['false', 'Нет']];
   const filters = form(async data => {
-    for (const key of ['q', 'sort', 'desc', 'status', 'group', 'hd', 'adult', 'enable_tv_archive', 'hide', 'geo']) {
+    for (const key of ['q', 'sort', 'desc', 'status', 'group', 'hd', 'adult', 'enable_tv_archive', 'hide', 'geo', 'epg']) {
       delete state[key];
       if (data.get(key)) state[key] = data.get(key);
     }
@@ -629,9 +629,11 @@ export async function playlistView(tableName) {
       ...['hd', 'adult', 'enable_tv_archive', 'hide', 'geo'].map(key =>
         select(labels[key] || 'С геоблокировкой', key, flagOptions,
           key === 'hide' ? query.get('hide') || '' : '')),
+      select('ID ЭПГ (программа передач)', 'epg', [['', 'Любой'], ['true', 'Прописан'], ['false', 'Не прописан']], query.get('epg') || ''),
     ] : null,
   ), bar(submit('Применить')));
   if (filters.elements.hide?.value) state.hide = filters.elements.hide.value;
+  if (filters.elements.epg?.value) state.epg = filters.elements.epg.value;
   if (filters.elements.status?.value) state.status = filters.elements.status.value;
 
   function bulkControls() {
@@ -710,13 +712,21 @@ export async function playlistView(tableName) {
         result.items.map(row => [selectRow(row), el('div', {}, el('strong', {}, row.login),
           row.fio !== 'None' ? el('div', {className: 'muted'}, row.fio) : null), row.time, row.device,
           badge(statusLabels[row.status], row.status === 'active' ? 'success' : 'alert'), open(row)])),
-      channels: () => table([all, '№', 'Канал', 'Группа', 'Статус', 'Запросов', 'Действия'],
-        result.items.map(row => [selectRow(row), row.position ?? '', el('strong', {}, row.name), row.group_name,
-          bar(badge(row.hide ? 'Скрыт' : 'В плейлисте', row.hide ? 'alert' : 'success'),
-            row.hd ? badge('HD') : null, row.adult ? badge('18+') : null, row.enable_tv_archive ? badge('Архив') : null),
-          row.request, bar(open(row),
-            action('▲', () => moveChannel(row, 'up', () => {}, load)),
-            action('▼', () => moveChannel(row, 'down', () => {}, load)))])),
+      channels: () => {
+        const t = table([all, '№', 'Канал', 'Группа', 'Статус', 'EPG', 'Запросов', 'Действия'],
+          result.items.map(row => {
+            const epgId = row.tvg_id && row.tvg_id !== 'None' ? row.tvg_id : '';
+            return [selectRow(row), row.position ?? '', el('strong', {}, row.name), row.group_name,
+              bar(badge(row.hide ? 'Скрыт' : 'В плейлисте', row.hide ? 'alert' : 'success'),
+                row.hd ? badge('HD') : null, row.adult ? badge('18+') : null, row.enable_tv_archive ? badge('Архив') : null),
+              epgId ? el('span', {title: epgId}, badge('EPG ✓', 'success'), ' ', el('span', {className: 'muted'}, epgId)) : badge('нет EPG', 'alert'),
+              row.request, bar(open(row),
+                action('▲', () => moveChannel(row, 'up', () => {}, load)),
+                action('▼', () => moveChannel(row, 'down', () => {}, load)))];
+          }));
+        t.classList.add('pl-compact');
+        return t;
+      },
       portals: () => table(['Сериал', 'Файл', 'Сезон', 'Серия', 'Действия'],
         result.items.map(row => [row.name, row.name_file, row.s, row.e, open(row)])),
     }[tableName]() : empty('По этим условиям ничего не найдено');

@@ -30,6 +30,7 @@ class ListRequest(BaseModel):
     enable_tv_archive: bool | None = None
     hide: bool | None = None
     geo: bool | None = None
+    epg: bool | None = None  # True — у канала прописан ID ЭПГ, False — не прописан
 
 
 class Change(BaseModel):

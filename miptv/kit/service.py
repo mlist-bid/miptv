@@ -345,15 +345,15 @@ class KitService:
 
     def _save_history(self, batch: dict):
         import json
-        keep = {k: batch.get(k) for k in ("started_at", "finished_at", "total", "done", "failed", "parallel", "cancel")}
+        keep = {k: batch.get(k) for k in ("started_at", "finished_at", "total", "done", "failed", "warned", "parallel", "cancel")}
         keep["rows"] = [{k: r.get(k) for k in ("id", "title", "state", "channels", "programmes", "errors", "error", "at")} for r in batch.get("rows", [])]
         try:
             self._history_path.write_text(json.dumps(([keep] + self.batch_history())[:30], ensure_ascii=False), encoding="utf-8")
         except Exception:  # noqa: BLE001
             pass
 
-    def start_batch(self, pack_ids: list[int] | None = None, parallel: int = 4) -> bool:
-        """Собирает наборы по очереди, но не больше `parallel` одновременно (по умолчанию 4). False — пачка уже идёт."""
+    def start_batch(self, pack_ids: list[int] | None = None, parallel: int = 2) -> bool:
+        """Собирает наборы по очереди, но не больше `parallel` одновременно (по умолчанию 2: сервер слабый). False — пачка уже идёт."""
         parallel = max(1, min(int(parallel), 5))
         with self._lock:
             if self._batch.get("running"):
@@ -402,13 +402,17 @@ class KitService:
                     ok = False
                     item["error"] = f"{type(exc).__name__}: {exc}"[:200]
                 item.update(ok=ok, at=time())
+                got = bool(item.get("programmes"))
+                # зелёная — всё скачано; жёлтая — скачано, но с ошибками; красная — не скачано ничего
+                state = "done" if ok else ("warn" if got and not item.get("error") else "fail")
                 with self._lock:
                     for r in self._batch["rows"]:
                         if r["id"] == pack_id:
-                            r.update(item, state="done" if ok else "fail")
+                            r.update(item, state=state)
                     self._batch["current"] = [i for i in self._batch["current"] if i != pack_id]
                     self._batch["done"] += 1
-                    self._batch["failed"] += 0 if ok else 1
+                    self._batch["failed"] += 1 if state == "fail" else 0
+                    self._batch["warned"] = self._batch.get("warned", 0) + (1 if state == "warn" else 0)
 
         try:
             threads = [threading.Thread(target=worker, daemon=True, name=f"kit-batch-{n}") for n in range(parallel)]

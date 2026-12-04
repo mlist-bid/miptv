@@ -5,6 +5,8 @@ import json
 import re
 import sqlite3
 from time import time
+
+from .errtext import classify
 import unicodedata
 from zoneinfo import ZoneInfo
 
@@ -223,15 +225,32 @@ class KitStore:
             return dict(row) if row else None
 
     # ---------- наборы (packs) ----------
+    def pack_counts(self, fresh: bool = False) -> dict:
+        """Число источников/каналов/передач по наборам — одним проходом и с кэшем на 15 с
+        (иначе страница наборов считает передачи 54 раза и виснет, пока идёт сбор)."""
+        now = time()
+        cached = getattr(self, "_counts_cache", None)
+        if cached and not fresh and now - cached[0] < 15:
+            return cached[1]
+        out: dict[int, dict] = {}
+        for r in self.all("SELECT pack_id, COUNT(*) AS n FROM sources GROUP BY pack_id"):
+            out.setdefault(r["pack_id"], {})["sources"] = r["n"]
+        for r in self.all("SELECT pack_id, COUNT(*) AS n FROM channels WHERE enabled=1 GROUP BY pack_id"):
+            out.setdefault(r["pack_id"], {})["channels"] = r["n"]
+        for r in self.all("""SELECT c.pack_id AS pack_id, COUNT(*) AS n FROM programmes pr
+                             JOIN channels c ON c.id=pr.channel_id WHERE c.enabled=1 GROUP BY c.pack_id"""):
+            out.setdefault(r["pack_id"], {})["programmes"] = r["n"]
+        self._counts_cache = (now, out)
+        return out
+
     def list_packs(self):
-        rows = self.all(
-            """SELECT p.*,
-                      (SELECT COUNT(*) FROM sources s WHERE s.pack_id=p.id) AS sources_count,
-                      (SELECT COUNT(*) FROM channels c WHERE c.pack_id=p.id AND c.enabled=1) AS channels_count,
-                      (SELECT COUNT(*) FROM programmes pr JOIN channels c ON c.id=pr.channel_id
-                       WHERE c.pack_id=p.id AND c.enabled=1) AS programmes_count
-               FROM packs p ORDER BY p.id"""
-        )
+        rows = self.all("SELECT p.* FROM packs p ORDER BY p.id")
+        counts = self.pack_counts()
+        for r in rows:
+            c = counts.get(r["id"], {})
+            r["sources_count"] = c.get("sources", 0)
+            r["channels_count"] = c.get("channels", 0)
+            r["programmes_count"] = c.get("programmes", 0)
         return rows
 
     def get_pack(self, pack_id: int):
@@ -487,6 +506,24 @@ class KitStore:
         with self.write() as db:
             return db.execute(f"UPDATE sources SET {sets[action]} WHERE {where}", args).rowcount
 
+    def bulk_sources_any(self, action: str, ids: list[int]) -> int:
+        """Действие над источниками из разных наборов сразу: enable / disable / hide_errors / show_errors / clear_errors / delete."""
+        ids = [int(i) for i in ids]
+        if not ids:
+            return 0
+        if action == "delete":
+            return sum(1 for i in ids if self.delete_source(i))
+        sets = {"enable": "enabled=1", "disable": "enabled=0", "hide_errors": "hide_errors=1", "show_errors": "hide_errors=0",
+                "clear_errors": "last_ok=NULL, last_error=NULL"}
+        if action not in sets:
+            raise ValueError("Неизвестное действие")
+        marks = ",".join("?" for _ in ids)
+        with self.write() as db:
+            n = db.execute(f"UPDATE sources SET {sets[action]} WHERE id IN ({marks})", ids).rowcount
+            if action in ("hide_errors", "clear_errors"):  # красное убираем сразу: новый сбор его уже не вернёт (для скрытых)
+                db.execute(f"UPDATE packs SET last_build_ok=NULL WHERE last_build_ok=0 AND id IN (SELECT pack_id FROM sources WHERE id IN ({marks}))", ids)
+            return n
+
     def bulk_packs(self, action: str, ids: list[int] | None = None, schedule_days: str | None = None, schedule_hours: str | None = None) -> int:
         """enable / disable наборов; clear_errors — стереть отметки и записи об ошибках (новый сбор покажет актуальные)."""
         if action not in ("enable", "disable", "clear_errors", "hide_errors", "show_errors", "weekly", "schedule"):
@@ -543,7 +580,9 @@ class KitStore:
             for src in self.list_sources(pack["id"]):
                 if src.get("last_ok") == 0 or src.get("last_error"):
                     n = (self.one("SELECT COUNT(*) AS n FROM channels WHERE source_id=?", (src["id"],)) or {"n": 0})["n"]
+                    info = classify(src.get("last_error") or "не собрался")
                     bad.append({"id": src["id"], "name": src["name"], "kind": src["kind"], "error": src.get("last_error") or "не собрался",
+                                "category": info["kind"], "label": info["label"], "advice": info["advice"], "fix": info["fix"],
                                 "browser": str(src.get("last_error") or "").startswith("unsupported: browser"),
                                 "enabled": bool(src["enabled"]), "hidden": bool(src.get("hide_errors")),
                                 "last_run_at": src.get("last_run_at"), "channels": n})
@@ -828,6 +867,7 @@ class KitStore:
 
     def clear_programmes(self, pack_ids: list[int] | None = None) -> dict:
         """Стирает собранные передачи (каналы, источники и настройки остаются) — у выбранных наборов или у всех."""
+        self._counts_cache = None
         with self.write() as db:
             if pack_ids is None:
                 n = db.execute("DELETE FROM programmes").rowcount

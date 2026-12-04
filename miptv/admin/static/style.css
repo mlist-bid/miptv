@@ -421,3 +421,14 @@ details.kit-group[open] > summary::before { content: '▾'; }
 .kit-pick { display: inline-flex; gap: .3rem; align-items: center; }
 .kit-live { display: grid; gap: .15rem; font-size: .85rem; }
 .kit-liveurl { max-width: 38rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .75rem; }
+
+.warn, span.warn { color: #e0a800; }
+.kit-errtag { display: inline-block; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--line, #444); font-size: .8em; margin-right: 6px; }
+.kit-errtag.script { border-color: #22c55e; }
+.kit-errtag.layout { border-color: #e0a800; }
+.kit-errtag.blocked, .kit-errtag.gone, .kit-errtag.browser { border-color: var(--negative); }
+.kit-errtag.temp { border-color: #60a5fa; }
+
+.pl-compact td, .pl-compact th { font-size: .82rem; padding: 4px 8px; }
+.pl-compact .badge { font-size: .72rem; padding: 1px 6px; }
+.pl-compact .muted { font-size: .75rem; }

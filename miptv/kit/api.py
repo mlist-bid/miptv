@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from ..config import SLUG
 from ..viewers import base_url
+from .errtext import pack_status
 from .store import resolve_zone
 
 
@@ -208,6 +209,11 @@ class BulkSources(BaseModel):
     ids: list[int] | None = Field(default=None, max_length=2000)
 
 
+class BulkAnySources(BaseModel):
+    action: Literal["enable", "disable", "clear_errors", "hide_errors", "show_errors", "delete"]
+    ids: list[int] = Field(max_length=3000)
+
+
 class RemovedKey(BaseModel):
     pack_id: int
     provider_key: str = Field(max_length=200)
@@ -222,7 +228,7 @@ class BulkPacks(BaseModel):
 
 class BatchBuild(BaseModel):
     ids: list[int] | None = Field(default=None, max_length=2000)
-    parallel: int = Field(default=4, ge=1, le=5)
+    parallel: int = Field(default=2, ge=1, le=5)
 
 
 class CatalogAdd(BaseModel):
@@ -334,7 +340,7 @@ def kit_router(services, require):
         for p in packs:
             p["running"] = kit.is_pack_running(p["id"])
             p["file"] = _pack_file_info(kit, cfg, request, p)
-            done = [r for r in store.list_runs(pack_id=p["id"], limit=8) if r.get("finished_at") is not None]
+            done = [r for r in store.list_runs(pack_id=p["id"], limit=3) if r.get("finished_at") is not None]
             r = done[0] if done else None
             shown = [e for e in (r.get("errors") or []) if not e.get("muted")] if r else []
             hidden = len((r.get("errors") or [])) - len(shown) if r else 0
@@ -344,6 +350,7 @@ def kit_router(services, require):
             } if r else None
             if p.get("last_build_ok") == 0 and r and not shown and hidden:
                 p["last_build_ok"] = 1  # остались только ошибки источников, которые вы скрыли
+            p["status"] = pack_status(p["last_run"], p.get("last_build_ok"))  # ok — зелёная, warn — жёлтая, fail — красная
             p["progress"] = kit.pack_progress(p["id"])
             srcs = store.list_sources(p["id"])
             p["errors_hidden"] = bool(srcs) and all(x.get("hide_errors") for x in srcs)
@@ -426,6 +433,33 @@ def kit_router(services, require):
     def errors_journal():
         """Журнал ошибок: какие наборы и источники плохо собираются + удалённые источники (их можно вернуть)."""
         return {"packs": store.error_journal(), "removed": store.list_removed()}
+
+    @router.post("/sources/bulk")
+    def bulk_sources_any(body: BulkAnySources):
+        """Один раз для источников из любых наборов: отключить / включить / скрыть ошибки навсегда / удалить насовсем."""
+        try:
+            return {"changed": store.bulk_sources_any(body.action, body.ids)}
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @router.get("/errors/report")
+    def errors_report():
+        """Отчёт по всем ошибкам текстом (скачать и отдать на разбор): набор, источник, тип, что делать."""
+        lines = ["ОТЧЁТ ПО ОШИБКАМ EPG KIT", ""]
+        journal = store.error_journal()
+        for p in journal:
+            lines.append(f"## {p['pack']} (набор {p['pack_id']}){'' if p['enabled'] else ' — выключен'}")
+            for s in p["sources"]:
+                lines.append(f"- источник {s['id']} «{s['name']}»: каналов {s['channels']}; тип: {s['label']}; "
+                             f"{'отключён' if not s['enabled'] else 'включён'}{'; ошибки скрыты' if s['hidden'] else ''}")
+                lines.append(f"    ошибка: {' '.join(str(s['error']).split())[:400]}")
+                lines.append(f"    что делать: {s['advice']}")
+            for r in p["run_errors"]:
+                lines.append(f"- по каналам, {r['source']}: {r['count']} — например, {r['sample']}")
+            lines.append("")
+        text = "\n".join(lines)
+        return Response(text, media_type="text/plain; charset=utf-8",
+                        headers={"Content-Disposition": 'attachment; filename="epgkit-errors.txt"'})
 
     @router.post("/removed/restore")
     def restore_removed(body: RemovedKey):

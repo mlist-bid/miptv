@@ -53,9 +53,12 @@ function freshnessBadge(pack) {
   }
   const ageH = (Date.now() / 1000 - pack.last_build_at) / 3600;
   const text = 'обновлён ' + ago(pack.last_build_at) + ' (' + stamp(pack.last_build_at) + ')';
-  const box = el('span', {className: 'epg-status'}, (pack.last_build_ok === 0 ? '✗ Ошибка · ' : ageH < 26 ? '✓ ' : '⚠ ') + text);
-  if (pack.last_build_ok === 0 || ageH >= 72) box.dataset.state = 'late';
-  else if (ageH >= 26) box.dataset.state = 'wait';
+  // зелёная галочка — скачано без ошибок; жёлтый знак — скачано, но с ошибками; красный крестик — не скачано ничего
+  const st = pack.status || (pack.last_build_ok === 0 ? 'fail' : 'ok');
+  const mark = st === 'fail' ? '✗ Не скачано · ' : st === 'warn' ? '⚠ Скачано с ошибками · ' : ageH < 26 ? '✓ ' : '⚠ ';
+  const box = el('span', {className: 'epg-status'}, mark + text);
+  if (st === 'fail' || ageH >= 72) box.dataset.state = 'late';
+  else if (st === 'warn' || ageH >= 26) box.dataset.state = 'wait';
   else box.dataset.state = 'done';
   return box;
 }
@@ -378,7 +381,8 @@ async function packsListView() {
         el('summary', {className: 'kit-grouphead'},
           el('h2', {}, g || (groups.length ? 'Без группы' : 'Наборы')),
           el('span', {className: 'muted'}, list.length + ' наб. · ' + list.reduce((n, p) => n + (p.channels_count || 0), 0).toLocaleString('ru-RU') + ' каналов'),
-          list.some(p => p.last_build_ok === 0) ? el('span', {className: 'bad'}, 'есть ошибки') : null,
+          list.some(p => p.status === 'fail') ? el('span', {className: 'bad'}, 'не скачано: ' + list.filter(p => p.status === 'fail').length) : null,
+          list.some(p => p.status === 'warn') ? el('span', {className: 'warn'}, 'с ошибками: ' + list.filter(p => p.status === 'warn').length) : null,
           g && !list.length ? action('Удалить пустую группу', async () => { await setGroups((opts.groups || []).filter(x => x !== g)); await refresh(); }) : null),
         body);
       box.addEventListener('toggle', () => { try { localStorage.setItem(key, box.open ? 'open' : 'closed'); } catch { /* ok */ } });
@@ -426,7 +430,7 @@ async function packsListView() {
     historyBox.replaceChildren(el('summary', {}, 'Журнал прошлых пачек'), ...(h.batches.length ? h.batches.map(b => el('details', {},
       el('summary', {}, stamp(b.started_at) + ' → ' + stamp(b.finished_at) + ' · наборов ' + b.total + ', готово ' + b.done + ', с ошибками ' + b.failed + (b.cancel ? ' · остановлена' : '')),
       table(['Набор', 'Итог', 'Каналов', 'Передач', 'Ошибок'], (b.rows || []).map(r => [r.title,
-        r.state === 'done' ? '✓ обновлён ' + stamp(r.at) : r.state === 'fail' ? '✗ ' + (r.error || 'с ошибками') : r.state === 'skip' ? 'не запускался' : r.state,
+        r.state === 'done' ? '✓ обновлён ' + stamp(r.at) : r.state === 'warn' ? '⚠ скачано с ошибками (' + (r.errors ?? '?') + ') ' + stamp(r.at) : r.state === 'fail' ? '✗ ' + (r.error || 'с ошибками') : r.state === 'skip' ? 'не запускался' : r.state,
         r.channels ?? '', r.programmes ?? '', r.errors ?? '',
         r.state === 'run' ? action('⏹ Стоп', async () => { await api('/kit/packs/' + r.id + '/stop', 'POST'); tell('Останавливаю «' + r.title + '»'); }) : '']))))
       : [muted('Пачек ещё не было.')]));
@@ -472,16 +476,16 @@ async function packsListView() {
     batchList.replaceChildren(...(rows.length ? [
       b.running || b.finished_at ? el('div', {}, el('progress', {value: pct, max: 100}), ' ' + (b.running ? 'Пачка: ' + pct + '%' : 'Пачка завершена')) : null,
       table(['', 'Набор', 'Что происходит', 'Каналов', 'Передач', 'Ошибок', ''], rows.map(r => [
-        r.state === 'done' ? el('span', {className: 'ok'}, '✓') : r.state === 'fail' ? el('span', {className: 'bad'}, '✗') : r.state === 'run' ? '⏳' : r.state === 'skip' ? '—' : '·',
+        r.state === 'done' ? el('span', {className: 'ok'}, '✓') : r.state === 'warn' ? el('span', {className: 'warn'}, '⚠') : r.state === 'fail' ? el('span', {className: 'bad'}, '✗') : r.state === 'run' ? '⏳' : r.state === 'skip' ? '—' : '·',
         r.title,
         r.state === 'run' ? (r.requests != null ? liveLine(r) : el('span', {}, el('progress', {value: r.percent || 0, max: 100}), ' ' + (r.percent || 0) + '%' + (r.what ? ' · ' + r.what : '')))
           : r.state === 'wait' ? 'в очереди' : r.state === 'skip' ? 'не запускался (пачку остановили)'
-            : r.state === 'done' ? 'обновлён' + (r.at ? ' ' + stamp(r.at) : '') : 'с ошибками' + (r.error ? ': ' + r.error : '') + (r.at ? ' · ' + stamp(r.at) : ''),
+            : r.state === 'done' ? 'обновлён' + (r.at ? ' ' + stamp(r.at) : '') : r.state === 'warn' ? 'скачано, ошибок: ' + (r.errors ?? '?') + (r.at ? ' · ' + stamp(r.at) : '') : 'не скачано' + (r.error ? ': ' + r.error : '') + (r.at ? ' · ' + stamp(r.at) : ''),
         r.channels ?? '', r.programmes ?? '', r.errors ?? '']))
     ].filter(Boolean) : []));
     batchBox.textContent = b.running
-      ? `Идёт сбор пачкой: готово ${b.done} из ${b.total} (одновременно до ${b.parallel}, сейчас ${(b.current || []).length}), с ошибками ${b.failed}`
-      : b.finished_at ? `Последняя пачка: собрано ${b.done} из ${b.total}, с ошибками ${b.failed}` : '';
+      ? `Идёт сбор пачкой: готово ${b.done} из ${b.total} (одновременно до ${b.parallel}, сейчас ${(b.current || []).length}), не скачано ${b.failed}, с ошибками (но скачано) ${b.warned || 0}`
+      : b.finished_at ? `Последняя пачка: собрано ${b.done} из ${b.total}, не скачано ${b.failed}, с ошибками (но скачано) ${b.warned || 0}` : '';
   }
   async function bulkPacks(action, text) {
     const r = await api('/kit/packs/bulk', 'POST', {action});
@@ -502,23 +506,23 @@ async function packsListView() {
           if (!confirm('Спросить у всех включённых сайтов-источников списки каналов, чтобы найти новые и переименованные? Это идёт по очереди и занимает несколько минут; в наборы ничего не добавляется.')) return;
           paintScan(await api('/kit/catalog/scan-all', 'POST'));
         }, true),
-        action('Включить все и собрать (по 4)', async () => {
-          if (!confirm('Включить ВСЕ наборы и собрать их по очереди, по 4 одновременно? Нагрузка на сервер заметная — не запускайте ночью.')) return;
+        action('Включить все и собрать (по 2)', async () => {
+          if (!confirm('Включить ВСЕ наборы и собрать их по очереди, по 2 одновременно? Нагрузка на сервер заметная — не запускайте ночью.')) return;
           await api('/kit/packs/bulk', 'POST', {action: 'enable'});
-          data = {...data, batch: await api('/kit/batch/build', 'POST', {parallel: 4})};
+          data = {...data, batch: await api('/kit/batch/build', 'POST', {parallel: 2})};
           data = {...data, ...(await api('/kit/packs'))};
           paintBatch(); paint();
         }, true),
-        action('Собрать только отмеченные (по 4)', async () => {
+        action('Собрать только отмеченные (по 2)', async () => {
           if (!selected.size) { tell('Сначала отметьте наборы галочками «отметить»', true); return; }
-          data = {...data, batch: await api('/kit/batch/build', 'POST', {parallel: 4, ids: [...selected]})};
+          data = {...data, batch: await api('/kit/batch/build', 'POST', {parallel: 2, ids: [...selected]})};
           paintBatch(); paint();
         }, true),
         action('Отметить все', () => { packs_all().forEach(p => selected.add(p.id)); paint(); paintSel(); }),
         action('Снять отметки', () => { selected.clear(); paint(); paintSel(); }),
-        action('Собрать все включённые (по 4)', async () => {
-          if (!confirm('Собрать все включённые наборы? Идут по очереди, по 4 одновременно. Нагрузка на сервер заметная — не запускайте ночью.')) return;
-          data = {...data, batch: await api('/kit/batch/build', 'POST', {parallel: 4})};
+        action('Собрать все включённые (по 2)', async () => {
+          if (!confirm('Собрать все включённые наборы? Идут по очереди, по 2 одновременно. Нагрузка на сервер заметная — не запускайте ночью.')) return;
+          data = {...data, batch: await api('/kit/batch/build', 'POST', {parallel: 2})};
           paintBatch();
           paint();
         }, true),
@@ -553,7 +557,7 @@ async function packsListView() {
         action('Импорт KIT', openImport, true),
         action('Новый набор', openNewPack),
         action('Параметры', openOptions),
-        el('a', {href: '#epg/kit/errors', className: 'button'}, 'Журнал ошибок'),
+        el('a', {href: '#epg/kit/errors', className: 'button'}, 'Журнал общих ошибок'),
         el('a', {href: '#epg/kit/scripts', className: 'button'}, 'Скрипты сайтов'),
         action('Новая группа', newGroup),
         action('Обновить', async () => { data = await api('/kit/packs'); paint(); })),
@@ -583,7 +587,7 @@ function howItWorks(open) {
       el('ul', {},
         li(el('strong', {}, 'Собрать сейчас'), ' — собрать весь набор прямо сейчас (вверху страницы набора). Идёт по очереди, с паузами между запросами, чтобы не нагружать сайты и «Эфир».'),
         li(el('strong', {}, 'Собрать источник'), ' (вкладка «Источники») — пересобрать только этот источник, остальные источники набора не трогаются; готовый файл набора обновится. Ошибка пишется рядом.'),
-        li(el('strong', {}, 'Включить/выключить все, Сбросить ошибки'), ' — массовые кнопки на странице «EPG KIT» (все наборы) и на вкладке «Источники» (все источники набора). «Собрать все включённые (по 4)» и «Включить все и собрать (по 4)» — наборы идут по очереди, по 4 одновременно (как только один закончился, стартует следующий). «Скрыть ошибки» рядом с «Собрать» убирает красное у набора. Галочка «отметить» + «Собрать только отмеченные» — пачка из выбранных; «Расписание всем» — день недели и час сразу всем (или только отмеченным).'),
+        li(el('strong', {}, 'Включить/выключить все, Сбросить ошибки'), ' — массовые кнопки на странице «EPG KIT» (все наборы) и на вкладке «Источники» (все источники набора). «Собрать все включённые (по 2)» и «Включить все и собрать (по 2)» — наборы идут по очереди, по 2 одновременно (как только один закончился, стартует следующий). «Скрыть ошибки» рядом с «Собрать» убирает красное у набора. Галочка «отметить» + «Собрать только отмеченные» — пачка из выбранных; «Расписание всем» — день недели и час сразу всем (или только отмеченным).'),
         li(el('strong', {}, 'Каналы с сайта'), ' — подтянуть с сайта весь список его каналов и добавить новые в набор (так находятся новые каналы). Уже добавленные не дублируются.'),
         li(el('strong', {}, 'Ежедневное обновление'), ' — «Настройки набора» → «Час автосбора» (например 9 или 4,16) и галка «Включён автосбор по расписанию» → «Сохранить». Раз в сутки панель сама пересоберёт набор в этот час.'),
         li('Каналы красным — у них нет программы или она короче 3 суток; «Показать только красные» (вкладка «Каналы»).')),
@@ -1349,26 +1353,61 @@ export function kitView(page) {
 async function errorsView() {
   let d = await api('/kit/errors');
   const holder = el('div', {className: 'stack'});
+  const picked = new Set();      // отмеченные источники (из любых наборов)
+  let filter = 'all';            // all | script | layout | blocked | gone | temp | browser | other
+  const KINDS = {script: 'ошибка скрипта (решаемо)', layout: 'сайт изменился', blocked: 'доступ закрыт', gone: 'страницы нет', temp: 'временная', browser: 'нужен браузер', other: 'другое'};
   const reload = async () => { d = await api('/kit/errors'); paint(); };
+  const allSources = () => d.packs.flatMap(p => p.sources.map(s => ({...s, pack_id: p.pack_id, pack: p.pack})));
+  const visible = () => allSources().filter(s => filter === 'all' || s.category === filter);
+  const selBox = el('span', {className: 'muted'});
+  const paintSel = () => { selBox.textContent = picked.size ? 'Отмечено источников: ' + picked.size : ''; };
+  async function bulk(act, text, confirmText) {
+    if (!picked.size) { tell('Сначала отметьте источники галочками', true); return; }
+    if (confirmText && !confirm(confirmText.replace('{n}', picked.size))) return;
+    const r = await api('/kit/sources/bulk', 'POST', {action: act, ids: [...picked]});
+    tell(text + ': ' + r.changed); picked.clear(); await reload();
+  }
   function paint() {
-    const blocks = d.packs.map(p => card(
-      el('h2', {}, el('a', {href: '#epg/kit/' + p.pack_id + '/sources'}, p.pack), p.enabled ? '' : ' (выключен)'),
-      p.sources.length ? table(['Источник', 'Что не так', 'Каналов', 'Последняя попытка', ''], p.sources.map(s => [
-        s.name + (s.hidden ? ' · ошибки скрыты' : ''),
-        s.browser ? 'нужен браузер (Chromium) — на сервере не работает' : s.error,
-        s.channels, s.last_run_at ? stamp(s.last_run_at) : '—',
-        bar(
-          el('a', {href: '#epg/kit/' + p.pack_id + '/sources', className: 'button'}, 'Открыть набор'),
-          s.enabled ? action('Отключить', async () => { await api('/kit/sources/' + s.id, 'PATCH', {enabled: false}); tell('Источник отключён (остаётся в наборе)'); await reload(); }) : null,
-          action('Удалить насовсем', async () => {
-            if (!confirm('Удалить источник «' + s.name + '» вместе с его каналами в этом наборе? Новый импорт KIT его не вернёт.')) return;
-            await api('/kit/sources/' + s.id, 'DELETE'); tell('Источник удалён и больше не вернётся при импорте'); await reload();
-          }))])) : muted('Источники в порядке.'),
-      p.run_errors.length ? el('div', {}, el('strong', {}, 'Ошибки последнего сбора по каналам:'), el('ul', {}, p.run_errors.map(r => el('li', {}, r.source + ': ' + r.count + ' — например, ' + r.sample)))) : null));
+    const counts = {};
+    allSources().forEach(s => { counts[s.category] = (counts[s.category] || 0) + 1; });
+    const filters = bar(...['all', ...Object.keys(KINDS)].map(k => {
+      const n = k === 'all' ? allSources().length : (counts[k] || 0);
+      return n || k === 'all' ? action((k === 'all' ? 'Все' : KINDS[k]) + ' (' + n + ')', () => { filter = k; paint(); }) : null;
+    }));
+    const blocks = d.packs.map(p => {
+      const rows = p.sources.filter(s => filter === 'all' || s.category === filter);
+      if (filter !== 'all' && !rows.length) return null;
+      return card(
+        el('h2', {}, el('a', {href: '#epg/kit/' + p.pack_id + '/sources'}, p.pack), p.enabled ? '' : ' (выключен)'),
+        rows.length ? table(['', 'Источник', 'Что не так', 'Что делать', 'Каналов', 'Последняя попытка', ''], rows.map(s => [
+          el('input', {type: 'checkbox', checked: picked.has(s.id), onchange: e => { e.target.checked ? picked.add(s.id) : picked.delete(s.id); paintSel(); }}),
+          s.name + (s.hidden ? ' · ошибки скрыты' : '') + (s.enabled ? '' : ' · отключён'),
+          el('div', {}, el('span', {className: 'kit-errtag ' + s.category}, s.label), el('div', {className: 'muted'}, s.browser ? 'нужен браузер (Chromium) — на сервере не работает' : s.error)),
+          s.advice,
+          s.channels, s.last_run_at ? stamp(s.last_run_at) : '—',
+          bar(
+            el('a', {href: '#epg/kit/' + p.pack_id + '/sources', className: 'button'}, 'Открыть набор'),
+            s.enabled ? action('Отключить', async () => { await api('/kit/sources/' + s.id, 'PATCH', {enabled: false}); tell('Источник отключён (остаётся в наборе)'); await reload(); }) : null,
+            action('Удалить насовсем', async () => {
+              if (!confirm('Удалить источник «' + s.name + '» вместе с его каналами в этом наборе? Новый импорт KIT его не вернёт.')) return;
+              await api('/kit/sources/' + s.id, 'DELETE'); tell('Источник удалён и больше не вернётся при импорте'); await reload();
+            }))])) : muted('Источники в порядке.'),
+        p.run_errors.length ? el('div', {}, el('strong', {}, 'Ошибки последнего сбора по каналам:'), el('ul', {}, p.run_errors.map(r => el('li', {}, r.source + ': ' + r.count + ' — например, ' + r.sample)))) : null);
+    }).filter(Boolean);
     const removed = d.removed.length ? card(el('h2', {}, 'Удалённые источники (не возвращаются при импорте)'), table(['Набор', 'Источник', 'Удалён', ''], d.removed.map(r => [
       r.pack_title, r.name, stamp(r.removed_at),
       action('Разрешить снова', async () => { await api('/kit/removed/restore', 'POST', {pack_id: r.pack_id, provider_key: r.provider_key}); tell('Разрешено: при следующем импорте источник появится'); await reload(); })]))) : null;
-    holder.replaceChildren(...(blocks.length ? blocks : [card(el('p', {className: 'empty'}, 'Ошибок нет — всё собирается.'))]), ...(removed ? [removed] : []));
+    const tools = card(el('h2', {}, 'Пакетные действия'), filters,
+      bar(
+        action('Отметить все видимые', () => { visible().forEach(s => picked.add(s.id)); paint(); paintSel(); }),
+        action('Снять отметки', () => { picked.clear(); paint(); paintSel(); }),
+        action('Отключить отмеченные', () => bulk('disable', 'Отключено', null)),
+        action('Включить отмеченные', () => bulk('enable', 'Включено', null)),
+        action('Скрыть ошибки навсегда', () => bulk('hide_errors', 'Ошибки скрыты', 'Скрыть ошибки у {n} отмеченных источников? Они перестанут попадать в красное и в журнал (источник остаётся в наборе).')),
+        action('Удалить отмеченные насовсем', () => bulk('delete', 'Удалено', 'Удалить {n} отмеченных источников вместе с их каналами в наборах? Новый импорт KIT их не вернёт.'))),
+      selBox);
+    holder.replaceChildren(tools, ...(blocks.length ? blocks : [card(el('p', {className: 'empty'}, 'Ошибок нет — всё собирается.'))]), ...(removed ? [removed] : []));
+    paintSel();
   }
   paint();
   const checkBox = el('div', {className: 'stack'});
@@ -1380,7 +1419,8 @@ async function errorsView() {
       muted('Чаще всего это остатки старых сборов (даты сбились). Решение: «Стереть передачи» у этого набора и «Собрать» заново.'))
       : card(el('p', {className: 'ok'}, 'Проверка данных: накладывающихся передач нет.')));
   }
-  return {node: el('div', {className: 'stack'}, heading('Журнал ошибок EPG KIT', el('a', {href: '#epg/kit', className: 'button'}, '← К наборам'), action('Обновить', reload),
+  return {node: el('div', {className: 'stack'}, heading('Журнал общих ошибок EPG KIT', el('a', {href: '#epg/kit', className: 'button'}, '← К наборам'), action('Обновить', reload),
+    el('a', {href: '/api/admin/kit/errors/report', className: 'button', download: 'epgkit-errors.txt'}, 'Скачать все ошибки (текстом)'),
     action('Проверить данные (дубли, наложения)', checkData),
     action('Почистить кракозябры и дубли', async () => { const r = await api('/kit/data/repair', 'POST'); tell(`Исправлено \\u-кодов: ${r.escapes_fixed}, убрано битых строк: ${r.broken_removed}, дублей: ${r.duplicates_removed}`); })),
     muted('Здесь видно, какие наборы и сайты-источники собираются плохо. Если сайт уже не актуален — «Удалить насовсем»: он не вернётся при следующем импорте скриптов KIT. «Отключить» оставляет источник в наборе, но не опрашивает.'), checkBox, holder)};

@@ -886,3 +886,45 @@ def test_erase_programmes_selected_all_and_running_skipped(tmp_path):
     svc._active_packs.clear()
     assert svc.erase_programmes(None)["programmes_removed"] == 1
     assert svc.stop_pack(packs[0]["id"]) is False
+
+
+def test_error_classification_and_pack_status():
+    from miptv.kit.errtext import classify, pack_status
+    assert classify("• сайт (x) ответил 403: доступ закрыт")["kind"] == "blocked"
+    assert classify("• сайт ответил, но передач на странице не нашлось (канал убран)")["kind"] == "layout"
+    assert classify("• DslError: Неизвестный идентификатор: StartWeek")["fix"] == "script"
+    assert classify("• сайт (x) ответил 500: ошибка на стороне сайта")["fix"] == "wait"
+    assert classify("unsupported: browser")["kind"] == "browser"
+    assert pack_status(None, None) is None
+    assert pack_status({"programmes": 100, "errors": 0, "ok": 1}, 1) == "ok"
+    assert pack_status({"programmes": 100, "errors": 6, "ok": 0}, 0) == "warn"   # скачано, но с ошибками — не крестик
+    assert pack_status({"programmes": 0, "errors": 28, "ok": 0}, 0) == "fail"    # не скачано ничего — крестик
+
+
+def test_bulk_sources_any_and_error_journal_advice(tmp_path):
+    store = KitStore(tmp_path / "k.db")
+    p1, p2 = store.create_pack("A", tz="UTC"), store.create_pack("B", tz="UTC")
+    s1 = store.create_source(p1["id"], name="a", kind="kit", provider_key="pa", config={})
+    s2 = store.create_source(p2["id"], name="b", kind="kit", provider_key="pb", config={})
+    store.update_source(s1["id"], last_ok=0, last_error="• сайт (x) ответил 403: доступ закрыт")
+    j = store.error_journal()
+    assert j[0]["sources"][0]["category"] == "blocked" and j[0]["sources"][0]["advice"]
+    assert store.bulk_sources_any("disable", [s1["id"], s2["id"]]) == 2
+    assert not store.get_source(s1["id"])["enabled"]
+    assert store.bulk_sources_any("hide_errors", [s1["id"]]) == 1
+    assert store.bulk_sources_any("delete", [s1["id"], s2["id"]]) == 2   # удаление работает сразу для разных наборов
+    assert store.list_sources(p1["id"]) == [] and {r["provider_key"] for r in store.list_removed()} == {"pa", "pb"}
+    with pytest.raises(ValueError):
+        store.bulk_sources_any("explode", [1])
+
+
+def test_pack_counts_single_pass_and_cached(tmp_path):
+    store = KitStore(tmp_path / "k.db")
+    p = store.create_pack("C", tz="UTC")
+    s = store.create_source(p["id"], name="s", kind="kit", provider_key="x", config={})
+    ch = store.upsert_channel(p["id"], s["id"], "C1", source_number="1")
+    store.replace_channel_programmes(ch["id"], [{"start_utc": 1_800_000_000, "stop_utc": 1_800_003_600, "title": "T"}], now=1_800_000_000)
+    row = store.list_packs()[0]
+    assert (row["sources_count"], row["channels_count"], row["programmes_count"]) == (1, 1, 1)
+    store.clear_programmes(None)                      # стирание сбрасывает кэш — число сразу 0
+    assert store.list_packs()[0]["programmes_count"] == 0

@@ -217,6 +217,9 @@ class Playlists:
                     args.append(int(value))
             if request.geo is not None:
                 where.append("geo_block NOT IN ('', '0')" if request.geo else "geo_block IN ('', '0')")
+            if request.epg is not None:  # ID ЭПГ «не прописан» = пусто, NULL или текст None
+                where.append("(tvg_id IS NOT NULL AND TRIM(tvg_id) NOT IN ('', 'None'))" if request.epg
+                             else "(tvg_id IS NULL OR TRIM(tvg_id) IN ('', 'None'))")
         clause = " AND ".join(where) or "1=1"
         sort = request.sort or ("session_id" if table == "session" else "playlist" if table == "channels" else NAMES[table])
         if sort not in TABLES[table] and not (table == "channels" and sort == "playlist"):
