@@ -928,3 +928,83 @@ def test_pack_counts_single_pass_and_cached(tmp_path):
     assert (row["sources_count"], row["channels_count"], row["programmes_count"]) == (1, 1, 1)
     store.clear_programmes(None)                      # стирание сбрасывает кэш — число сразу 0
     assert store.list_packs()[0]["programmes_count"] == 0
+
+
+def test_xmltv_fill_existing_and_source_timezone(tmp_path):
+    from miptv.kit.collect import _collect_xmltv_source, PoliteFetcher
+    store = KitStore(tmp_path / "epgkit.db")
+    pack = store.create_pack("Тест", slug="fillpack", tz="Europe/Kyiv", schedule_hours="9")
+    old = store.create_source(pack["id"], "script", "kit", provider_key="x")
+    mine = store.upsert_channel(pack["id"], old["id"], "Мой канал", source_number="chan-a")
+    xml = ('<?xml version="1.0"?><tv>'
+           '<channel id="chan-a"><display-name>A</display-name></channel>'
+           '<channel id="other"><display-name>Чужой</display-name></channel>'
+           '<programme start="20261202100000" stop="20261202110000" channel="chan-a"><title>Утро</title></programme>'
+           '<programme start="20261202100000 +0100" stop="20261202110000 +0100" channel="chan-a"><title>Со смещением</title></programme>'
+           '<programme start="20261202100000" stop="20261202110000" channel="other"><title>Не нужно</title></programme>'
+           '</tv>').encode()
+
+    class Net:
+        def fetch_bytes(self, url, timeout=30.0):
+            return gzip.compress(xml)
+
+    src = store.create_source(pack["id"], "lite", "xmltv", config={"url": "https://x/e.xml.gz", "tz": "Europe/Moscow", "fill_existing": True})
+    fetcher = PoliteFetcher(inner=Net(), min_interval=0.0)
+    channels, programmes, errors = _collect_xmltv_source(store, pack, store.get_source(src["id"]), fetcher, datetime(2026, 12, 2, 0, 0, tzinfo=timezone.utc).timestamp())
+    assert (channels, programmes, errors) == (1, 2, [])
+    assert not store.all("SELECT 1 FROM channels WHERE source_number='other'")  # новые каналы не создаются
+    starts = sorted(r["start_utc"] for r in store.all("SELECT start_utc FROM programmes WHERE channel_id=?", (mine["id"],)))
+    # 10:00 по Москве (UTC+3) = 07:00 UTC; 10:00 +0100 = 09:00 UTC
+    assert starts == [datetime(2026, 12, 2, 7, 0, tzinfo=timezone.utc).timestamp(), datetime(2026, 12, 2, 9, 0, tzinfo=timezone.utc).timestamp()]
+
+
+def test_dsl_division_implicit_concat_trailing_plus_and_startweek():
+    from miptv.kit.dsl import _EvalContext, parse_expr
+    ctx = _EvalContext({}, {}, None, None, idx_url=5, now_dt=datetime(2026, 12, 4, 12, 0))
+    assert ctx.eval(parse_expr('Date(AddDays(StartWeek, Idx.Url / 4), "yyyyMMdd")')) == "20261201"  # 5/4 -> +1 день от понедельника 30.11
+    assert ctx.eval(parse_expr('"a=" + Num(Trunc(7.9)) + "&b="Num(2)')) == "a=7&b=2"
+    assert ctx.eval(parse_expr('"x" + ')) == "x"
+    assert ctx.eval(parse_expr("2 * 3 + 1")) == 7
+
+
+def test_provider_block_cycle_and_append_collects_pages_like_allente():
+    from miptv.kit.dsl import KitScriptRunner
+    sched = '''version="2.00"
+[settings]
+\tupdate one day
+[url provider]
+\tcycle = 3
+\turl = "https://x.test/epg?n=" + Idx.Url
+[page] arr[pages] append
+\t!begin = "<day>"
+\t!end = "</day>"
+[url]
+\tcycle = Arr.Length[pages]
+\tpage = Arr[pages, Idx.Url]
+[container] all turn
+\tstart = "<p>"
+[container] var[title]
+\t!begin = "t="
+\t!end = ";"
+[title]
+\tresult = Var[title]
+[container] var[time]
+\t!begin = "h="
+\t!end = ";"
+[time]
+\tresult = Date.Parse("04.12.2026 " + Var[time] + ":00", "dd.MM.yyyy HH:mm:ss")
+\tincludes date
+'''
+    seen = []
+
+    def fetch(url, **kw):
+        seen.append(url)
+        n = url.rsplit("=", 1)[1]
+        return f"<day><p>t=Show{n};h=1{n};</p></day>"
+
+    from miptv.kit.dsl import _EvalContext, parse_ini
+    runner = KitScriptRunner("t", {"schedule.ini": sched}, fetcher=fetch, tz_name="UTC")
+    ctx = _EvalContext({}, {}, None, None, now_dt=datetime(2026, 12, 4, 8, 0))
+    runner._run_settings_and_provider(parse_ini(sched), ctx)
+    assert [u for u in seen if "epg?n=" in u] == ["https://x.test/epg?n=0", "https://x.test/epg?n=1", "https://x.test/epg?n=2"]
+    assert ctx.arrs["pages"] == ["<p>t=Show0;h=10;</p>", "<p>t=Show1;h=11;</p>", "<p>t=Show2;h=12;</p>"]

@@ -283,7 +283,7 @@ _TOKEN_RE = re.compile(
     r'(?P<STR>"(?:\\.|[^"\\])*")'
     r'|(?P<NUM>\d+(?:\.\d+)?)'
     r'|(?P<IDENT>[A-Za-z_][A-Za-z0-9_.]*)'
-    r'|(?P<OP><>|<=|>=|!=|[<>+\-=,\[\]()])'
+    r'|(?P<OP><>|<=|>=|!=|[<>+\-*/=,\[\]()])'
     r')'
 )
 
@@ -340,12 +340,30 @@ class _ExprParser:
             left = ("eq", left, right) if op == "=" else ("cmp", op, left, right)
         return left
 
+    def _starts_operand(self) -> bool:
+        tok = self.peek()
+        return tok is not None and (tok[0] in ("STR", "NUM", "IDENT") or tok == ("OP", "("))
+
     def parse_add(self):
+        left = self.parse_mul()
+        while True:
+            if self.peek() in (("OP", "+"), ("OP", "-")):
+                op = self.take()[1]
+                if op == "+" and self.peek() is None:  # висящий «+» в конце строки (как в КИТе) — просто конец
+                    break
+                right = self.parse_mul()
+                left = ("bin", op, left, right)
+            elif self._starts_operand():  # два выражения подряд без «+» склеиваются, как в КИТе
+                left = ("bin", "+", left, self.parse_mul())
+            else:
+                break
+        return left
+
+    def parse_mul(self):
         left = self.parse_unary()
-        while self.peek() in (("OP", "+"), ("OP", "-")):
+        while self.peek() in (("OP", "*"), ("OP", "/")):
             op = self.take()[1]
-            right = self.parse_unary()
-            left = ("bin", op, left, right)
+            left = ("bin", op, left, self.parse_unary())
         return left
 
     def parse_unary(self):
@@ -731,7 +749,7 @@ class _EvalContext:
                 return self.now_dt
             if low in ("date.current", "current"):
                 return self.current_dt
-            if low == "date.startweek":
+            if low in ("date.startweek", "startweek"):
                 d = self.now_dt - timedelta(days=self.now_dt.weekday())
                 return datetime(d.year, d.month, d.day)
             if low == "timezone":
@@ -768,6 +786,15 @@ class _EvalContext:
                 return f"{l}{r}"
             if op == "-":
                 return float(l) - float(r)
+            if op in ("*", "/"):
+                a, b = float(str(l).replace(",", ".")), float(str(r).replace(",", "."))
+                if op == "*":
+                    res = a * b
+                else:
+                    if b == 0:
+                        raise DslError("Деление на ноль в выражении")
+                    res = a / b
+                return int(res) if res == int(res) else res
         if kind == "index":
             target, args = node[1].lower(), node[2]
             if target == "var":
@@ -1191,6 +1218,7 @@ class KitScriptRunner:
             "default_cookie": "default",
         }
         provider_page_text = ""
+        provider_texts: list[str] = [""]
         in_provider_block = False
 
         for sec in sections:
@@ -1223,22 +1251,46 @@ class KitScriptRunner:
                         hname = raw_k.strip('"')
                         if hname.lower() not in ("authority", "method", "accept-encoding"):
                             settings["default_headers"][hname] = str(ctx.eval(parse_expr(expr)))
-            elif sec.kind == "url provider":
+            elif sec.kind in ("url provider", "url channel"):  # «url channel» — то же, но уже в контексте канала
                 in_provider_block = True
-                url_val = ""
+                cycle = 1
                 for _, k, expr in sec.lines:
-                    if k == "url" and expr:
-                        url_val = str(ctx.eval(parse_expr(expr)))
-                if url_val:
-                    provider_page_text = self._fetch_resource(
-                        url_val, "GET", {}, None, 30.0, "utf-8", "default", settings["blacklist"]
-                    )
+                    if k == "cycle" and expr:
+                        cycle = max(1, int(float(str(ctx.eval(parse_expr(expr))))))
+                provider_texts = []
+                last_error = None
+                for cyc in range(cycle):  # cycle — сколько раз запросить адрес (Idx.Url = 0, 1, …), как в КИТе
+                    ctx.idx_url = cyc
+                    url_val = ""
+                    for _, k, expr in sec.lines:
+                        if k == "url" and expr:
+                            url_val = str(ctx.eval(parse_expr(expr)))
+                    if not url_val:
+                        break
+                    try:
+                        provider_texts.append(self._fetch_resource(
+                            url_val, "GET", {}, None, 30.0, "utf-8", "default", settings["blacklist"]))
+                    except Exception as exc:  # noqa: BLE001
+                        last_error = exc
+                        if cycle == 1:
+                            raise
+                ctx.idx_url = 0
+                if last_error is not None and not provider_texts:
+                    raise last_error
+                provider_page_text = provider_texts[-1] if provider_texts else ""
+                if not provider_texts:
+                    provider_texts = [""]
             elif sec.kind == "page" and in_provider_block and sec.target_name:
-                val = _run_var_block(sec, provider_page_text, ctx)
                 if sec.target_kind == "arr":
-                    ctx.arrs[sec.target_name] = val if isinstance(val, list) else []
+                    merged: list = []
+                    for text in provider_texts:
+                        val = _run_var_block(sec, text, ctx)
+                        merged.extend(val if isinstance(val, list) else [])
+                        if "append" not in sec.flags:
+                            merged = list(val) if isinstance(val, list) else []
+                    ctx.arrs[sec.target_name] = merged
                 else:
-                    ctx.vars[sec.target_name] = str(val)
+                    ctx.vars[sec.target_name] = str(_run_var_block(sec, provider_page_text, ctx))
             elif sec.kind in ("url", "global", "container", "web"):
                 in_provider_block = False
         return settings

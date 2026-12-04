@@ -880,7 +880,9 @@ async function packDetailView(packId, initialTab = 'guide') {
           name: name || provider_key || url,
           kind,
           provider_key,
-          config: kind === 'xmltv' ? {url} : {region: String(fd.get('region') || '1')},
+          config: kind === 'xmltv'
+            ? {url, ...(fd.get('tz') ? {tz: String(fd.get('tz'))} : {}), ...(fd.get('fill_existing') ? {fill_existing: true} : {})}
+            : {region: String(fd.get('region') || '1')},
         });
         tell('Источник добавлен');
         pack = await api('/kit/packs/' + packId);
@@ -893,6 +895,11 @@ async function packDetailView(packId, initialTab = 'guide') {
         select('Скрипт KIT (для типа KIT)', 'provider_key',
           [['', '— выберите —'], ...providers.map(p => [p.key, p.title])], ''),
         field('Ссылка на XMLTV (.xml / .xml.gz)', 'url', '', {placeholder: 'https://example.com/epg.xml.gz'}),
+        select('Часовой пояс времён без смещения (XMLTV)', 'tz', [['', 'Не нужен: в файле есть смещение (+0300) или это UTC'],
+          ['Europe/Moscow', 'Москва (UTC+3)'], ['Europe/Kyiv', 'Киев'], ['Europe/Berlin', 'Берлин'], ['Europe/Minsk', 'Минск'],
+          ['Asia/Almaty', 'Алма-Ата'], ['Asia/Tbilisi', 'Тбилиси'], ['Asia/Yerevan', 'Ереван'], ['Asia/Baku', 'Баку'],
+          ['Europe/London', 'Лондон'], ['UTC', 'UTC']], ''),
+        check('Наполнить уже существующие каналы набора (по id канала), новые не создавать', 'fill_existing', false),
       ),
       bar(submit('Добавить источник'))),
     );

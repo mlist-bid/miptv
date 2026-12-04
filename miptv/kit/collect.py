@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import gzip
+import io
 import os
 import re
 import threading
@@ -302,7 +303,8 @@ class PoliteFetcher:
             self.inner.close()
 
 
-def _parse_xmltv_ts(raw: str) -> float | None:
+def _parse_xmltv_ts(raw: str, tz_name: str = "") -> float | None:
+    """Время XMLTV. Со смещением (+0300) — как есть; без смещения — в поясе tz_name источника, а если он не задан, это UTC."""
     m = XMLTV_TS_RE.match((raw or "").strip())
     if not m:
         return None
@@ -311,74 +313,78 @@ def _parse_xmltv_ts(raw: str) -> float | None:
         sign = 1 if off[0] == "+" else -1
         oh, om = int(off[1:3]), int(off[3:5])
         tz = timezone(timedelta(hours=sign * oh, minutes=sign * om))
+    elif tz_name:
+        tz = resolve_zone(tz_name)
     else:
         tz = timezone.utc
     return datetime(int(y), int(mo), int(d), int(h), int(mi), int(s), tzinfo=tz).timestamp()
 
 
 def _collect_xmltv_source(store: KitStore, pack: dict, source: dict, fetcher: PoliteFetcher, now: float) -> tuple[int, int, list[dict]]:
-    url = (source["config"].get("url") or "").strip()
+    """Источник XMLTV. Настройки config: url; tz — пояс для времён без смещения;
+    fill_existing — не создавать каналы, а наполнить передачами уже существующие каналы набора (по source_number),
+    нужно, чтобы заменить сломанный скриптовый источник готовым файлом."""
+    cfg = source["config"]
+    url = (cfg.get("url") or "").strip()
     if not url:
         return 0, 0, [{"url": "", "error": "Не указан URL XMLTV"}]
-    raw = fetcher.fetch_bytes(url, timeout=DEFAULT_TIMEOUT)
+    tz_name = (cfg.get("tz") or "").strip()
+    fill_existing = bool(cfg.get("fill_existing"))
+    raw = fetcher.fetch_bytes(url, timeout=max(DEFAULT_TIMEOUT, 180))
+    stream = io.BytesIO(raw)
     if url.lower().endswith(".gz") or raw[:2] == b"\x1f\x8b":
-        raw = gzip.decompress(raw)
-    root = ET.fromstring(raw)
+        stream = gzip.GzipFile(fileobj=stream)
 
-    # Существующие каналы этого источника (по source_number -> channel row)
-    existing = {
-        c["source_number"]: c
-        for c in store.all("SELECT * FROM channels WHERE source_id=?", (source["id"],))
-    }
+    if fill_existing:
+        existing = {c["source_number"]: c for c in store.all("SELECT * FROM channels WHERE pack_id=?", (pack["id"],))}
+    else:
+        existing = {c["source_number"]: c for c in store.all("SELECT * FROM channels WHERE source_id=?", (source["id"],))}
     ch_map: dict[str, dict] = {}
-    for pos, ch_el in enumerate(root.findall("channel")):
-        cid = (ch_el.attrib.get("id") or "").strip()
-        if not cid:
-            continue
-        disp = ch_el.findtext("display-name") or cid
-        icon_el = ch_el.find("icon")
-        icon_url = icon_el.attrib.get("src", "") if icon_el is not None else ""
-        if cid in existing:
-            ch = existing[cid]
-        else:
-            ch = store.upsert_channel(
-                pack_id=pack["id"], source_id=source["id"],
-                name=disp, source_number=cid, icon_url=icon_url, position=pos,
-            )
-            existing[cid] = ch
-        ch_map[cid] = ch
-
     by_channel: dict[int, list[dict]] = {}
-    for p_el in root.findall("programme"):
-        cid = (p_el.attrib.get("channel") or "").strip()
-        ch = ch_map.get(cid)
-        if not ch or not ch["enabled"]:
-            continue
-        start_ts = _parse_xmltv_ts(p_el.attrib.get("start", ""))
-        stop_ts = _parse_xmltv_ts(p_el.attrib.get("stop", ""))
-        if start_ts is None:
-            continue
-        if stop_ts is None or stop_ts <= start_ts:
-            stop_ts = start_ts + 3600
-        title = (p_el.findtext("title") or "").strip()
-        if not title:
-            continue
-        icon_el = p_el.find("icon")
-        rating_el = p_el.find("rating/value")
-        year_txt = (p_el.findtext("date") or "").strip()
-        year_val = int(year_txt[:4]) if len(year_txt) >= 4 and year_txt[:4].isdigit() else None
-        by_channel.setdefault(ch["id"], []).append({
-            "start_utc": start_ts,
-            "stop_utc": stop_ts,
-            "title": title,
-            "subtitle": (p_el.findtext("sub-title") or "").strip(),
-            "category": ", ".join((c.text or "").strip() for c in p_el.findall("category") if (c.text or "").strip()),
-            "description": (p_el.findtext("desc") or "").strip(),
-            "country": (p_el.findtext("country") or "").strip(),
-            "year": year_val,
-            "rating": (rating_el.text or "").strip() if rating_el is not None else "",
-            "image_url": icon_el.attrib.get("src", "") if icon_el is not None else "",
-        })
+    pos = 0
+    for _event, el in ET.iterparse(stream, events=("end",)):
+        tag = el.tag
+        if tag == "channel":
+            cid = (el.attrib.get("id") or "").strip()
+            if cid:
+                if cid in existing:
+                    ch_map[cid] = existing[cid]
+                elif not fill_existing:
+                    icon_el = el.find("icon")
+                    ch = store.upsert_channel(
+                        pack_id=pack["id"], source_id=source["id"],
+                        name=el.findtext("display-name") or cid, source_number=cid,
+                        icon_url=icon_el.attrib.get("src", "") if icon_el is not None else "", position=pos,
+                    )
+                    existing[cid] = ch
+                    ch_map[cid] = ch
+                pos += 1
+            el.clear()
+        elif tag == "programme":
+            ch = ch_map.get((el.attrib.get("channel") or "").strip())
+            if ch and ch["enabled"]:
+                start_ts = _parse_xmltv_ts(el.attrib.get("start", ""), tz_name)
+                stop_ts = _parse_xmltv_ts(el.attrib.get("stop", ""), tz_name)
+                title = (el.findtext("title") or "").strip()
+                if start_ts is not None and title:
+                    if stop_ts is None or stop_ts <= start_ts:
+                        stop_ts = start_ts + 3600
+                    icon_el = el.find("icon")
+                    rating_el = el.find("rating/value")
+                    year_txt = (el.findtext("date") or "").strip()
+                    by_channel.setdefault(ch["id"], []).append({
+                        "start_utc": start_ts,
+                        "stop_utc": stop_ts,
+                        "title": title,
+                        "subtitle": (el.findtext("sub-title") or "").strip(),
+                        "category": ", ".join((c.text or "").strip() for c in el.findall("category") if (c.text or "").strip()),
+                        "description": (el.findtext("desc") or "").strip(),
+                        "country": (el.findtext("country") or "").strip(),
+                        "year": int(year_txt[:4]) if len(year_txt) >= 4 and year_txt[:4].isdigit() else None,
+                        "rating": (rating_el.text or "").strip() if rating_el is not None else "",
+                        "image_url": icon_el.attrib.get("src", "") if icon_el is not None else "",
+                    })
+            el.clear()
 
     total_progs = 0
     for ch_id, items in by_channel.items():

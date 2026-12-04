@@ -339,6 +339,45 @@ class Playlists:
         self.audit(admin, "channels", "move", [(current, current | {"sort_order": target + 1})])
         return {"position": target + 1, "total": len(order)}
 
+    def place_channels(self, ids, mode, admin, position=None):
+        """Массовое перемещение отмеченных каналов внутри их категорий.
+
+        mode: start — в начало категории, end — в конец, at — блок встаёт на место position,
+        а остальные каналы сдвигаются (порядок внутри отмеченных и внутри остальных сохраняется)."""
+        if not self.repo.has_sort_order():
+            raise HTTPException(409, "Сначала запустите run-miptv-plsort.bat: в базе нет столбца порядка каналов")
+        if mode == "at" and not position:
+            raise HTTPException(422, "Укажите номер места")
+        rows = {}
+        for row_id in dict.fromkeys(ids):
+            rows[row_id] = self.repo.get("channels", row_id)
+        groups = {}
+        for row_id, row in rows.items():
+            groups.setdefault(row["id_group"], []).append(row_id)
+        moved = 0
+        for group, picked in groups.items():
+            order = self.category_channels(group)
+            chosen = [cid for cid in order if cid in picked]
+            rest = [cid for cid in order if cid not in picked]
+            if mode == "start":
+                result = chosen + rest
+            elif mode == "end":
+                result = rest + chosen
+            else:
+                index = max(1, min(int(position), len(order))) - 1
+                result = rest[:index] + chosen + rest[index:]
+            if result == order:
+                continue
+            cases = " ".join("WHEN ? THEN ?" for _ in result)
+            args = [value for number, channel in enumerate(result, 1) for value in (channel, number)]
+            self.repo.run(f"UPDATE channels SET sort_order=CASE id {cases} END WHERE id_group=?", (*args, group))
+            stamp = int(time())
+            for cid in chosen:
+                self.repo.run("UPDATE channels SET last_mod=? WHERE id=?", (stamp, cid))
+            moved += len(chosen)
+            self.audit(admin, "channels", "move", [(rows[cid], rows[cid] | {"sort_order": result.index(cid) + 1}) for cid in chosen])
+        return {"moved": moved, "groups": len(groups)}
+
     def channel_position(self, row_id):
         current = self.repo.get("channels", row_id)
         order = self.category_channels(current["id_group"])

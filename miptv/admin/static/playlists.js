@@ -662,7 +662,25 @@ export async function playlistView(tableName) {
         data.has('value') ? Number(data.get('value')) : null;
       await runBulk(tableName, [...chosen], name, value, load);
     }, el('strong', {}, 'Выбрано: ' + chosen.size), bar(operation, input, submit('Предпросмотр'),
-      action('Снять выбор', () => { chosen.clear(); return load(); }))));
+      action('Снять выбор', () => { chosen.clear(); return load(); })), tableName === 'channels' ? orderBar() : null));
+  }
+
+  function orderBar() {
+    const mode = select('Порядок в категории', 'order_mode', [['start', 'В начало категории'], ['end', 'В конец категории'],
+      ['at', 'На место №… (остальные сдвинутся)']], 'start');
+    const place = el('input', {type: 'number', min: 1, step: 1, 'aria-label': 'Место в категории', placeholder: '№', hidden: true});
+    mode.addEventListener('change', () => { place.hidden = mode.querySelector('select').value !== 'at'; });
+    const go = action('Переставить выбранные', async () => {
+      const kind = mode.querySelector('select').value;
+      if (kind === 'at' && !Number(place.value)) { tell('Укажите номер места', true); return; }
+      try {
+        const result = await api(root + 'channels/move-many', 'POST',
+          {ids: [...chosen], mode: kind, position: kind === 'at' ? Number(place.value) : null});
+        tell('Переставлено каналов: ' + result.moved + ' — в плейлисте абонентов порядок уже новый');
+        await load();
+      } catch (error) { tell(error.message, true); }
+    });
+    return bar(mode, place, go);
   }
 
   async function load() {

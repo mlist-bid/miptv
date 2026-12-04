@@ -403,6 +403,21 @@ def test_place_channel_inside_category(playlists):
         playlists.place_channel(ids["b"], "operator", direction="up")
 
 
+def test_place_channels_bulk(playlists):
+    for name in ("a", "b", "c", "d", "e"):
+        playlists.repo.run("INSERT INTO channels(name,url,id_group) VALUES(?,?,8)", (name, "http://x/" + name))
+    ids = {row["name"]: row["id"] for row in playlists.repo.run("SELECT id,name FROM channels WHERE id_group=8", read=True)}
+    names = lambda: [row["name"] for row in playlists.repo.select("channels", "id_group=8", sort="playlist")]
+    playlists.place_channels([ids["d"], ids["e"]], "start", "operator")
+    assert names() == ["d", "e", "a", "b", "c"]
+    playlists.place_channels([ids["d"], ids["a"]], "end", "operator")
+    assert names() == ["e", "b", "c", "d", "a"]
+    playlists.place_channels([ids["c"], ids["a"]], "at", "operator", position=2)
+    assert names() == ["e", "c", "a", "b", "d"]
+    with pytest.raises(HTTPException):
+        playlists.place_channels([ids["a"]], "at", "operator")
+
+
 def test_category_crud_and_reorder(playlists):
     created = playlists.category_create("Кино для взрослых", "operator")
     assert created["id"] == 1  # первый свободный номер, как в PHP-админке

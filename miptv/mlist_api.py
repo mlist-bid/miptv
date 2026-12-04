@@ -56,6 +56,12 @@ class Move(BaseModel):
     position: int | None = Field(None, ge=1, le=100000)
 
 
+class MoveMany(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=100)
+    mode: Literal["start", "end", "at"]
+    position: int | None = Field(None, ge=1, le=100000)
+
+
 class Bulk(BaseModel):
     ids: list[int] = Field(min_length=1, max_length=50)
     action: Literal["extend", "block", "unblock", "device", "csv", "hide", "show", "group"]
@@ -194,6 +200,10 @@ def mlist_router(service, require):
     @router.post("/channels/{row_id}/move")
     def move_channel(row_id: int, body: Move, admin=Depends(require)):
         return service.place_channel(row_id, admin["owner"], direction=body.direction, position=body.position)
+
+    @router.post("/channels/move-many")
+    def move_many(body: MoveMany, admin=Depends(require)):
+        return service.place_channels(body.ids, body.mode, admin["owner"], body.position)
 
     @router.get("/channels/{row_id}/position")
     def channel_position(row_id: int):
