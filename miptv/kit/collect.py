@@ -10,7 +10,7 @@ from time import monotonic, sleep, time
 from urllib.parse import urlparse
 from xml.etree import ElementTree as ET
 
-from .dsl import DslError, HttpxFetcher, KitScriptRunner, UnsupportedProviderError, is_chromium_provider
+from .dsl import DslError, HttpxFetcher, KitScriptRunner, UnsupportedProviderError, fix_unicode_escapes, is_chromium_provider
 from .store import KitStore, resolve_zone
 from .xmltv import write_pack_xmltv
 
@@ -23,6 +23,110 @@ DEFAULT_MIN_INTERVAL = 0.4
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_RETRIES = 2
 XMLTV_TS_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})(?:\s*([+-]\d{4}))?$")
+
+
+class BuildCancelled(BaseException):
+    """Сбор остановлен кнопкой «Стоп» (BaseException, чтобы его не проглотили общие `except Exception`)."""
+
+
+class BuildControl:
+    """Общее состояние одного сбора: кнопка «Стоп» + живой прогресс (каналы, запросы, мегабайты, «ждём ответ N с»)."""
+
+    def __init__(self, pack_title: str = ""):
+        self.cancel = threading.Event()
+        self.skip_sources: set[int] = set()
+        self.lock = threading.Lock()
+        self.pack_title = pack_title
+        self.started = monotonic()
+        self.source_name = ""
+        self.source_id = 0
+        self.source_idx = 0
+        self.source_total = 1
+        self.channels_total = 0
+        self.channels_done = 0
+        self.channels_failed = 0
+        self.requests = 0
+        self.bytes = 0
+        self.last_url = ""
+        self.last_response = monotonic()
+        self.active: dict[int, tuple[str, float]] = {}
+        self.stage = ""
+
+    # --- остановка ---
+    def stop(self):
+        self.cancel.set()
+
+    def stop_source(self, source_id: int):
+        with self.lock:
+            self.skip_sources.add(int(source_id))
+
+    def check(self):
+        if self.cancel.is_set() or (self.source_id and self.source_id in self.skip_sources):
+            raise BuildCancelled()
+
+    def wait(self, seconds: float):
+        """Пауза, которую «Стоп» прерывает сразу."""
+        end = monotonic() + seconds
+        while True:
+            self.check()
+            left = end - monotonic()
+            if left <= 0:
+                return
+            self.cancel.wait(min(0.25, left))
+
+    # --- прогресс ---
+    def begin_source(self, idx: int, total: int, source_id: int, name: str):
+        with self.lock:
+            self.source_idx, self.source_total, self.source_id, self.source_name = idx, max(1, total), source_id, name
+            self.channels_total = self.channels_done = self.channels_failed = 0
+            self.stage = ""
+
+    def request_start(self, url: str):
+        with self.lock:
+            self.last_url = url
+            self.active[threading.get_ident()] = (url, monotonic())
+
+    def request_done(self, nbytes: int = 0):
+        with self.lock:
+            self.active.pop(threading.get_ident(), None)
+            self.requests += 1
+            self.bytes += max(0, int(nbytes))
+            self.last_response = monotonic()
+
+    def channel_finished(self, ok: bool):
+        with self.lock:
+            if ok:
+                self.channels_done += 1
+            else:
+                self.channels_failed += 1
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            now = monotonic()
+            finished = self.channels_done + self.channels_failed
+            frac = (finished / self.channels_total) if self.channels_total else 0.0
+            percent = round((self.source_idx + frac) / self.source_total * 100)
+            if self.stage:
+                percent = max(percent, 97)
+            waiting = max((now - t0 for _, t0 in self.active.values()), default=0.0)
+            idle = now - self.last_response
+            if self.cancel.is_set():
+                state = "stopping"
+            elif waiting >= 45:
+                state = "slow"       # запрос висит долго — сайт «думает»
+            elif self.active or idle < 20:
+                state = "working"
+            else:
+                state = "pause"      # пауза между запросами / разбор страницы
+            return {
+                "percent": min(100, percent),
+                "what": self.stage or self.source_name,
+                "source_idx": self.source_idx + 1, "source_total": self.source_total,
+                "channels_done": finished, "channels_total": self.channels_total, "channels_failed": self.channels_failed,
+                "requests": self.requests, "mb": round(self.bytes / 1_000_000, 2),
+                "last_url": self.last_url, "waiting_s": round(waiting), "idle_s": round(idle),
+                "elapsed_s": round(now - self.started), "state": state, "stopping": self.cancel.is_set(),
+            }
 
 
 def _lower_priority():
@@ -88,7 +192,8 @@ def _transient_delay(exc: Exception, attempt: int) -> float | None:
 class PoliteFetcher:
     """Обёртка над HTTP-загрузчиком: пауза >= min_interval, 2 повтора, перехват адреса при ошибке."""
 
-    def __init__(self, inner=None, min_interval: float = DEFAULT_MIN_INTERVAL, retries: int = DEFAULT_RETRIES):
+    def __init__(self, inner=None, min_interval: float = DEFAULT_MIN_INTERVAL, retries: int = DEFAULT_RETRIES, control: "BuildControl | None" = None):
+        self.control = control
         self.inner = inner or HttpxFetcher()
         self.own_inner = inner is None
         self.min_interval = min_interval
@@ -105,14 +210,22 @@ class PoliteFetcher:
         if delay is None:
             return False
         self.min_interval = min(max(self.min_interval * 2, 1.5), 6.0)
-        sleep(delay)
+        self._sleep(delay)
         return True
 
+    def _sleep(self, seconds: float):
+        if self.control is not None:
+            self.control.wait(seconds)
+        else:
+            sleep(seconds)
+
     def _pace(self):
+        if self.control is not None:
+            self.control.check()
         if self.min_interval > 0 and self.last_call > 0:
             gap = self.min_interval - (monotonic() - self.last_call)
             if gap > 0:
-                sleep(gap)
+                self._sleep(gap)
         self.last_call = monotonic()
 
     def fetch(self, url: str, method: str = "GET", headers: dict[str, str] | None = None,
@@ -123,6 +236,8 @@ class PoliteFetcher:
         transient_attempt = 0
         for attempt in range(self.retries + 1 + len(TRANSIENT_DELAYS)):
             self._pace()
+            if self.control is not None:
+                self.control.request_start(url)
             try:
                 if callable(self.inner) and not hasattr(self.inner, "fetch"):
                     res = self.inner(url, method=method, headers=headers, data=data, timeout=timeout, charset=charset)
@@ -132,17 +247,24 @@ class PoliteFetcher:
                         charset=charset, cookie_jar=cookie_jar, blacklist=blacklist,
                     )
                 self.transient_streak = 0
+                if self.control is not None:
+                    self.control.request_done(len(res) if isinstance(res, (str, bytes)) else 0)
+                    self.control.check()
                 return res
             except DslError:
+                if self.control is not None:
+                    self.control.request_done(0)
                 raise
             except Exception as exc:  # noqa: BLE001
+                if self.control is not None:
+                    self.control.request_done(0)
                 last_exc = exc
                 if self._backoff(exc, transient_attempt):
                     transient_attempt += 1
                     continue
                 if attempt >= self.retries:
                     break
-                sleep(min(0.5 * (attempt + 1), 1.5))
+                self._sleep(min(0.5 * (attempt + 1), 1.5))
         if last_exc is not None and explain_error(last_exc, url)[1]:
             self.transient_streak += 1
         raise last_exc
@@ -172,7 +294,7 @@ class PoliteFetcher:
                     continue
                 if attempt >= self.retries:
                     break
-                sleep(min(0.5 * (attempt + 1), 1.5))
+                self._sleep(min(0.5 * (attempt + 1), 1.5))
         raise last_exc
 
     def close(self):
@@ -278,17 +400,37 @@ def summarize_errors(errors: list[dict]) -> str | None:
     return "\n".join(lines)
 
 
+def _clean_programme(p) -> dict:
+    return {
+        "start_utc": p.start_utc,
+        "stop_utc": p.stop_utc,
+        "title": fix_unicode_escapes(p.title or ""),
+        "subtitle": fix_unicode_escapes(p.subtitle or ""),
+        "series": p.series,
+        "category": p.category,
+        "description": fix_unicode_escapes(p.description or ""),
+        "country": p.country,
+        "year": p.year,
+        "rating": p.rating,
+        "image_url": p.image_url,
+    }
+
+
 def collect_source(store: KitStore, pack: dict, source: dict, fetcher=None,
                    days: int = 7, min_interval: float = DEFAULT_MIN_INTERVAL,
-                   now: float | None = None) -> dict:
-    """Собирает один источник (kit или xmltv), обновляет статус источника и возвращает сводку."""
+                   now: float | None = None, control: "BuildControl | None" = None, workers: int = 1) -> dict:
+    """Собирает один источник (kit или xmltv), обновляет статус источника и возвращает сводку.
+
+    workers — сколько каналов источника качается одновременно (у каждого своя пауза между запросами)."""
     now = time() if now is None else now
-    polite = PoliteFetcher(inner=fetcher, min_interval=min_interval)
+    polite = PoliteFetcher(inner=fetcher, min_interval=min_interval, control=control)
     errors: list[dict] = []
     channels_done = 0
     empty_channels = 0
     progs_done = 0
     ok = True
+    cancelled = False
+    state_lock = threading.Lock()
 
     try:
         if source["kind"] == "xmltv":
@@ -312,52 +454,67 @@ def collect_source(store: KitStore, pack: dict, source: dict, fetcher=None,
                     "SELECT * FROM channels WHERE source_id=? AND enabled=1 ORDER BY position, id",
                     (source["id"],),
                 )
-                runner = KitScriptRunner(prov_key, provider["files"], fetcher=polite, tz_name=pack.get("tz") or "Europe/Kyiv")
+                if control is not None:
+                    with control.lock:
+                        control.channels_total = len(channels)
+                tz_name = pack.get("tz") or "Europe/Kyiv"
+                local = threading.local()
+                made: list = []  # все запущенные рабочие, чтобы закрыть их соединения
+
+                def worker_pair():
+                    if not hasattr(local, "pair"):
+                        pf = polite if not made else PoliteFetcher(inner=fetcher, min_interval=min_interval, control=control)
+                        runner = KitScriptRunner(prov_key, provider["files"], fetcher=pf, tz_name=tz_name)
+                        local.pair = (runner, pf)
+                        with state_lock:
+                            made.append(local.pair)
+                    return local.pair
+
                 def run_channel(ch):
                     """('ok'|'empty'|'error'|'stop', ошибка|None, временная ли)."""
                     nonlocal progs_done
+                    runner, pf = worker_pair()
                     try:
                         items = runner.run_schedule(ch, days=days)
-                        dicts = [
-                            {
-                                "start_utc": p.start_utc,
-                                "stop_utc": p.stop_utc,
-                                "title": p.title,
-                                "subtitle": p.subtitle,
-                                "series": p.series,
-                                "category": p.category,
-                                "description": p.description,
-                                "country": p.country,
-                                "year": p.year,
-                                "rating": p.rating,
-                                "image_url": p.image_url,
-                            }
-                            for p in items
-                        ]
+                        dicts = [_clean_programme(p) for p in items]
                         if not dicts:
                             # сайт ответил, но передач нет: поменялась вёрстка, канал убран или неверный номер
                             return "empty", {
                                 "channel": ch["name"],
-                                "url": polite.last_url,
+                                "url": pf.last_url,
                                 "error": "сайт ответил, но передач на странице не нашлось (канал убран, неверный номер или сменилась вёрстка — нужен новый скрипт)",
                             }, False
-                        progs_done += store.replace_channel_programmes(ch["id"], dicts, now=now)
+                        saved = store.replace_channel_programmes(ch["id"], dicts, now=now)
+                        with state_lock:
+                            progs_done += saved
                         return "ok", None, False
                     except UnsupportedProviderError as exc:
-                        return "stop", {"channel": ch["name"], "url": polite.last_url, "error": str(exc)}, False
+                        return "stop", {"channel": ch["name"], "url": pf.last_url, "error": str(exc)}, False
                     except Exception as exc:  # noqa: BLE001
-                        text, transient = explain_error(exc, polite.last_url)
+                        text, transient = explain_error(exc, pf.last_url)
                         return "error", {
                             "channel": ch["name"],
-                            "url": polite.last_url,
+                            "url": pf.last_url,
                             "error": text,
                             "detail": f"{type(exc).__name__}: {exc}"[:300],
                         }, transient
 
-                try:
-                    retry_later = []
-                    for ch in channels:
-                        kind, err, transient = run_channel(ch)
+                def process(batch, final=False):
+                    """Прогон каналов в несколько потоков. Возвращает список (канал, ошибка) для повтора."""
+                    nonlocal channels_done, empty_channels, ok
+                    retry: list = []
+                    stop_flag = False
+
+                    def one(ch):
+                        if stop_flag:
+                            return ch, ("skip", None, False)
+                        return ch, run_channel(ch)
+
+                    def absorb(ch, res):
+                        nonlocal channels_done, empty_channels, ok, stop_flag
+                        kind, err, transient = res
+                        if kind == "skip":
+                            return
                         if kind == "ok":
                             channels_done += 1
                         elif kind == "empty":
@@ -366,30 +523,72 @@ def collect_source(store: KitStore, pack: dict, source: dict, fetcher=None,
                         elif kind == "stop":
                             ok = False
                             errors.append(err)
-                            break
+                            stop_flag = True
+                        elif transient and not final:
+                            retry.append((ch, err))
+                            return  # посчитаем при втором проходе
                         else:
-                            if transient:
-                                retry_later.append((ch, err))
-                            else:
-                                errors.append(err)
+                            errors.append(err)
+                        if control is not None:
+                            control.channel_finished(kind == "ok")
+
+                    if workers <= 1 or len(batch) <= 1:
+                        for ch in batch:
+                            if stop_flag:
+                                break
+                            absorb(*one(ch))
+                    else:
+                        from concurrent.futures import ThreadPoolExecutor
+                        ex = ThreadPoolExecutor(max_workers=min(workers, len(batch)), thread_name_prefix="kit-ch")
+                        futures = [ex.submit(one, ch) for ch in batch]
+                        cancel_exc = None
+                        try:
+                            for fut in futures:
+                                try:
+                                    absorb(*fut.result())
+                                except BuildCancelled as exc:
+                                    cancel_exc = exc
+                                    break
+                        finally:
+                            for fut in futures:
+                                fut.cancel()
+                            ex.shutdown(wait=True)
+                        if cancel_exc is not None:
+                            raise cancel_exc
+                    return retry
+
+                try:
+                    retry_later = process(channels)
                     if retry_later:
                         # сайт временно отказывал: ждём и пробуем ещё раз по этим каналам
-                        sleep(RETRY_PASS_DELAY)
-                        for ch, first_err in retry_later:
-                            kind, err, _ = run_channel(ch)
-                            if kind == "ok":
-                                channels_done += 1
-                            else:
-                                errors.append(err or first_err)
+                        if control is not None:
+                            control.wait(RETRY_PASS_DELAY)
+                        else:
+                            sleep(RETRY_PASS_DELAY)
+                        process([c for c, _ in retry_later], final=True)  # ошибки второго прохода process сам кладёт в errors
                     if errors and any(e.get("detail") for e in errors):
                         ok = False
+                except BuildCancelled:
+                    cancelled = True
+                    ok = False
                 finally:
-                    runner.close()
-                if channels and channels_done == 0:
+                    for runner, _pf in made:
+                        try:
+                            runner.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+                    for _runner, pf in made[1:]:
+                        pf.close()
+                if channels and channels_done == 0 and not cancelled:
                     ok = False  # ни один канал источника не дал программы — источник битый
+    except BuildCancelled:
+        cancelled = True
+        ok = False
     finally:
         polite.close()
 
+    if cancelled:
+        errors.append({"url": "", "error": "остановлено вручную (кнопка «Стоп») — собранное до остановки сохранено"})
     last_err = summarize_errors(errors)
     store.update_source(
         source["id"],
@@ -399,7 +598,7 @@ def collect_source(store: KitStore, pack: dict, source: dict, fetcher=None,
         last_channels=channels_done,
         last_programmes=progs_done,
     )
-    return {"ok": ok, "channels": channels_done, "programmes": progs_done, "errors": errors}
+    return {"ok": ok, "channels": channels_done, "programmes": progs_done, "errors": errors, "cancelled": cancelled}
 
 
 def has_own_schedule(source: dict) -> bool:
@@ -408,7 +607,8 @@ def has_own_schedule(source: dict) -> bool:
 
 def collect_pack(store: KitStore, pack_id: int, out_dir, fetcher=None,
                  days: int = 7, min_interval: float = DEFAULT_MIN_INTERVAL,
-                 now: float | None = None, scheduled: bool = False, progress=None) -> dict:
+                 now: float | None = None, scheduled: bool = False, progress=None,
+                 control: "BuildControl | None" = None, workers: int = 1) -> dict:
     """Полный цикл набора: сбор по всем включённым источникам + генерация XMLTV."""
     _lower_priority()
     now = time() if now is None else now
@@ -425,14 +625,34 @@ def collect_pack(store: KitStore, pack_id: int, out_dir, fetcher=None,
     total_channels = 0
     total_progs = 0
     all_ok = True
+    cancelled = False
 
     for n, src in enumerate(sources):
+        if control is not None:
+            if control.cancel.is_set():
+                cancelled = True
+                break
+            control.begin_source(n, len(sources), src["id"], src["name"])
         if progress:
             progress(n / max(1, len(sources)), src["name"])
-        res = collect_source(store, pack, src, fetcher=fetcher, days=days, min_interval=min_interval, now=now)
+        try:
+            res = collect_source(store, pack, src, fetcher=fetcher, days=days, min_interval=min_interval, now=now,
+                                 control=control, workers=workers)
+        except BuildCancelled:
+            res = {"ok": False, "channels": 0, "programmes": 0, "errors": [{"url": "", "error": "остановлено вручную"}], "cancelled": True}
         total_channels += res["channels"]
         total_progs += res["programmes"]
         muted = bool(src.get("hide_errors"))
+        if control is not None:
+            control.source_id = 0
+        if res.get("cancelled"):
+            if control is not None and control.cancel.is_set():
+                cancelled = True
+            all_errors.extend({"source": src["name"], **e} for e in res["errors"])
+            if cancelled:
+                break
+            all_ok = False  # источник пропущен вручную — остальные собираем дальше
+            continue
         if not res["ok"] and not muted:
             all_ok = False
         if not res["ok"]:
@@ -440,6 +660,8 @@ def collect_pack(store: KitStore, pack_id: int, out_dir, fetcher=None,
 
     if progress:
         progress(0.97, "файл XMLTV")
+    if control is not None:
+        control.stage = "файл XMLTV"
     store.prune(now=now)
 
     # Проверяем, есть ли вообще программы для XMLTV, чтобы при полном сбое не затереть рабочий файл пустым
@@ -456,11 +678,16 @@ def collect_pack(store: KitStore, pack_id: int, out_dir, fetcher=None,
         all_ok = False
         all_errors.append({"source": "xmltv", "url": str(xml_path), "error": "Нет передач после сбоя — прежний файл сохранён"})
 
-    store.update_pack(pack_id, last_build_at=time(), last_build_ok=all_ok)
+    if cancelled:
+        all_ok = False
+        all_errors.append({"source": "", "url": "", "error": "Сбор остановлен вручную (кнопка «Стоп»). Собранное до остановки сохранено, файл XMLTV обновлён по тому, что есть."})
+    else:
+        store.update_pack(pack_id, last_build_at=time(), last_build_ok=all_ok)
     store.finish_run(run_id, ok=all_ok, channels=total_channels, programmes=total_progs, errors=all_errors)
     return {
         "run_id": run_id,
         "ok": all_ok,
+        "cancelled": cancelled,
         "channels": total_channels,
         "programmes": total_progs,
         "errors": all_errors,

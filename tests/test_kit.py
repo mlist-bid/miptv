@@ -799,3 +799,90 @@ def test_changelog_matches_version():
     from miptv import __version__
     text = (Path(__file__).resolve().parents[1] / "miptv/admin/static/changelog.js").read_text(encoding="utf-8")
     assert re.search(r"CHANGELOG = \[\s*\{version: '" + re.escape(__version__) + "'", text)
+
+
+def test_unicode_escapes_are_decoded():
+    from miptv.kit.dsl import fix_unicode_escapes
+    assert fix_unicode_escapes(r"Просто GAME") == "Просто GAME"
+    assert fix_unicode_escapes(r"😀") == "😀"
+    assert fix_unicode_escapes("обычный текст") == "обычный текст"
+
+
+def test_builtin_local_proxies_replace_bat_files():
+    from miptv.kit import localproxy
+    # rte.ie: порт 8088
+    rte_json = '{"item":[{"dateTime":"2026-12-04T10:00:00.000Z","title":"News & Weather","summary":{"short":"s"},"season":{"number":2},"episode":{"number":3,"title":"Ep"}}]}'
+    out = localproxy.handle("http://127.0.0.1:8088/?url=https://www.rte.ie/data-feed/pa/x", lambda u: rte_json)
+    assert "<n>News &amp; Weather</n>" in out and "Season 2, Ep 3" in out
+    assert localproxy.handle("https://example.com/", lambda u: "") is None
+    # meuguia.tv: порт 18766
+    today = localproxy._meuguia_today()
+    wd = ["segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo"][today.weekday()]
+    page = (f'<ul class="mw"><li class="subheader devicepadding">{wd}, {today.day}/{today.month}</li>'
+            '<div class="lileft time">19:45</div><div class="licontent"><h2>Jornal &amp; Cia</h2></div>'
+            '<div class="lileft time">20:30</div><div class="licontent"><h2>Novela</h2></div></ul>')
+    localproxy._cache.clear()
+    xml = localproxy.handle(f"http://127.0.0.1:18766/schedule/SBT/{today.isoformat()}", lambda u: page)
+    assert "<t>19:45</t><n>Jornal &amp; Cia</n>" in xml and "<t>20:30</t>" in xml
+    assert localproxy.handle("http://127.0.0.1:18766/schedule/SBT/2000-01-01", lambda u: page) == "<schedule/>"
+
+
+def test_repair_removes_garbage_and_simultaneous(tmp_path):
+    store = KitStore(tmp_path / "k.db")
+    pack = store.create_pack("CZ", tz="UTC")
+    src = store.create_source(pack["id"], name="s", kind="kit", provider_key="x", config={})
+    ch = store.upsert_channel(pack["id"], src["id"], "Ch", source_number="1")
+    base = 1_800_000_000
+    with store.write() as db:
+        for n, title in enumerate(["P\ufffd\ufffdpady", "A", "B", chr(92) + "u041f" + chr(92) + "u0440" + chr(92) + "u043e"]):
+            db.execute("INSERT INTO programmes(channel_id,start_utc,stop_utc,title) VALUES(?,?,?,?)",
+                       (ch["id"], base + (0 if n in (1, 2) else 3600 * (n + 1)), base + 3600 * (n + 2), title))
+    res = store.repair_data()
+    assert res["broken_removed"] == 1 and res["duplicates_removed"] == 1 and res["escapes_fixed"] >= 1
+    titles = sorted(r["title"] for r in store.all("SELECT title FROM programmes"))
+    assert titles == ["B", "Про"]
+
+
+def test_stop_button_cancels_collect_and_workers_collect_all(tmp_path):
+    from miptv.kit.collect import BuildControl
+    store = KitStore(tmp_path / "k.db")
+    store.upsert_provider("vsetv.com", "vsetv.com", _load_provider_files("vsetv.com"))
+    page = (FIX_DIR / "vsetv.com_0.html").read_text(encoding="utf-8")
+    pack = store.create_pack("UA", tz="Europe/Kyiv")
+    src = store.create_source(pack["id"], name="vsetv", kind="kit", provider_key="vsetv.com", config={"region": "2"})
+    for n in range(6):
+        store.upsert_channel(pack["id"], src["id"], f"Ch{n}", source_number=str(346 + n))
+    # несколько потоков собирают всё
+    ctl = BuildControl("UA")
+    res = collect_source(store, pack, store.get_source(src["id"]), fetcher=lambda url, **kw: page, min_interval=0,
+                         control=ctl, workers=3)
+    assert res["channels"] == 6 and not res["cancelled"]
+    snap = ctl.snapshot()
+    assert snap["channels_done"] == 6 and snap["requests"] > 0 and snap["mb"] >= 0
+    # «Стоп» до начала сбора: ни одного запроса не делается
+    ctl2 = BuildControl("UA")
+    ctl2.stop()
+    calls = []
+    res2 = collect_source(store, pack, store.get_source(src["id"]), fetcher=lambda url, **kw: calls.append(url) or page,
+                          min_interval=0, control=ctl2, workers=3)
+    assert res2["cancelled"] and not calls and res2["ok"] is False
+
+
+def test_erase_programmes_selected_all_and_running_skipped(tmp_path):
+    svc = KitService(tmp_path)
+    store = svc.store
+    packs = []
+    for n in range(2):
+        p = store.create_pack(f"E{n}", tz="UTC")
+        s = store.create_source(p["id"], name="s", kind="kit", provider_key="x", config={})
+        ch = store.upsert_channel(p["id"], s["id"], "C", source_number="1")
+        store.replace_channel_programmes(ch["id"], [{"start_utc": 1_800_000_000, "stop_utc": 1_800_003_600, "title": "T"}], now=1_800_000_000)
+        packs.append(p)
+    r = svc.erase_programmes([packs[0]["id"]])
+    assert r["programmes_removed"] == 1 and store.one("SELECT COUNT(*) AS n FROM programmes")["n"] == 1
+    svc._active_packs.add(packs[1]["id"])
+    r = svc.erase_programmes(None)
+    assert r["skipped_running"] == [packs[1]["id"]] and store.one("SELECT COUNT(*) AS n FROM programmes")["n"] == 1
+    svc._active_packs.clear()
+    assert svc.erase_programmes(None)["programmes_removed"] == 1
+    assert svc.stop_pack(packs[0]["id"]) is False

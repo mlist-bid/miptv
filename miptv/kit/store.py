@@ -818,7 +818,49 @@ class KitStore:
                 "DELETE FROM programmes WHERE channel_id=? AND (stop_utc<? OR start_utc>?)",
                 (channel_id, win_start, win_end),
             )
+            # у одного канала две передачи не могут начинаться в одну секунду: остаток старого сбора убираем
+            db.execute(
+                "DELETE FROM programmes WHERE channel_id=? AND id NOT IN "
+                "(SELECT MAX(id) FROM programmes WHERE channel_id=? GROUP BY start_utc)",
+                (channel_id, channel_id),
+            )
         return len(filtered)
+
+    def clear_programmes(self, pack_ids: list[int] | None = None) -> dict:
+        """Стирает собранные передачи (каналы, источники и настройки остаются) — у выбранных наборов или у всех."""
+        with self.write() as db:
+            if pack_ids is None:
+                n = db.execute("DELETE FROM programmes").rowcount
+                db.execute("UPDATE sources SET last_programmes=0")
+            else:
+                ids = [int(i) for i in pack_ids]
+                marks = ",".join("?" * len(ids)) or "NULL"
+                n = db.execute(
+                    f"DELETE FROM programmes WHERE channel_id IN (SELECT id FROM channels WHERE pack_id IN ({marks}))", ids).rowcount
+                db.execute(f"UPDATE sources SET last_programmes=0 WHERE pack_id IN ({marks})", ids)
+        return {"programmes_removed": n}
+
+    def repair_data(self) -> dict:
+        """Разовая «чистка»: буквальные \\uXXXX → буквы; битые строки (U+FFFD после неверной кодировки) и
+        одновременные передачи одного канала удаляются — свежий сбор вернёт их правильными."""
+        from .dsl import fix_unicode_escapes
+        fixed = 0
+        with self.write() as db:
+            rows = db.execute(
+                "SELECT id,title,subtitle,description FROM programmes WHERE title LIKE '%\\u0%' OR subtitle LIKE '%\\u0%' OR description LIKE '%\\u0%'"
+            ).fetchall()
+            for r in rows:
+                db.execute("UPDATE programmes SET title=?,subtitle=?,description=? WHERE id=?",
+                           (fix_unicode_escapes(r["title"] or ""), fix_unicode_escapes(r["subtitle"] or ""),
+                            fix_unicode_escapes(r["description"] or ""), r["id"]))
+                fixed += 1
+            broken = db.execute(
+                "DELETE FROM programmes WHERE instr(title, char(65533))>0 OR instr(description, char(65533))>0 OR instr(subtitle, char(65533))>0"
+            ).rowcount
+            dup = db.execute(
+                "DELETE FROM programmes WHERE id NOT IN (SELECT MAX(id) FROM programmes GROUP BY channel_id, start_utc)"
+            ).rowcount
+        return {"escapes_fixed": fixed, "broken_removed": broken, "duplicates_removed": dup}
 
     def get_channel_guide(self, channel_id: int, day_str: str, tz_name: str = "Europe/Kyiv") -> list[dict]:
         tz = resolve_zone(tz_name)

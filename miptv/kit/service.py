@@ -5,7 +5,8 @@ from pathlib import Path
 import threading
 from time import time, sleep
 
-from .collect import explain_error, PoliteFetcher, collect_pack, collect_source, has_own_schedule, last_pack_slot
+from .. import __version__
+from .collect import BuildControl, explain_error, PoliteFetcher, collect_pack, collect_source, has_own_schedule, last_pack_slot
 from .dsl import KitScriptRunner
 from .importer import import_directory, import_zip
 from .store import KitStore
@@ -18,6 +19,7 @@ DEFAULT_OPTIONS = {
     "default_days": "",                # дни автосбора для новых наборов ("" = каждый день)
     "days_ahead": 7,                   # на сколько дней вперёд собирать (1–21)
     "request_pause": 0.4,              # пауза между запросами к сайту, секунд
+    "channel_workers": 3,              # сколько каналов одного сайта качается одновременно (1 — по одному)
     "desc_mode": "full",               # full — описание в файле, none — без описаний
     "desc_chars": 0,                   # обрезать описание до N символов (0 — не обрезать)
     "desc_dot": False,                 # точка в конце описания
@@ -37,6 +39,7 @@ def clean_options(raw: dict | None, base: dict | None = None) -> dict:
                 raise ValueError(f"Неверное значение: {key}") from None
     num("days_ahead", 1, 21, int)
     num("request_pause", 0.1, 10.0, float)
+    num("channel_workers", 1, 6, int)
     num("desc_chars", 0, 5000, int)
     for key in ("default_tz", "default_hours"):
         if key in raw and str(raw[key]).strip():
@@ -83,6 +86,15 @@ class KitService:
         except Exception:  # noqa: BLE001
             pass
         self._pack_progress: dict[int, dict] = {}
+        self._controls: dict[int, BuildControl] = {}       # идущие сборы наборов (кнопка «Стоп», прогресс)
+        self._src_controls: dict[int, BuildControl] = {}   # идущие сборы отдельных источников
+        try:  # разовая чистка данных после обновления (кракозябры, \\u-коды, одновременные передачи)
+            marker = self.root / "data/kit_repair.done"
+            if not marker.exists():
+                info = self.store.repair_data()
+                marker.write_text(f"{__version__}\n{info}\n", encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
         self._scan: dict = {}
         self._scan_path = self.root / "data/kit_scan.json"
         self._history_path = self.root / "data/kit_batches.json"
@@ -131,17 +143,18 @@ class KitService:
                 return False
             self._active_packs.add(pack_id)
 
+        control = BuildControl(pack.get("title", ""))
+        with self._lock:
+            self._controls[pack_id] = control
+
         def run():
             try:
-                def report(fraction, what=""):
-                    with self._lock:
-                        self._pack_progress[pack_id] = {"percent": round(fraction * 100), "what": what}
-
                 result = collect_pack(
                     self.store, pack_id, self.out_dir,
-                    fetcher=self.fetcher, days=days, min_interval=self.min_interval, scheduled=scheduled, progress=report,
+                    fetcher=self.fetcher, days=days, min_interval=self.min_interval, scheduled=scheduled,
+                    control=control, workers=int(self.options.get("channel_workers", 3)),
                 )
-                if scheduled:  # ежедневный автосбор заодно ищет новые каналы на сайтах (метка NEW), в набор они не добавляются
+                if scheduled and not result.get("cancelled"):  # ежедневный автосбор заодно ищет новые каналы на сайтах (метка NEW), в набор они не добавляются
                     for src in self.store.list_sources(pack_id):
                         if src["kind"] == "kit" and src["enabled"]:
                             try:
@@ -152,7 +165,7 @@ class KitService:
             finally:
                 with self._lock:
                     self._active_packs.discard(pack_id)
-                    self._pack_progress.pop(pack_id, None)
+                    self._controls.pop(pack_id, None)
 
         if not background:
             return run()
@@ -172,6 +185,10 @@ class KitService:
             if source["pack_id"] in self._active_packs or source_id in self._active_sources:
                 return False
             self._active_sources.add(source_id)
+        control = BuildControl(pack.get("title", ""))
+        control.begin_source(0, 1, source_id, source["name"])
+        with self._lock:
+            self._src_controls[source_id] = control
 
         def run():
             run_id = self.store.start_run(pack["id"], source_id=source_id)
@@ -179,6 +196,7 @@ class KitService:
                 res = collect_source(
                     self.store, pack, source,
                     fetcher=self.fetcher, days=days, min_interval=self.min_interval,
+                    control=control, workers=int(self.options.get("channel_workers", 3)),
                 )
                 self.store.finish_run(run_id, ok=res["ok"], channels=res["channels"], programmes=res["programmes"], errors=res["errors"])
                 if rebuild:
@@ -190,6 +208,7 @@ class KitService:
             finally:
                 with self._lock:
                     self._active_sources.discard(source_id)
+                    self._src_controls.pop(source_id, None)
 
         if not background:
             return run()
@@ -253,7 +272,55 @@ class KitService:
 
     def pack_progress(self, pack_id: int):
         with self._lock:
-            return self._pack_progress.get(pack_id)
+            control = self._controls.get(pack_id)
+        return control.snapshot() if control else None
+
+    def source_progress(self, source_id: int):
+        """Живой прогресс источника: свой запуск или (если идёт весь набор) его текущий источник."""
+        with self._lock:
+            control = self._src_controls.get(source_id)
+            if control is None:
+                for c in self._controls.values():
+                    if c.source_id == source_id:
+                        control = c
+                        break
+        return control.snapshot() if control else None
+
+    def erase_programmes(self, pack_ids: list[int] | None = None) -> dict:
+        """Стереть собранную телепрограмму наборов (None — всех). Идущие сборы не трогаем: сначала «Стоп»."""
+        with self._lock:
+            busy = set(self._active_packs) | {self.store.get_source(i)["pack_id"] for i in self._active_sources if self.store.get_source(i)}
+        targets = [p["id"] for p in self.store.list_packs()] if pack_ids is None else [int(i) for i in pack_ids]
+        skipped = [i for i in targets if i in busy]
+        todo = [i for i in targets if i not in busy]
+        res = self.store.clear_programmes(todo) if todo else {"programmes_removed": 0}
+        return {**res, "packs": len(todo), "skipped_running": skipped}
+
+    def stop_pack(self, pack_id: int) -> bool:
+        """Кнопка «Стоп» у набора (работает и когда набор собирается в составе пачки)."""
+        with self._lock:
+            control = self._controls.get(pack_id)
+        if not control:
+            return False
+        control.stop()
+        return True
+
+    def stop_source(self, source_id: int) -> bool:
+        """«Стоп» у источника: останавливает его сбор; набор продолжает со следующего источника."""
+        with self._lock:
+            control = self._src_controls.get(source_id)
+            if control is None:
+                for c in self._controls.values():
+                    if c.source_id == source_id:
+                        control = c
+                        break
+        if not control:
+            return False
+        if control in self._src_controls.values():
+            control.stop()
+        else:
+            control.stop_source(source_id)
+        return True
 
     def batch_state(self) -> dict:
         with self._lock:
@@ -262,7 +329,8 @@ class KitService:
             for r in b.get("rows", []):
                 r = dict(r)
                 if r["state"] == "run":
-                    r.update(self._pack_progress.get(r["id"], {"percent": 0, "what": ""}))
+                    ctl = self._controls.get(r["id"])
+                    r.update(ctl.snapshot() if ctl else {"percent": 0, "what": ""})
                 rows.append(r)
             b["rows"] = rows
             b.pop("items", None)
@@ -303,6 +371,10 @@ class KitService:
             if not self._batch.get("running"):
                 return False
             self._batch["cancel"] = True
+            for pid in list(self._batch.get("current", [])):
+                ctl = self._controls.get(pid)
+                if ctl:
+                    ctl.stop()   # «Остановить пачку» останавливает и уже идущие наборы
             return True
 
     def _run_batch(self, queue: list[int], parallel: int):
@@ -324,6 +396,8 @@ class KitService:
                     ok = bool(res) and bool(res.get("ok")) if isinstance(res, dict) else res is not False
                     if isinstance(res, dict):
                         item.update(channels=res.get("channels"), programmes=res.get("programmes"), errors=len(res.get("errors") or []))
+                        if res.get("cancelled"):
+                            item["error"] = "остановлено вручную"
                 except Exception as exc:  # noqa: BLE001 — один набор не должен останавливать остальные
                     ok = False
                     item["error"] = f"{type(exc).__name__}: {exc}"[:200]

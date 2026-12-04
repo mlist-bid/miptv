@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import Body, APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
@@ -377,6 +377,10 @@ def kit_router(services, require):
         short = sum(1 for c in channels if c["short_programmes"] and c["enabled"])
         total_progs = sum(c["programmes_count"] or 0 for c in channels)
         pack["running"] = kit.is_pack_running(pack_id)
+        pack["progress"] = kit.pack_progress(pack_id)
+        for src in sources:
+            src["running"] = kit.is_source_busy(src["id"])
+            src["progress"] = kit.source_progress(src["id"])
         pack["sources"] = sources
         pack["stats"] = {
             "channels": len(channels),
@@ -462,6 +466,49 @@ def kit_router(services, require):
         if not started:
             raise HTTPException(409, "Сбор этого набора уже идёт")
         return {"started": True, "pack_id": pack_id}
+
+    @router.post("/packs/{pack_id}/stop")
+    def stop_pack(pack_id: int):
+        """Остановить идущий сбор набора (в том числе запущенный в составе пачки). Собранное сохраняется."""
+        return {"stopped": kit.stop_pack(pack_id)}
+
+    @router.post("/sources/{source_id}/stop")
+    def stop_source(source_id: int):
+        """Остановить сбор одного источника (если идёт весь набор — он продолжит со следующего источника)."""
+        return {"stopped": kit.stop_source(source_id)}
+
+    @router.get("/data/check")
+    def data_check():
+        """Проверка данных: каналы, у которых передачи накладываются друг на друга (дубли, сбитые даты)."""
+        rows = store.all(
+            """SELECT p.id AS pack_id, p.title AS pack, c.id AS channel_id, c.name AS channel, COUNT(*) AS overlaps
+               FROM (SELECT channel_id, start_utc,
+                            LAG(stop_utc) OVER (PARTITION BY channel_id ORDER BY start_utc) AS pstop
+                     FROM programmes) x
+               JOIN channels c ON c.id = x.channel_id
+               JOIN packs p ON p.id = c.pack_id
+               WHERE x.pstop IS NOT NULL AND x.start_utc < x.pstop - 60
+               GROUP BY c.id ORDER BY overlaps DESC LIMIT 300"""
+        )
+        packs: dict[int, dict] = {}
+        for r in rows:
+            e = packs.setdefault(r["pack_id"], {"pack_id": r["pack_id"], "pack": r["pack"], "channels": []})
+            e["channels"].append({"id": r["channel_id"], "name": r["channel"], "overlaps": r["overlaps"]})
+        return {"packs": list(packs.values()), "channels": len(rows)}
+
+    @router.post("/packs/erase")
+    def erase_packs(body: dict = Body(default={})):
+        """Стереть собранную телепрограмму: {"ids":[…]} — выбранные наборы, {"all":true} — все. Каналы и источники остаются."""
+        if body.get("all"):
+            return kit.erase_programmes(None)
+        ids = [int(i) for i in (body.get("ids") or []) if str(i).isdigit()]
+        if not ids:
+            raise HTTPException(422, "Не выбраны наборы")
+        return kit.erase_programmes(ids)
+
+    @router.post("/data/repair")
+    def data_repair():
+        return store.repair_data()
 
     @router.post("/packs/{pack_id}/sources", status_code=201)
     def create_source(pack_id: int, body: SourceCreate):

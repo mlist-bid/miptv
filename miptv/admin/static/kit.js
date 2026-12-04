@@ -5,6 +5,22 @@ const FULL = {day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit'
 const TIME_ONLY = {hour: '2-digit', minute: '2-digit'};
 const stamp = v => v ? new Date(v * 1000).toLocaleString('ru-RU', FULL) : '—';
 const num = v => v == null ? '—' : Number(v).toLocaleString('ru-RU');
+const STATE_TEXT = {working: 'качает', pause: 'пауза между запросами', slow: 'сайт долго отвечает', stopping: 'останавливается…'};
+// живой прогресс сбора: процент, этап, каналы, запросы, мегабайты и «жив ли сбор»
+function liveLine(pr) {
+  if (!pr) return null;
+  const bits = [];
+  if (pr.source_total > 1) bits.push('источник ' + pr.source_idx + ' из ' + pr.source_total);
+  if (pr.channels_total) bits.push('каналов ' + pr.channels_done + ' из ' + pr.channels_total + (pr.channels_failed ? ' (с ошибкой ' + pr.channels_failed + ')' : ''));
+  bits.push('запросов ' + pr.requests + ', скачано ' + pr.mb.toLocaleString('ru-RU') + ' МБ');
+  bits.push('идёт ' + Math.floor(pr.elapsed_s / 60) + ' мин ' + (pr.elapsed_s % 60) + ' с');
+  const alive = pr.state === 'slow' ? 'bad' : pr.state === 'stopping' ? 'muted' : 'ok';
+  const stateTxt = (STATE_TEXT[pr.state] || '') + (pr.waiting_s >= 5 ? ' (ответа нет ' + pr.waiting_s + ' с)' : pr.state === 'pause' ? '' : '');
+  return el('div', {className: 'kit-live'},
+    el('div', {}, el('progress', {value: pr.percent, max: 100}), ' ' + pr.percent + '% · ' + (pr.what || ''), ' · ', el('span', {className: alive}, stateTxt)),
+    el('div', {className: 'muted'}, bits.join(' · ')),
+    pr.last_url ? el('div', {className: 'muted kit-liveurl'}, 'сейчас: ' + pr.last_url) : null);
+}
 const heading = (title, ...actions) => el('div', {className: 'bar spread'}, el('h1', {}, title), bar(...actions));
 const muted = text => el('p', {className: 'muted'}, text);
 const bytes = v => {
@@ -148,6 +164,7 @@ async function packsListView() {
           default_days: picked.length === 7 ? '' : picked.join(','),
           days_ahead: Number(fd.get('days_ahead') || 7),
           request_pause: Number(String(fd.get('request_pause') || '0.4').replace(',', '.')),
+          channel_workers: Number(fd.get('channel_workers') || 3),
           desc_mode: String(fd.get('desc_mode') || 'full'),
           desc_chars: Number(fd.get('desc_chars') || 0),
           desc_dot: fd.get('desc_dot') === 'on',
@@ -165,6 +182,7 @@ async function packsListView() {
       grid(
         field('На сколько дней вперёд собирать (1–21; 14 = «на следующую неделю»)', 'days_ahead', String(o.days_ahead), {type: 'number', min: '1', max: '21'}),
         field('Пауза между запросами к сайту, секунд (больше — бережнее к сайтам, дольше сбор)', 'request_pause', String(o.request_pause)),
+        field('Сколько каналов одного сайта качать одновременно (1–6; больше — быстрее, но нагрузка на сайт и сервер выше)', 'channel_workers', String(o.channel_workers || 3)),
       ),
       el('h3', {}, 'Описание передач в файле'),
       grid(
@@ -288,7 +306,7 @@ async function packsListView() {
         el('label', {className: 'kit-pick'}, el('input', {type: 'checkbox', checked: selected.has(p.id),
           onchange: e => { e.target.checked ? selected.add(p.id) : selected.delete(p.id); paintSel(); }}), ' отметить'),
         el('a', {href: '#epg/kit/' + p.id, className: 'kit-pack-title'}, p.title),
-        p.running && p.progress ? el('div', {}, el('progress', {value: p.progress.percent, max: 100}), ' собирается ' + p.progress.percent + '%' + (p.progress.what ? ' · ' + p.progress.what : '')) : null,
+        p.running && p.progress ? liveLine(p.progress) : p.running ? el('div', {className: 'muted'}, 'сбор идёт…') : null,
         el('div', {className: 'muted'}, (p.enabled ? '' : 'ВЫКЛЮЧЕН · ') + scheduleText(p.schedule_days, p.schedule_hours) + ' · ' + utcOffsetLabel(p.tz)),
         p.file?.gz_exists || p.file?.xml_exists ? urlCell(p.file.gz_exists ? p.file.gz_url : p.file.xml_url) : el('span', {className: 'muted'}, 'файл ещё не собран')),
       el('div', {className: 'kit-pack-stat'},
@@ -301,11 +319,21 @@ async function packsListView() {
           p.new_channels ? el('span', {className: 'badge kit-chip new'}, 'NEW на сайтах: ' + p.new_channels) : null,
           !p.running && !p.errors_hidden && (p.last_build_ok === 0 || lr?.errors) ? action('Причина ошибки', () => showReason(p)) : null)),
       el('div', {className: 'kit-actions'},
-        action('Собрать', async () => {
+        p.running ? action('⏹ Стоп', async () => {
+          await api('/kit/packs/' + p.id + '/stop', 'POST');
+          tell('Останавливаю сбор «' + p.title + '»: запросы прервутся в течение пары секунд, собранное сохранится');
+          await refresh();
+        }) : action('Собрать', async () => {
           await api('/kit/packs/' + p.id + '/build', 'POST');
           tell('Запущен сбор для «' + p.title + '»');
           await refresh();
         }, true),
+        action('Стереть передачи', async () => {
+          if (!confirm('Стереть ВСЕ собранные передачи набора «' + p.title + '»? Каналы, источники и настройки останутся — потом нажмите «Собрать», и программа запишется заново.')) return;
+          const r = await api('/kit/packs/erase', 'POST', {ids: [p.id]});
+          tell(r.skipped_running.length ? 'Набор сейчас собирается — сначала нажмите «Стоп»' : 'Стёрто передач: ' + num(r.programmes_removed), !!r.skipped_running.length);
+          await refresh();
+        }),
         el('a', {href: '#epg/kit/' + p.id, className: 'button'}, 'Открыть'),
         action(p.errors_hidden ? 'Показать ошибки' : 'Скрыть ошибки', async () => {
           await api('/kit/packs/bulk', 'POST', {action: p.errors_hidden ? 'show_errors' : 'hide_errors', ids: [p.id]});
@@ -399,7 +427,8 @@ async function packsListView() {
       el('summary', {}, stamp(b.started_at) + ' → ' + stamp(b.finished_at) + ' · наборов ' + b.total + ', готово ' + b.done + ', с ошибками ' + b.failed + (b.cancel ? ' · остановлена' : '')),
       table(['Набор', 'Итог', 'Каналов', 'Передач', 'Ошибок'], (b.rows || []).map(r => [r.title,
         r.state === 'done' ? '✓ обновлён ' + stamp(r.at) : r.state === 'fail' ? '✗ ' + (r.error || 'с ошибками') : r.state === 'skip' ? 'не запускался' : r.state,
-        r.channels ?? '', r.programmes ?? '', r.errors ?? '']))))
+        r.channels ?? '', r.programmes ?? '', r.errors ?? '',
+        r.state === 'run' ? action('⏹ Стоп', async () => { await api('/kit/packs/' + r.id + '/stop', 'POST'); tell('Останавливаю «' + r.title + '»'); }) : '']))))
       : [muted('Пачек ещё не было.')]));
     historyBox.open = true;
   });
@@ -442,10 +471,10 @@ async function packsListView() {
     const pct = b.total ? Math.round(((b.done || 0) + (b.current || []).reduce((n, id) => n + ((b.rows || []).find(r => r.id === id)?.percent || 0) / 100, 0)) / b.total * 100) : 0;
     batchList.replaceChildren(...(rows.length ? [
       b.running || b.finished_at ? el('div', {}, el('progress', {value: pct, max: 100}), ' ' + (b.running ? 'Пачка: ' + pct + '%' : 'Пачка завершена')) : null,
-      table(['', 'Набор', 'Что происходит', 'Каналов', 'Передач', 'Ошибок'], rows.map(r => [
+      table(['', 'Набор', 'Что происходит', 'Каналов', 'Передач', 'Ошибок', ''], rows.map(r => [
         r.state === 'done' ? el('span', {className: 'ok'}, '✓') : r.state === 'fail' ? el('span', {className: 'bad'}, '✗') : r.state === 'run' ? '⏳' : r.state === 'skip' ? '—' : '·',
         r.title,
-        r.state === 'run' ? el('span', {}, el('progress', {value: r.percent || 0, max: 100}), ' ' + (r.percent || 0) + '%' + (r.what ? ' · ' + r.what : ''))
+        r.state === 'run' ? (r.requests != null ? liveLine(r) : el('span', {}, el('progress', {value: r.percent || 0, max: 100}), ' ' + (r.percent || 0) + '%' + (r.what ? ' · ' + r.what : '')))
           : r.state === 'wait' ? 'в очереди' : r.state === 'skip' ? 'не запускался (пачку остановили)'
             : r.state === 'done' ? 'обновлён' + (r.at ? ' ' + stamp(r.at) : '') : 'с ошибками' + (r.error ? ': ' + r.error : '') + (r.at ? ' · ' + stamp(r.at) : ''),
         r.channels ?? '', r.programmes ?? '', r.errors ?? '']))
@@ -500,7 +529,20 @@ async function packsListView() {
             tell('Расписание сохранено у наборов: ' + r.changed);
             data = await api('/kit/packs'); paint();
           })),
-        action('Остановить пачку', async () => { await api('/kit/batch/cancel', 'POST'); tell('Новые наборы из пачки запускаться не будут, идущие доработают'); })),
+        action('Стереть передачи у отмеченных', async () => {
+          if (!selected.size) { tell('Сначала отметьте наборы галочками «отметить»', true); return; }
+          if (!confirm('Стереть собранные передачи у отмеченных наборов (' + selected.size + ')? Каналы и источники останутся, потом соберите заново.')) return;
+          const r = await api('/kit/packs/erase', 'POST', {ids: [...selected]});
+          tell('Стёрто передач: ' + num(r.programmes_removed) + (r.skipped_running.length ? '. Идут сборы (сначала «Стоп»): ' + r.skipped_running.length : ''), !!r.skipped_running.length);
+          data = await api('/kit/packs'); paint();
+        }),
+        action('Стереть передачи у ВСЕХ', async () => {
+          if (!confirm('Стереть собранные передачи у ВСЕХ наборов? Каналы и источники останутся, но файлы XMLTV опустеют, пока вы не соберёте заново.') || !confirm('Точно стереть у всех?')) return;
+          const r = await api('/kit/packs/erase', 'POST', {all: true});
+          tell('Стёрто передач: ' + num(r.programmes_removed) + (r.skipped_running.length ? '. Идут сборы (сначала «Стоп»): ' + r.skipped_running.length : ''), !!r.skipped_running.length);
+          data = await api('/kit/packs'); paint();
+        }),
+        action('Остановить пачку', async () => { await api('/kit/batch/cancel', 'POST'); tell('Пачка остановлена: новые наборы не запускаются, идущие останавливаются (собранное сохранится)'); })),
       selBox, batchBox, batchList, historyBox, scanBox);
   }
 
@@ -576,14 +618,28 @@ async function packDetailView(packId, initialTab = 'guide') {
     const st = pack.stats || {};
     topBox.replaceChildren(
       heading(pack.title,
-        action(pack.running ? 'Идёт сбор…' : 'Собрать сейчас', async () => {
+        pack.running ? action('⏹ Стоп', async () => {
+          await api('/kit/packs/' + packId + '/stop', 'POST');
+          tell('Останавливаю сбор: запросы прервутся в течение пары секунд, собранное сохранится');
+          pack = await api('/kit/packs/' + packId);
+          paintHeader();
+        }) : action('Собрать сейчас', async () => {
           await api('/kit/packs/' + packId + '/build', 'POST');
           tell('Сбор набора запущен в фоне');
           pack = await api('/kit/packs/' + packId);
           paintHeader();
           paintTab();
+          startPoll();
         }, true),
+        action('Стереть передачи набора', async () => {
+          if (!confirm('Стереть ВСЕ собранные передачи этого набора? Каналы и источники останутся; потом нажмите «Собрать сейчас».')) return;
+          const r = await api('/kit/packs/erase', 'POST', {ids: [packId]});
+          tell(r.skipped_running.length ? 'Набор сейчас собирается — сначала «Стоп»' : 'Стёрто передач: ' + num(r.programmes_removed), !!r.skipped_running.length);
+          pack = await api('/kit/packs/' + packId);
+          paintHeader(); paintTab();
+        }),
         el('a', {href: '#epg/kit', className: 'button'}, '← Все наборы')),
+      pack.running && pack.progress ? card(liveLine(pack.progress)) : null,
       bar(
         el('code', {}, pack.slug),
         pack.stalker_prefix ? el('span', {className: 'muted'}, 'префикс в XML: ' + pack.stalker_prefix) : null,
@@ -728,11 +784,16 @@ async function packDetailView(packId, initialTab = 'guide') {
         el('div', {className: 'stack'}, el('strong', {}, s.name),
           el('span', {className: 'muted'}, s.kind === 'kit' ? 'Сайт (KIT): ' + (s.provider_key || '—') : 'Готовый XMLTV: ' + (s.config?.url || '—')),
           el('span', {className: 'muted'}, own ? 'свой график: ' + scheduleText(s.schedule_days, s.schedule_hours || pack.schedule_hours) : 'график набора')),
-        el('div', {className: 'stack'}, statusEl, errText),
+        el('div', {className: 'stack'}, statusEl, s.running && s.progress ? liveLine(s.progress) : null, errText),
         s.last_run_at ? stamp(s.last_run_at) : '—',
         `${num(s.last_channels)} / ${num(s.last_programmes)}`,
         bar(
-          action('Собрать источник', async () => {
+          s.running && s.progress ? action('⏹ Стоп источника', async () => {
+            await api('/kit/sources/' + s.id + '/stop', 'POST');
+            tell('Останавливаю источник «' + s.name + '»' + (pack.running ? ' (набор продолжит со следующего)' : ''));
+            pack = await api('/kit/packs/' + packId);
+            renderSources();
+          }) : action('Собрать источник', async () => {
             await api('/kit/sources/' + s.id + '/run', 'POST');
             tell('Сбор источника «' + s.name + '» запущен: после него готовый файл набора обновится');
             pack = await api('/kit/packs/' + packId);
@@ -1164,6 +1225,7 @@ async function packDetailView(packId, initialTab = 'guide') {
       timer = setInterval(async () => {
         try { pack = await api('/kit/packs/' + packId); } catch { return; }
         paintHeader();
+        if (tab === 'sources' && pack.running) renderSources();
         if (!pack.running) {
           clearInterval(timer);
           paintTab();
@@ -1309,6 +1371,17 @@ async function errorsView() {
     holder.replaceChildren(...(blocks.length ? blocks : [card(el('p', {className: 'empty'}, 'Ошибок нет — всё собирается.'))]), ...(removed ? [removed] : []));
   }
   paint();
-  return {node: el('div', {className: 'stack'}, heading('Журнал ошибок EPG KIT', el('a', {href: '#epg/kit', className: 'button'}, '← К наборам'), action('Обновить', reload)),
-    muted('Здесь видно, какие наборы и сайты-источники собираются плохо. Если сайт уже не актуален — «Удалить насовсем»: он не вернётся при следующем импорте скриптов KIT. «Отключить» оставляет источник в наборе, но не опрашивает.'), holder)};
+  const checkBox = el('div', {className: 'stack'});
+  async function checkData() {
+    const r = await api('/kit/data/check');
+    checkBox.replaceChildren(r.channels ? card(
+      el('h2', {}, 'Проверка данных: каналов с наложением передач — ' + r.channels),
+      ...r.packs.map(p => el('div', {}, el('strong', {}, p.pack + ': '), p.channels.slice(0, 12).map(c => c.name + ' (' + c.overlaps + ')').join(', ') + (p.channels.length > 12 ? ' …' : ''))),
+      muted('Чаще всего это остатки старых сборов (даты сбились). Решение: «Стереть передачи» у этого набора и «Собрать» заново.'))
+      : card(el('p', {className: 'ok'}, 'Проверка данных: накладывающихся передач нет.')));
+  }
+  return {node: el('div', {className: 'stack'}, heading('Журнал ошибок EPG KIT', el('a', {href: '#epg/kit', className: 'button'}, '← К наборам'), action('Обновить', reload),
+    action('Проверить данные (дубли, наложения)', checkData),
+    action('Почистить кракозябры и дубли', async () => { const r = await api('/kit/data/repair', 'POST'); tell(`Исправлено \\u-кодов: ${r.escapes_fixed}, убрано битых строк: ${r.broken_removed}, дублей: ${r.duplicates_removed}`); })),
+    muted('Здесь видно, какие наборы и сайты-источники собираются плохо. Если сайт уже не актуален — «Удалить насовсем»: он не вернётся при следующем импорте скриптов KIT. «Отключить» оставляет источник в наборе, но не опрашивает.'), checkBox, holder)};
 }

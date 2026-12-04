@@ -419,3 +419,5 @@ details.kit-group[open] > summary::before { content: '▾'; }
 .news-version { border-top: 1px solid var(--line, #2b3a4f); padding: .5rem 0; }
 .news-version > summary { cursor: pointer; }
 .kit-pick { display: inline-flex; gap: .3rem; align-items: center; }
+.kit-live { display: grid; gap: .15rem; font-size: .85rem; }
+.kit-liveurl { max-width: 38rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .75rem; }

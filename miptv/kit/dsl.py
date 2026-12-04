@@ -16,6 +16,8 @@ except ImportError:  # pragma: no cover
 
 
 
+from .localproxy import handle as handle_local_proxy, is_local_proxy_url
+
 _META_CHARSET = re.compile(rb"""charset\s*=\s*["']?\s*([A-Za-z0-9_.:-]+)""", re.I)
 _CZECH_LETTERS = set("ěščřžýáíéúůďťňóĚŠČŘŽÝÁÍÉÚŮĎŤŇÓ")
 
@@ -247,7 +249,24 @@ def _unescape_string(raw: str) -> str:
     return "".join(out)
 
 
+_UESC = re.compile(r"\\u([0-9a-fA-F]{4})")
+
+
+def fix_unicode_escapes(s: str) -> str:
+    """Буквальные \\uXXXX (в том числе пары-суррогаты для эмодзи) превращает в настоящие символы."""
+    if "\\u" not in s:
+        return s
+
+    def pair(m):
+        hi, lo = int(m.group(1), 16), int(m.group(2), 16)
+        return chr(0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00))
+
+    s = re.sub(r"\\u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})", pair, s)
+    return _UESC.sub(lambda m: chr(int(m.group(1), 16)) if not 0xD800 <= int(m.group(1), 16) <= 0xDFFF else "", s)
+
+
 def _decode_escape(s: str) -> str:
+    s = fix_unicode_escapes(s)
     s = s.replace("\\/", "/").replace('\\"', '"').replace("\\'", "'")
     s = s.replace("\\n", "\n").replace("\\r", "\r").replace("\\t", "\t")
     s = s.replace("\\\\", "\\")
@@ -631,6 +650,12 @@ class HttpxFetcher:
             raise DslError(f"Хост {host} в чёрном списке")
         client = self._client(cookie_jar or "default")
         req_headers = dict(headers or {})
+        if is_local_proxy_url(url):  # «прокси-скрипты» КИТ (.bat) встроены в панель — см. localproxy.py
+            def get_text(target: str) -> str:
+                r = client.get(target, headers={"User-Agent": "Mozilla/5.0"}, timeout=min(timeout, 25.0))
+                r.raise_for_status()
+                return r.content.decode("utf-8", errors="replace")
+            return handle_local_proxy(url, get_text) or ""
         if method.upper() == "POST":
             resp = client.post(url, headers=req_headers, content=(data or "").encode(charset or "utf-8", "replace"), timeout=timeout)
         else:
