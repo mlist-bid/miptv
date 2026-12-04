@@ -1008,3 +1008,53 @@ def test_provider_block_cycle_and_append_collects_pages_like_allente():
     runner._run_settings_and_provider(parse_ini(sched), ctx)
     assert [u for u in seen if "epg?n=" in u] == ["https://x.test/epg?n=0", "https://x.test/epg?n=1", "https://x.test/epg?n=2"]
     assert ctx.arrs["pages"] == ["<p>t=Show0;h=10;</p>", "<p>t=Show1;h=11;</p>", "<p>t=Show2;h=12;</p>"]
+
+
+def test_dsl_arr_join_find_and_settings_flag():
+    from miptv.kit.dsl import _EvalContext, parse_expr
+    ctx = _EvalContext({}, {"names": ["a", "b", "c"], "nums": ["1", "2", "3"]}, None, None)
+    assert ctx.eval(parse_expr('Arr.Join[names, ", "]')) == "a, b, c"
+    assert ctx.eval(parse_expr("Arr[nums, Arr.Find[names, \"b\"]]")) == "2"
+    assert ctx.eval(parse_expr('Arr[nums, Arr.Find[names, "zz"]]')) == ""
+    assert ctx.eval(parse_expr("Compare(Settings.UpdateNextWeek, 56, 28)")) == 28
+
+
+def test_allente_like_script_pages_array_and_page_key():
+    from miptv.kit.dsl import KitScriptRunner
+    sched = """version="2.00"
+[settings]
+\tupdate one day
+[url default] cookie[url_default]
+[url provider]
+\tcycle = 2
+\turl = "https://a.test/epg?Start=" + Date(AddDays(Now, Idx.Url), "yyyy-MM-dd")
+[page] arr[pages] append
+[url]
+\tcycle = Arr.Length[pages]
+\tpage = Arr[pages, Idx.Url]
+  [global]
+\t!start = "\\"channels\\":["
+  [container] all turn
+\tstart = "\\"id\\":\\"" + Channel.Number + "_"
+  [container] var[title]
+\t!begin = "\\"title\\":\\""
+\t!end = "\\",\\""
+  [title]
+\tresult = Var[title]
+  [container] var[time]
+\t!begin = "\\"eventStart\\":\\""
+\t!end(2) = ":"
+  [time]
+\tresult = Date.Parse(Var[time], "yyyy-MM-ddTHH:mm")
+\tutc
+\tincludes date
+"""
+
+    def fetch(url, **kw):
+        day = url.rsplit("=", 1)[1]
+        return ('{"genres":["a"],"channels":[{"programs":[{"id":"7_1","title":"Новости %s","eventStart":"%sT10:00:00+00:00","genres":["N"]},'
+                '{"id":"7_2","title":"Кино %s","eventStart":"%sT12:00:00+00:00","genres":["N"]}],"name":"X","id":"7"}]}') % (day, day, day, day)
+
+    runner = KitScriptRunner("allente.test", {"schedule.ini": sched}, fetcher=fetch, tz_name="UTC")
+    items = runner.run_schedule({"source_number": "7", "name": "X"}, days=1, now=datetime(2026, 12, 5, 8, 0))
+    assert len(items) >= 4 and {i.title for i in items} >= {"Новости 2026-12-05", "Кино 2026-12-06"}

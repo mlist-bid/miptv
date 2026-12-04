@@ -124,3 +124,8 @@
 - [x] DSL: `/` и `*`, склейка без `+`, висящий `+`, StartWeek, `[url channel]`, `[url provider]` с cycle и `[page] … append`.
 - [ ] IPTVXONE: каналы пачки (id вида belarus4-grodno) совпадают с id в нашем лайт-файле (1356 из 1359 строк) → после установки 1.131: добавить в пачку IPTVXONE источник XMLTV https://panel.mlist.bid/iptvx/epg_lite.xml.gz с fill_existing, tz по результату проверки, старый скриптовый источник (403) отключить.
 - [ ] Не решается без данных: tv-programa-bg (в папке КИТ нет dates.txt), sweet.tv (url = Channel.Number — в номерах канала не адреса), digisport.ro (url = Path.Provider); 401 у sbb/telemach/nova.gr/magentatv — закрыты сайтом; Chromium — только по слову.
+
+## 1.132 (05.12 ночь)
+- [x] IPTVXONE: в пачку добавлен XMLTV-источник «IPTVX лайт (наш сервер)» (https://panel.mlist.bid/iptvx/epg_lite.xml.gz, fill_existing; в файле времена со смещением +0300, tz не нужен) → 452 канала, ~58 тыс. передач. Старый скриптовый источник (403) ОТКЛЮЧЁН (не удалён).
+- [x] DSL: `[url] page = …`, `[page] arr[x] append` без правил = вся страница одним элементом (причина «передач не нашлось» у allente.*), Arr.Join, Arr.Find, Settings.UpdateNextWeek.
+- [ ] Проверить на живых сайтах после установки 1.132: telenet.tv, teliatv.ee, fe.otv.kg, sportklub, playnow.pl, allente.dk/fi/no/se. Ошибки, которые останутся, — записать сюда.

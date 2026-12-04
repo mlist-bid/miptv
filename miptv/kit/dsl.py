@@ -752,6 +752,8 @@ class _EvalContext:
             if low in ("date.startweek", "startweek"):
                 d = self.now_dt - timedelta(days=self.now_dt.weekday())
                 return datetime(d.year, d.month, d.day)
+            if low in ("settings.updatenextweek", "settings.updateall"):
+                return False  # «обновлять на 2 недели» у нас не включается — берём короткий цикл
             if low == "timezone":
                 z = ZoneInfo(self.tz_name)
                 off = datetime.now(z).utcoffset() or timedelta(0)
@@ -803,6 +805,18 @@ class _EvalContext:
             if target in ("arr.length", "arr.count"):
                 v = self._arr_arg(args[0]) if args else None
                 return len(v) if isinstance(v, list) else 0
+            if target == "arr.join":
+                v = self._arr_arg(args[0]) if args else []
+                sep = str(self.eval(args[1])) if len(args) > 1 else ", "
+                return sep.join(str(x) for x in v) if isinstance(v, list) else str(v)
+            if target == "arr.find":
+                v = self._arr_arg(args[0]) if args else []
+                needle = str(self.eval(args[1])) if len(args) > 1 else ""
+                if isinstance(v, list):
+                    for i, x in enumerate(v):
+                        if str(x) == needle:
+                            return i
+                return -1
             if target == "arr.new":
                 return [self.eval(a) for a in args]
             if target == "arr":
@@ -950,6 +964,8 @@ def _split_containers(text: str, start_markers: list[str], finish_marker: str | 
 
 def _run_var_block(section: IniSection, scope_text: str, ctx: _EvalContext) -> str | list[str]:
     """Выполняет блок var[...] или arr[...] на тексте scope_text."""
+    if section.target_kind == "arr" and not section.lines:
+        return [scope_text] if scope_text else []  # «[page] arr[pages] append» без правил — вся страница одним элементом
     is_arr = section.target_kind == "arr" and "all" in section.flags
     working = scope_text
     # Проверим явный var = ... в начале
@@ -1420,6 +1436,7 @@ class KitScriptRunner:
 
     def _fetch_from_url_sec(self, sec: IniSection, settings: dict, ctx: _EvalContext) -> str:
         url_expr = None
+        page_expr = None
         wait_s = settings["default_wait"]
         timeout = settings["default_timeout"]
         headers = dict(settings["default_headers"])
@@ -1429,6 +1446,8 @@ class KitScriptRunner:
         for raw_k, k, expr in sec.lines:
             if k == "url" and expr:
                 url_expr = expr
+            elif k == "page" and expr:
+                page_expr = expr  # page = Arr[pages, Idx.Url]: берём уже скачанную страницу, в сеть не ходим
             elif k == "wait" and expr:
                 wait_s = float(str(ctx.eval(parse_expr(expr))) or 0)
             elif k == "time out" and expr:
@@ -1442,7 +1461,7 @@ class KitScriptRunner:
                 elif hname.lower() not in ("authority", "accept-encoding"):
                     headers[hname] = str(ctx.eval(parse_expr(expr)))
         if not url_expr:
-            return ""
+            return str(ctx.eval(parse_expr(page_expr))) if page_expr else ""
         url = str(ctx.eval(parse_expr(url_expr))).strip()
         if not url:
             return ""
