@@ -618,6 +618,26 @@ class IniSection:
     lines: list[tuple[str, str, str | None]] = field(default_factory=list)  # (raw_key, norm_key, expr_str)
 
 
+def _split_passes(sections: list[IniSection]) -> list[list[IniSection]]:
+    """Делит секции на проходы: новый [url] после [title] начинает следующий проход; всё до первого [url] — общий префикс."""
+    first = next((i for i, s in enumerate(sections) if s.kind == "url"), None)
+    if first is None:
+        return [sections]
+    prefix, rest = sections[:first], sections[first:]
+    passes: list[list[IniSection]] = []
+    cur: list[IniSection] = []
+    seen_title = False
+    for sec in rest:
+        if sec.kind == "url" and seen_title:
+            passes.append(cur)
+            cur, seen_title = [], False
+        cur.append(sec)
+        if sec.kind == "title":
+            seen_title = True
+    passes.append(cur)
+    return [prefix + p for p in passes] if len(passes) > 1 else [sections]
+
+
 def parse_ini(text: str) -> list[IniSection]:
     sections: list[IniSection] = []
     current: IniSection | None = None
@@ -1809,7 +1829,8 @@ class KitScriptRunner:
         return ""
 
     def run_schedule(self, channel: ChannelItem | dict, days: int | list[date] = 1,
-                     now: datetime | None = None, fetch_details: bool = False) -> list[ProgrammeItem]:
+                     now: datetime | None = None, fetch_details: bool = False,
+                     _sections: list[IniSection] | None = None) -> list[ProgrammeItem]:
         if is_chromium_provider(self.provider_key, self.files):
             raise UnsupportedProviderError("unsupported: browser (источник требует Chromium)")
         text = self.files.get("schedule.ini", "")
@@ -1833,7 +1854,24 @@ class KitScriptRunner:
         else:
             day_list = list(days) or [now_dt.date()]
 
-        sections = parse_ini(text)
+        sections = _sections if _sections is not None else parse_ini(text)
+        if _sections is None:
+            passes = _split_passes(sections)
+            if len(passes) > 1:
+                # Скрипт из нескольких независимых «проходов» (Arena Sport: по проходу на день): каждый проход = свой [url] ... [title].
+                merged: list[ProgrammeItem] = []
+                for ps in passes:
+                    merged.extend(self.run_schedule(channel, days, now, fetch_details, _sections=ps))
+                merged.sort(key=lambda p: p.start_utc)
+                out2: list[ProgrammeItem] = []
+                for p in merged:
+                    if out2 and abs(out2[-1].start_utc - p.start_utc) < 1 and out2[-1].title == p.title:
+                        continue
+                    out2.append(p)
+                for i, p in enumerate(out2[:-1]):
+                    if p.stop_utc is None or p.stop_utc > out2[i + 1].start_utc:
+                        p.stop_utc = out2[i + 1].start_utc
+                return out2
         base_ctx = _EvalContext({}, {}, ch, reg, now_dt=now_dt, current_dt=datetime.combine(day_list[0], dtime.min), lang="ru", tz_name=self.tz_name)
         settings = self._run_settings_and_provider(sections, base_ctx)
 
@@ -1931,8 +1969,22 @@ class KitScriptRunner:
 
         # Применяем одиночный [global] (start/finish сужение страницы)
         scope = page_text
-        for sg in single_globals:
-            scope = self._apply_single_global(sg, scope, pctx)
+        # [global] var[...] читается с того места страницы, где он стоит в файле: если ниже ещё есть сужающие [global],
+        # переменную считаем сразу на текущем (шире) тексте — иначе её данные (напр. дата в шапке) уже отрезаны.
+        glob_order = [s for s in sections if s.kind == "global" and s.target_kind is None and "all" not in s.flags]
+        last_narrow_pos = max((sections.index(g) for g in glob_order), default=-1)
+        for sec_g in sections:
+            if sec_g.kind != "global":
+                continue
+            if sec_g.target_kind is None and "all" not in sec_g.flags:
+                scope = self._apply_single_global(sec_g, scope, pctx)
+            elif sec_g.target_kind in ("var", "arr") and sections.index(sec_g) < last_narrow_pos:
+                val_g = _run_var_block(sec_g, scope, pctx)
+                if sec_g.target_kind == "arr":
+                    pctx.arrs[sec_g.target_name] = val_g if isinstance(val_g, list) else []
+                else:
+                    pctx.vars[sec_g.target_name] = str(val_g)
+                global_vars = [g for g in global_vars if g is not sec_g]
 
         if global_all_sec is not None:
             global_chunks = self._iter_containers(global_all_sec, scope, pctx)

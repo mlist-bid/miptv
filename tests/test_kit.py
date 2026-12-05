@@ -1516,22 +1516,58 @@ def test_virtual_dates_has_separate_url_and_site3_lines():
     assert "site3" not in first
 
 
-def test_sweet_tv_script_replaced_and_parses_json_ld():
+def test_sweet_tv_script_replaced_and_parses_static_json():
     from miptv.kit.fixes import apply_fixes
     files, changed = apply_fixes("sweet.tv", {"schedule.ini": '[global] all turn\r\n\tstart = "id=\\"epg-list_\\""'})
-    assert changed and "BroadcastEvent" in files["schedule.ini"]
-    ev = lambda h, n: '{"@type":"BroadcastEvent","@id":"https://x#b","name":"Show %d","startDate":"2026-12-05T%02d:00:00+00:00"}' % (n, h)
-    page = '{"@type":"TVEpisode","name":"Show 0","publication":[' + ",".join(ev(10 + i, i) for i in range(3)) + "]}"
+    assert changed and "staticeu.sweet.tv" in files["schedule.ini"]
+    page = '[{"id":1,"text":"Show 0","time_start":1796432236,"time_stop":1796435000},{"id":2,"text":"Show 1","time_start":1796435000,"time_stop":1796436000}]'
 
     class F:
         clients: dict = {}
 
         def fetch(self, url, **kw):
-            assert url == "https://sweet.tv/ru/tv/3554"
+            assert url.startswith("https://staticeu.sweet.tv/tv/epg/v3/3554/")
             return page
 
         def close(self):
             pass
 
     items = KitScriptRunner("sweet.tv", files, fetcher=F()).run_schedule(channel={"number": "3554", "name": "S", "region": "0"}, days=1)
-    assert [p.title for p in items] == ["Show 0", "Show 1", "Show 2"]
+    assert [p.title for p in items] == ["Show 0", "Show 1"] and items[0].start_utc == 1796432236
+
+
+def test_multi_pass_script_and_global_var_read_before_narrowing():
+    from miptv.kit.dsl import KitScriptRunner
+
+    def one_pass(n):
+        return (
+            '[url]\n\turl = "https://x.test/p"\n'
+            '[global]\n\t!start = "<section"\n\t!finish = "</section>"\n'
+            '[global] var[date]\n\t!begin(%d) = "class=\\"day\\">"\n\t!end = "<"\n'
+            '[date]\n\tresult = Date.Parse(Var[date], "dd.MM")\n'
+            '[global]\n\t!start(%d) = "<div class=\\"slot\\">"\n\tfinish = "<div class=\\"slot\\">"\n'
+            '[container] all turn\n\tstart = "<p>"\n'
+            '[container] var[time]\n\t!begin = "<b>"\n\t!end = "</b>"\n'
+            '[container] var[title]\n\t!begin = "</b>"\n\t!end = "</p>"\n'
+            '[time]\n\tresult = Date.Parse(Var[time], "HH:mm")\n\tutc\n'
+            '[title]\n\tresult = Var[title]\n'
+        ) % (n, n)
+
+    page = (
+        '<section><a class="day">06.12</a><a class="day">07.12</a>'
+        '<div class="slot"><p><b>10:00</b>A</p></div><div class="slot"><p><b>11:00</b>B</p></div></section>'
+    )
+
+    class F:
+        clients: dict = {}
+
+        def fetch(self, url, **kw):
+            return page
+
+        def close(self):
+            pass
+
+    script = 'version="2.00"\n[settings]\n\tchar set = "utf-8"\n\tupdate one day\n' + one_pass(1) + one_pass(2)
+    items = KitScriptRunner("t", {"schedule.ini": script}, fetcher=F()).run_schedule(channel={"number": "1", "name": "c", "region": "1"}, days=1)
+    assert [p.title for p in items] == ["A", "B"]
+    assert items[1].start_utc - items[0].start_utc > 23 * 3600
