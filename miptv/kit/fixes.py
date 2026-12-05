@@ -27,6 +27,14 @@ FIXES: list[tuple[str, str, str, str]] = [
 ]
 
 
+# Полная замена файла, если в нём ещё старая вёрстка сайта: (префикс скрипта, файл, «старый признак», новый текст)
+_SWEET_SCHEDULE = 'version="2.00"\n[settings]\n\tread line\n\tupdate one day\n\tchar set = "utf-8"\n\n[url default] cookie[url_default]\n\twait = 0.8\n\n[url]\n\turl = "https://sweet.tv/ru/tv/" + Channel.Number\n\n[container] all turn\n\tstart = "\\"@type\\":\\"BroadcastEvent\\""\n\n[container] var[title]\n\t!begin = "\\"name\\":\\""\n\t!end = "\\""\n\tdecode html\n\ttrim spaces\n[title]\n\tresult = Var[title]\n\n[container] var[time]\n\t!begin = "\\"startDate\\":\\""\n\t!end = "+00:00\\""\n[time]\n\tresult = Date.Parse(Var[time], "yyyy-MM-ddTHH:mm:ss")\n\tutc\n\tincludes date\n'
+REPLACE_FILES: list[tuple[str, str, str, str]] = [
+    # sweet.tv: гид теперь отдаётся в JSON-LD (BroadcastEvent: name + startDate в UTC), старой разметки programs-program больше нет
+    ("sweet.tv", "schedule.ini", "epg-list_", _SWEET_SCHEDULE.replace("\n", "\r\n")),
+]
+
+
 def apply_fixes(key: str, files: dict[str, str]) -> tuple[dict[str, str], bool]:
     """Возвращает (файлы, изменилось ли что-то)."""
     out = dict(files)
@@ -38,6 +46,10 @@ def apply_fixes(key: str, files: dict[str, str]) -> tuple[dict[str, str], bool]:
         text = out.get(fname)
         if text and old in text:
             out[fname] = text.replace(old, new)
+            changed = True
+    for prefix, fname, marker, new_text in REPLACE_FILES:
+        if low.startswith(prefix) and marker in (out.get(fname) or ""):
+            out[fname] = new_text
             changed = True
     return out, changed
 

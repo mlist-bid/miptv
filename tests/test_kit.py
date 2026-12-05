@@ -1514,3 +1514,24 @@ def test_virtual_dates_has_separate_url_and_site3_lines():
     assert '>|url=' in text and '>|site3=' in text
     first = text.splitlines()[0]
     assert "site3" not in first
+
+
+def test_sweet_tv_script_replaced_and_parses_json_ld():
+    from miptv.kit.fixes import apply_fixes
+    files, changed = apply_fixes("sweet.tv", {"schedule.ini": '[global] all turn\r\n\tstart = "id=\\"epg-list_\\""'})
+    assert changed and "BroadcastEvent" in files["schedule.ini"]
+    ev = lambda h, n: '{"@type":"BroadcastEvent","@id":"https://x#b","name":"Show %d","startDate":"2026-12-05T%02d:00:00+00:00"}' % (n, h)
+    page = '{"@type":"TVEpisode","name":"Show 0","publication":[' + ",".join(ev(10 + i, i) for i in range(3)) + "]}"
+
+    class F:
+        clients: dict = {}
+
+        def fetch(self, url, **kw):
+            assert url == "https://sweet.tv/ru/tv/3554"
+            return page
+
+        def close(self):
+            pass
+
+    items = KitScriptRunner("sweet.tv", files, fetcher=F()).run_schedule(channel={"number": "3554", "name": "S", "region": "0"}, days=1)
+    assert [p.title for p in items] == ["Show 0", "Show 1", "Show 2"]

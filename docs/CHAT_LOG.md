@@ -181,3 +181,9 @@
 - [x] Прокси для EPG подключён в панели (Голландец 130.49.185.16:18888, хосты bnt.bg, pinkx.eu): bnt-bg и pinkx.eu заработали. Пароль только в логе logs/miptv-proxysetup-dutch.log и в настройках панели.
 - [x] magentatv: csrfToken из тела Authenticate (fixes.py).
 - [ ] telerama.fr (406 на запросы без браузерных заголовков) — не обходим (подмена браузера запрещена); sweet.tv, fasttv.am, tvarenasport, kyivstar — сайт/скрипт устарел.
+
+## 1.144 (05.12 18:00)
+- [x] Удалены KIT-источники kyivstar (457) и IPTVXONE (426) по просьбе оператора. Осталось с ошибкой 21 (из 50 было).
+- [x] sweet.tv: гид теперь в JSON-LD → fixes.REPLACE_FILES подменяет schedule.ini (url = https://sweet.tv/ru/tv/<id>), проверено на макете; сайт ограничивает частые запросы (429), wait=0.8.
+- [x] fasttv.am: [black list] не мешает основному запросу.
+- [ ] telerama.fr (406), tvarenasport — не решено.

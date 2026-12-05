@@ -1685,7 +1685,8 @@ class KitScriptRunner:
         method = "POST" if post_data is not None else (forced_method if forced_method == "POST" else "GET")
         if method != "GET" and post_data is None:
             post_data = ""
-        return self._fetch_resource(url, method, headers, post_data, timeout, settings["charset"], cookie_jar, settings["blacklist"], wait_s)
+        # [black list] в KIT относится к добавочным запросам (описания, картинки); основная страница передач запрашивается всегда
+        return self._fetch_resource(url, method, headers, post_data, timeout, settings["charset"], cookie_jar, set(), wait_s)
 
     def _run_url_pipeline(self, sections: list[IniSection], settings: dict, ctx: _EvalContext, prev_page: str = "") -> list[tuple[str, _EvalContext]]:
         url_indices = [i for i, s in enumerate(sections) if s.kind == "url"]
