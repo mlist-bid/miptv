@@ -16,6 +16,10 @@ _HOPHOP_TOKEN_URL = (
     "&device.uuid=d72cc7d0-ca36-45a9-a389-8c1e24b94b2d\""
 )
 FIXES: list[tuple[str, str, str, str]] = [
+    # magentatv.de: CSRF-токен теперь приходит в теле ответа Authenticate («csrfToken»), а не в cookie
+    ("web.magentatv.de", "schedule.ini",
+     'var = Cookie[url_default, "https://api.prod.sngtv.magentatv.de/EPG/JSON/Authenticate", "CSRFSESSION"]',
+     '!begin = "\\"csrfToken\\":\\""\r\n\t!end = "\\""'),
     # teleboy.ch: в ответе API поле «subtitle» больше не первое — элемент теперь начинается с «id»
     ("teleboy.ch", "schedule.ini", 'start = "{\\"subtitle\\":"', 'start = "{\\"id\\":"'),
     # hophop.tv: токен теперь отдаёт отдельный запрос, в HTML страницы его уже нет
