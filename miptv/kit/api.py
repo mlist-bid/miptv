@@ -14,6 +14,17 @@ from .errtext import pack_status
 from .store import resolve_zone
 
 
+
+def _is_aborted_run(r: dict) -> bool:
+    """Сбор оборван (перезапуск панели при обновлении) или остановлен вручную: ничего не собрано,
+    а настоящих ошибок нет — такая запись не должна становиться «последним сбором» набора."""
+    if (r.get("programmes") or 0) or (r.get("channels") or 0):
+        return False
+    errs = r.get("errors") or []
+    if not errs:
+        return True  # закрыт сразу при старте панели: ни передач, ни каналов, ни ошибок
+    return all(str(e.get("error") or "").startswith("остановлено") for e in errs)
+
 class ProviderCreate(BaseModel):
     key: str = Field(min_length=1, max_length=80)
     title: str = Field(default="", max_length=120)
@@ -346,8 +357,10 @@ def kit_router(services, require):
         for p in packs:
             p["running"] = kit.is_pack_running(p["id"])
             p["file"] = _pack_file_info(kit, cfg, request, p)
-            done = [r for r in store.list_runs(pack_id=p["id"], limit=3) if r.get("finished_at") is not None]
-            r = done[0] if done else None
+            done = [r for r in store.list_runs(pack_id=p["id"], limit=8) if r.get("finished_at") is not None]
+            # прерванный сбор («Стоп», перезапуск панели) ничего не собрал и не должен затирать итог настоящего сбора
+            real = [x for x in done if not _is_aborted_run(x)]
+            r = (real or done)[0] if (real or done) else None
             hidden_src = {x["name"] for x in store.list_sources(p["id"]) if x.get("hide_errors")}  # источник скрыт уже после сбора — его ошибки тоже не красные
             run_src = (r.get("source_name") or "") if r else ""  # сбор одного источника пишет ошибки без имени — берём имя из сбора
             shown = [e for e in (r.get("errors") or []) if not e.get("muted") and (e.get("source") or run_src) not in hidden_src] if r else []

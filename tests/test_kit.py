@@ -1652,3 +1652,19 @@ def test_pack_card_single_hidden_source_run_without_data_is_warn_not_fail(author
                    (pack["id"], src["id"], 1.0, 2.0, 0, 0, 0, "[]"))
     c = next(p for p in client.get("/api/admin/kit/packs").json()["packs"] if p["id"] == pack["id"])
     assert c["status"] == "warn"
+
+
+def test_pack_card_ignores_interrupted_run(authorized, services):
+    client, csrf = authorized
+    store = services.kit.store
+    pack = store.create_pack("Обрыв", slug="aborted-test")
+    src = store.create_source(pack["id"], name="s", kind="xmltv", config={"url": "http://old.example/epg.xml"})
+    with store.write() as db:
+        db.execute("INSERT INTO runs(pack_id,source_id,started_at,finished_at,ok,channels,programmes,errors_json) VALUES(?,?,?,?,?,?,?,?)",
+                   (pack["id"], None, 10.0, 20.0, 1, 100, 25000, "[]"))
+        # перезапуск панели закрыл незавершённый сбор: started == finished, ничего нет
+        db.execute("INSERT INTO runs(pack_id,source_id,started_at,finished_at,ok,channels,programmes,errors_json) VALUES(?,?,?,?,?,?,?,?)",
+                   (pack["id"], src["id"], 30.0, 30.0, 0, 0, 0, "[]"))
+    c = next(p for p in client.get("/api/admin/kit/packs").json()["packs"] if p["id"] == pack["id"])
+    assert c["last_run"]["programmes"] == 25000 and c["last_run"]["channels"] == 100
+    assert c["status"] == "ok"

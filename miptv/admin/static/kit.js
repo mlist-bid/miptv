@@ -316,7 +316,7 @@ async function packsListView() {
         el('div', {}, el('strong', {}, num(p.channels_count)), ' каналов · ', el('strong', {}, num(p.programmes_count)), ' передач'),
         freshnessBadge(p),
         lr ? el('div', {className: lr.errors ? 'bad' : 'ok'},
-          `Обновлено: ${lr.scope} · каналов ${num(lr.channels)}, передач ${num(lr.programmes)}` + (lr.errors ? `, ошибок ${lr.errors}` : ', без ошибок')) : null,
+          `Обновлено: ${lr.scope} · каналов ${num(lr.channels)}, передач ${num(lr.programmes)}` + (lr.errors ? `, ошибок ${lr.errors}` : lr.hidden_errors ? ', известные проблемы скрыты' : ', без ошибок')) : null,
         lr?.hidden_errors ? el('div', {className: 'warn'}, '⚠ Известные проблемы (скрыты из красного): ' + lr.hidden_errors) : null,
         el('div', {className: 'bar'},
           p.new_channels ? el('span', {className: 'badge kit-chip new'}, 'NEW на сайтах: ' + p.new_channels) : null,
