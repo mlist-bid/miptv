@@ -160,3 +160,8 @@
 - [x] [url provider] выполняется тем же кодом, что и [url] (_fetch_from_url_sec): POST, заголовки, post data, cookie. Тест test_url_provider_block_sends_post_headers_and_body_like_regular_url.
 - [x] Idx.Var + arr с cycle/var (fe.otv.kg). Тест test_arr_with_cycle_var_and_idx_var_builds_parallel_arrays.
 - [ ] Проверить на сервере: nova.gr 421, telemach 500/503, sbb 502, neterra 385, fe.otv.kg 428. Остальные из 22 — проверка с ПК-браузера (IP/токены).
+
+## 1.140 (05.12 15:00)
+- [x] Cookie[jar,url,name]; arr с cycle/split до var (telenet); относительные URL (sweet.tv); Path.Provider-папка (digisport); Date.MinValue (dir.bg).
+- [x] miptv/kit/fixes.py: FIXES (teleboy.ch, hophop.tv) применяются при upsert_provider и при старте; virtual_file dates.txt (tv-programa-bg).
+- Проверено с браузера оператора (немецкий IP): pinkx.eu открывается (960 КБ), с сервера — «недоступно в вашей стране»; bnt.bg за 1.2 с, с сервера таймаут → блок по IP сервера. kyivstar (main.js без ссылки), tvarenasport (зеркало HTTrack от 2024), tivibu (страница другая) — сайты сменились.

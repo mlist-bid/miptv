@@ -198,6 +198,21 @@ class KitStore:
                     if statement.strip():
                         db.execute(statement)
                 db.execute(f"PRAGMA user_version={index}")
+        self._apply_script_fixes()
+
+    def _apply_script_fixes(self) -> None:
+        """При запуске: известные поправки скриптов применяются и к уже загруженным провайдерам."""
+        from .fixes import apply_fixes
+        try:
+            rows = self.all("SELECT key, files_json FROM providers")
+            for row in rows:
+                files = json.loads(row["files_json"])
+                fixed, changed = apply_fixes(row["key"], files)
+                if changed:
+                    with self.write() as db:
+                        db.execute("UPDATE providers SET files_json=? WHERE key=?", (json.dumps(fixed, ensure_ascii=False), row["key"]))
+        except Exception:  # noqa: BLE001  поправки — приятное дополнение, запуск панели от них не зависит
+            pass
 
     @contextmanager
     def read(self, timeout=30):
@@ -358,6 +373,8 @@ class KitStore:
 
     def upsert_provider(self, key: str, title: str, files: dict[str, str], version: str = "", imported_at: float | None = None):
         now = imported_at if imported_at is not None else time()
+        from .fixes import apply_fixes
+        files, _ = apply_fixes(key, files)  # известные поломки скриптов (сайт сменил вёрстку) чиним при каждом обновлении KIT
         payload = json.dumps(files, ensure_ascii=False)
         with self.write() as db:
             db.execute(

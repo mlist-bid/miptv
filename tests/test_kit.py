@@ -1349,3 +1349,132 @@ def test_arr_with_cycle_var_and_idx_var_builds_parallel_arrays():
     r = KitScriptRunner("f", {"schedule.ini": sched}, fetcher=fetch, tz_name="UTC")
     items = r.run_schedule({"source_number": "two", "name": "x"}, days=1, now=datetime(2026, 12, 5, 8, 0))
     assert urls[-1].endswith("/p/202") and [i.title for i in items] == ["Alpha"]
+
+
+def test_relative_url_and_path_provider_folder():
+    from datetime import datetime
+    from miptv.kit.dsl import KitScriptRunner
+    seen = []
+    sched = """version="2.00"
+[settings]
+\tupdate one day
+[url provider]
+\turl = Path.Provider
+[url]
+\turl = "https://x.test/ru/tv"
+[url]
+\turl = "/ru/tv/abc"
+[container] all turn
+\tstart = "<i>"
+[container] var[time]
+\t!begin = "t="
+\t!end = ";"
+[time]
+\tresult = Date.Parse(Var[time], "HH:mm")
+[container] var[title]
+\t!begin = "n="
+\t!end = "."
+[title]
+\tresult = Var[title]
+"""
+
+    def fetch(url, **kw):
+        seen.append(url)
+        return "<i>t=10:00;n=Alpha."
+
+    r = KitScriptRunner("p", {"schedule.ini": sched}, fetcher=fetch, tz_name="UTC")
+    items = r.run_schedule({"source_number": "1", "name": "x"}, days=1, now=datetime(2026, 12, 5, 8, 0))
+    assert seen == ["https://x.test/ru/tv", "https://x.test/ru/tv/abc"] and items
+
+
+def test_cookie_function_reads_cookie_from_fetcher_jar():
+    from datetime import datetime
+    from types import SimpleNamespace
+    from miptv.kit.dsl import KitScriptRunner
+    jar = SimpleNamespace(jar=[SimpleNamespace(name="CSRFSESSION", value="S3C")])
+    class F:
+        clients = {"url_default": SimpleNamespace(cookies=jar)}
+        def fetch(self, url, **kw):
+            return "<i>t=10:00;n=" + (kw.get("headers") or {}).get("X_CSRFToken", "none") + "."
+    sched = """version="2.00"
+[settings]
+\tupdate one day
+[url default] cookie[url_default]
+[url provider]
+\turl = "https://x.test/auth"
+[page] var[sid]
+\tvar = Cookie[url_default, "https://x.test/auth", "CSRFSESSION"]
+[url]
+\turl = "https://x.test/p"
+\t"X_CSRFToken" = Var[sid]
+[container] all turn
+\tstart = "<i>"
+[container] var[time]
+\t!begin = "t="
+\t!end = ";"
+[time]
+\tresult = Date.Parse(Var[time], "HH:mm")
+[container] var[title]
+\t!begin = "n="
+\t!end = "."
+[title]
+\tresult = Var[title]
+"""
+    r = KitScriptRunner("m", {"schedule.ini": sched}, fetcher=F(), tz_name="UTC")
+    items = r.run_schedule({"source_number": "1", "name": "x"}, days=1, now=datetime(2026, 12, 5, 8, 0))
+    assert [i.title for i in items] == ["S3C"]
+
+
+def test_script_fixes_apply_once_and_virtual_dates_file():
+    from miptv.kit.fixes import apply_fixes, virtual_file
+    files = {"schedule.ini": 'x\n\tstart = "{\\"subtitle\\":"\ny'}
+    fixed, changed = apply_fixes("teleboy.ch-(UTC)", files)
+    assert changed and '{\\"id\\":' in fixed["schedule.ini"]
+    again, changed2 = apply_fixes("teleboy.ch-(UTC)", fixed)
+    assert not changed2 and again == fixed
+    _, other = apply_fixes("silktv.ge", files)
+    assert not other
+    dates = virtual_file("dates.txt")
+    assert dates and "|url=" in dates and "|site3=" in dates
+
+
+def test_arr_split_with_cycle_repeats_list():
+    from datetime import datetime
+    from miptv.kit.dsl import KitScriptRunner
+    seen = []
+    sched = """version="2.00"
+[settings]
+\tupdate one day
+[url provider]
+[page] arr[period]
+\tcycle = 3
+\tvar = "00;06"
+\tsplit = ";"
+[url provider]
+\tcycle = 6
+\turl = "https://x.test/s/" + Arr[period, Idx.Url]
+[page] arr[pages] append
+[url]
+\tcycle = 6
+\tpage = Arr[pages, Idx.Url]
+[container] all turn
+\tstart = "<i>"
+[container] var[time]
+\t!begin = "t="
+\t!end = ";"
+[time]
+\tresult = Date.Parse(Var[time], "HH:mm")
+[container] var[title]
+\t!begin = "n="
+\t!end = "."
+[title]
+\tresult = Var[title]
+"""
+
+    def fetch(url, **kw):
+        seen.append(url)
+        return "<i>t=10:00;n=A."
+
+    KitScriptRunner("t", {"schedule.ini": sched}, fetcher=fetch, tz_name="UTC").run_schedule(
+        {"source_number": "1", "name": "x"}, days=1, now=datetime(2026, 12, 5, 8, 0))
+    assert seen == ["https://x.test/s/" + p for p in ["00", "06", "00", "06", "00", "06"]]

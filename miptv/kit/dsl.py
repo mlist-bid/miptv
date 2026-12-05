@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time as dtime, timedelta, timezone
 import html
 import re
+import threading
 from time import sleep
 from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
@@ -101,6 +102,7 @@ class ProgrammeItem:
 
 
 PROVIDER_PREFIX = "__kit_provider__/"
+_TL = threading.local()  # fetcher текущего потока: из него Cookie[…] читает куки скачанных страниц
 
 MONTHS = {
     "ru": {
@@ -849,6 +851,20 @@ class _EvalContext:
                     if k.lower() == "__page:" + key.lower():
                         return v
                 return ""
+            if target == "cookie":  # Cookie[банка, адрес, имя] — значение куки; Cookie[банка] — все куки банки строкой
+                f = getattr(_TL, "fetcher", None)
+                clients = getattr(f, "clients", None) or {}
+                jar_name = (str(args[0][1]) if args[0][0] in ("ident", "lit") else str(self.eval(args[0]))) if args else "default"
+                client = clients.get(jar_name)
+                if client is None:
+                    return ""
+                if len(args) >= 3:
+                    want = str(self.eval(args[2]))
+                    for c in client.cookies.jar:
+                        if c.name == want:
+                            return c.value or ""
+                    return ""
+                return "; ".join(f"{c.name}={c.value}" for c in client.cookies.jar)
             if target == "arr":
                 if len(args) == 1:
                     key = str(self.eval(args[0]))
@@ -1040,7 +1056,7 @@ def _run_var_block(section: IniSection, scope_text: str, ctx: _EvalContext) -> s
     if section.target_kind == "arr" and not section.lines:
         return [scope_text] if scope_text else []  # «[page] arr[pages] append» без правил — вся страница одним элементом
     if section.target_kind == "arr" and "all" not in section.flags and any(k == "cycle" and v for _, k, v in section.lines) \
-            and any(k == "var" and v for _, k, v in section.lines):
+            and any(k == "var" and v and "idx.var" in v.lower() for _, k, v in section.lines):
         # arr[x] с cycle и var = …Idx.Var…: массив строится поэлементно (по одному значению на шаг цикла, пустые остаются — важен порядок)
         count = max(0, int(_lenient_float(ctx.eval(parse_expr(next(v for _, k, v in section.lines if k == "cycle" and v))))))
         var_expr = next(v for _, k, v in section.lines if k == "var" and v)
@@ -1060,6 +1076,11 @@ def _run_var_block(section: IniSection, scope_text: str, ctx: _EvalContext) -> s
     if lines and lines[0][1] == "var":
         working = str(ctx.eval(parse_expr(lines[0][2])))
         idx = 1
+    elif section.target_kind == "arr" and "all" not in section.flags and any(k == "var" and v for _, k, v in lines) \
+            and all(k in ("cycle", "var", "split") for _, k, _ in lines):
+        # arr[x]: cycle/split стоят перед var (telenet.tv) — порядок строк не важен
+        working = str(ctx.eval(parse_expr(next(v for _, k, v in lines if k == "var" and v))))
+        lines = [ln for ln in lines if ln[1] != "var"]
 
     if is_arr:
         # Для arr[...] all с !begin/!end собираем все совпадения в цикле
@@ -1111,7 +1132,14 @@ def _run_var_block(section: IniSection, scope_text: str, ctx: _EvalContext) -> s
         for _, k, expr in lines:
             if k == "split" and expr:
                 sep = str(ctx.eval(parse_expr(expr))) or ","
-        return [p.strip() for p in val.split(sep) if p.strip()]
+        parts = [p.strip() for p in val.split(sep) if p.strip()]
+        for _, k, expr in lines:
+            if k == "cycle" and expr:  # список повторяется N раз (telenet.tv: «00;06;12;18» × 14 дней)
+                try:
+                    parts = parts * max(1, int(_lenient_float(ctx.eval(parse_expr(expr)))))
+                except (ValueError, DslError):
+                    pass
+        return parts
     return val
 
 
@@ -1351,7 +1379,24 @@ class KitScriptRunner:
             rel = url[len(PROVIDER_PREFIX):].lstrip("/")
             if rel in self.files:
                 return self.files[rel]
+            from .fixes import virtual_file
+            generated = virtual_file(rel)
+            if generated is not None:
+                return generated
             raise DslError(f"Файл провайдера не найден: {rel}")
+        if url.rstrip("/") == PROVIDER_PREFIX.rstrip("/"):
+            return ""  # Path.Provider без имени файла — это папка скрипта, скачивать нечего
+        if not re.match(r"^[a-z][a-z0-9+.-]*://", url, re.I):
+            # относительный адрес (sweet.tv: номер канала — «/ru/tv/…») — достраиваем от последней скачанной страницы
+            from urllib.parse import urljoin
+            base = getattr(self, "_last_abs_url", "")
+            if url.startswith("//"):
+                url = "https:" + url
+            elif base:
+                url = urljoin(base, url)
+        if re.match(r"^https?://", url, re.I):
+            self._last_abs_url = url
+        _TL.fetcher = self.fetcher
         pause = max(wait_s, self.rate_pause)
         if pause > 0:
             sleep(pause)
@@ -1880,7 +1925,7 @@ class KitScriptRunner:
                     if k == "result" and expr:
                         try:
                             dv = gctx.eval(parse_expr(expr))
-                            if isinstance(dv, datetime):
+                            if isinstance(dv, datetime) and dv.year >= 1900:  # Date.MinValue = «дату не разобрали» — остаёмся на дне запроса
                                 g_date = dv
                                 gctx.current_dt = dv
                         except Exception:  # noqa: BLE001
