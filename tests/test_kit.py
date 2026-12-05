@@ -1478,3 +1478,39 @@ def test_arr_split_with_cycle_repeats_list():
     KitScriptRunner("t", {"schedule.ini": sched}, fetcher=fetch, tz_name="UTC").run_schedule(
         {"source_number": "1", "name": "x"}, days=1, now=datetime(2026, 12, 5, 8, 0))
     assert seen == ["https://x.test/s/" + p for p in ["00", "06", "00", "06", "00", "06"]]
+
+
+def test_single_global_finish_searched_after_start_and_tag_balanced():
+    """telenet.tv: finish = начало того же маркера, что и start; контейнер «all tag» с вложенными {…{…}…}."""
+    sched = (
+        'version="2.00"\r\n[settings]\r\n\tread line\r\n[url]\r\n\turl = "https://x.invalid/a"\r\n'
+        '  [global]\r\n\t!start = "{\\"channelId\\":\\"" + Channel.Number + "\\""\r\n\tfinish = "{\\"channelId\\":\\""\r\n'
+        '  [global]\r\n\t!start = "\\"events\\":["\r\n'
+        '  [container] all tag\r\n\t!start = "{"\r\n\t!finish = "}"\r\n'
+        '  [container] var[title]\r\n\t!begin = "\\"title\\":\\""\r\n\t!end = "\\""\r\n  [title]\r\n\tresult = Var[title]\r\n'
+        '  [container] var[time]\r\n\t!begin = "\\"startTime\\":"\r\n\t!end = ","\r\n  [time]\r\n\tresult = AddSeconds(Date.Parse("01.01.1970"), Var[time])\r\n\tincludes date\r\n'
+    )
+    base = int(datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0).timestamp())
+    ev = ",".join('{"audioLanguages":[{"lang":"en"}],"endTime":%d,"startTime":%d,"title":"Show %d"}' % (base + 3600 * (i + 1), base + 3600 * i, i) for i in range(3))
+    page = '{"entries":[{"channelId":"other","events":[{"startTime":1,"title":"No"}]},{"channelId":"ch1","events":[' + ev + ']},{"channelId":"next","events":[]}]}'
+
+    class F:
+        clients: dict = {}
+
+        def fetch(self, url, **kw):
+            return page
+
+        def close(self):
+            pass
+
+    runner = KitScriptRunner("t.invalid", {"schedule.ini": sched}, fetcher=F())
+    items = runner.run_schedule(channel={"number": "ch1", "name": "x", "region": "0"}, days=1)
+    assert [p.title for p in items] == ["Show 0", "Show 1", "Show 2"]
+
+
+def test_virtual_dates_has_separate_url_and_site3_lines():
+    from miptv.kit.fixes import virtual_file
+    text = virtual_file("dates.txt")
+    assert '>|url=' in text and '>|site3=' in text
+    first = text.splitlines()[0]
+    assert "site3" not in first

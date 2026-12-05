@@ -1028,6 +1028,29 @@ def _find_nth(haystack: str, needle: str, n: int) -> int:
     return pos
 
 
+def _split_balanced(text: str, opener: str, closer: str) -> list[str]:
+    """Контейнер «tag»: парные скобки/теги с вложенностью — берётся каждый внешний блок целиком (например {…{…}…})."""
+    out: list[str] = []
+    depth = 0
+    begin = 0
+    i = 0
+    while i < len(text):
+        if text.startswith(opener, i) and (opener != closer):
+            if depth == 0:
+                begin = i
+            depth += 1
+            i += len(opener)
+        elif text.startswith(closer, i):
+            if depth > 0:
+                depth -= 1
+                if depth == 0:
+                    out.append(text[begin:i + len(closer)])
+            i += len(closer)
+        else:
+            i += 1
+    return out
+
+
 def _split_containers(text: str, start_markers: list[str], finish_marker: str | None = None) -> list[str]:
     if not text or not start_markers:
         return []
@@ -1720,6 +1743,7 @@ class KitScriptRunner:
 
     def _apply_single_global(self, sec: IniSection, text: str, ctx: _EvalContext) -> str:
         res = text
+        start_end = 0
         for _, k, expr in sec.lines:
             m_st = re.fullmatch(r"!?start(?:\((\d+)\))?", k)
             if m_st and expr:
@@ -1727,9 +1751,10 @@ class KitScriptRunner:
                 nth = int(m_st.group(1) or 1)
                 idx = _find_nth(res, needle, nth)
                 res = res[idx:] if idx != -1 else ""
+                start_end = len(needle) if idx != -1 else 0
             elif k in ("finish", "!finish") and expr:
                 needle = str(ctx.eval(parse_expr(expr)))
-                idx = res.find(needle) if needle else -1  # пустое finish = «до конца»
+                idx = res.find(needle, start_end) if needle else -1  # пустое finish = «до конца»; ищем после start (finish может начинаться так же, как start)
                 if idx != -1:
                     res = res[:idx]
             elif k in ("finish min()", "!finish min()") and expr:
@@ -1755,6 +1780,8 @@ class KitScriptRunner:
                 cycle = max(0, int(float(str(ctx.eval(parse_expr(expr))))))
         if cycle is not None and not starts:
             return [(i, text) for i in range(cycle)]
+        if "tag" in sec.flags and len(starts) == 1 and starts[0] and finish:
+            return list(enumerate(_split_balanced(text, starts[0], finish)))
         return list(enumerate(_split_containers(text, starts, finish)))
 
     def _container_skipped(self, sec: IniSection | None, chunk: str, ctx: _EvalContext) -> bool:

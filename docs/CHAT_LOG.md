@@ -170,3 +170,9 @@
 - [x] Причина «ShowTime в панели первые, в плейлисте в середине»: plist.php (изм. 01.12 23:22, не нами) сортирует по ch.playlist_order IS NULL, ch.playlist_order, name; наша панель писала только sort_order. Теперь write_order() пишет оба, category_channels и «как в плейлисте» учитывают playlist_order, sync_playlist_order() переносит sort_order → playlist_order там, где playlist_order пуст (категория 11 — оператора — не трогается). plist.php на сервере НЕ менялся.
 - [x] Прокси для EPG: miptv/kit/proxy.py, /system/proxy (GET/PUT/test), карточка в «Сервер». Настройки EPG_PROXY_URL (секрет), EPG_PROXY_HOSTS.
 - [ ] Поставить свои прокси на «Голландец»/«Молдова» (/opt/yai-proxy, служба yai-proxy), только после осмотра miptv-proxyprobe.
+
+## 1.142 (05.12 16:20)
+- [x] 1.141 установлена; POST /playlists/channels/sync-order выполнен: категория 9 (Кинозалы) → playlist_order = sort_order (остальные пропущены: там порядок оператора или нули).
+- [x] Причина «передач не нашлось» у telenet.tv и похожих: finish искался с начала текста и находил сам start → пустая область. Исправлено (_apply_single_global), «all tag» — парные скобки (_split_balanced). tv-programa-bg: dates.txt — по строке на url и site3.
+- [x] Прогон всех 31 источников с ошибками: было 32 с ошибкой, после 1.141 осталось 27 (до 1.142).
+- [ ] sweet.tv (456): сайт отдаёт гид через JS, скрипт устарел. magentatv/sbb — проверить после 1.142. Свой прокси на Голландце/Молдове — miptv-proxysetup.sh (ждём запуск).

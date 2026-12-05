@@ -49,6 +49,8 @@ def virtual_file(name: str) -> str | None:
         lines = []
         for i in range(-3, 15):
             d = today + timedelta(days=i)
-            lines.append(f'["{d:%Y-%m-%d}">|url={_BG_DAYS[d.weekday()]}|site3={d.day} {_BG_MONTHS[d.month - 1]} {d.year}|]')
+            # скрипт ищет подряд «["дата">|url=…|» и «["дата">|site3=…|» — по одной строке на каждое поле
+            lines.append(f'["{d:%Y-%m-%d}">|url={_BG_DAYS[d.weekday()]}|]')
+            lines.append(f'["{d:%Y-%m-%d}">|site3={d.day} {_BG_MONTHS[d.month - 1]} {d.year}|]')
         return "\n".join(lines)
     return None
