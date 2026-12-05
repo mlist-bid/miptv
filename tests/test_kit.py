@@ -1639,3 +1639,16 @@ def test_pack_card_errors_not_red_when_source_hidden_after_run(authorized, servi
     store.update_source(src["id"], hide_errors=True)
     c = card()
     assert c["last_run"]["errors"] == 0 and c["last_run"]["hidden_errors"] == 1
+
+
+def test_pack_card_single_hidden_source_run_without_data_is_warn_not_fail(authorized, services):
+    client, csrf = authorized
+    store = services.kit.store
+    pack = store.create_pack("Венгрия", slug="hu-test")
+    src = store.create_source(pack["id"], name="tvmustra", kind="xmltv", config={"url": "http://old.example/epg.xml"})
+    store.update_source(src["id"], hide_errors=True)
+    with store.write() as db:
+        db.execute("INSERT INTO runs(pack_id,source_id,started_at,finished_at,ok,channels,programmes,errors_json) VALUES(?,?,?,?,?,?,?,?)",
+                   (pack["id"], src["id"], 1.0, 2.0, 0, 0, 0, "[]"))
+    c = next(p for p in client.get("/api/admin/kit/packs").json()["packs"] if p["id"] == pack["id"])
+    assert c["status"] == "warn"

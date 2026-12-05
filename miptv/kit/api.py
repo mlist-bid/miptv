@@ -349,7 +349,8 @@ def kit_router(services, require):
             done = [r for r in store.list_runs(pack_id=p["id"], limit=3) if r.get("finished_at") is not None]
             r = done[0] if done else None
             hidden_src = {x["name"] for x in store.list_sources(p["id"]) if x.get("hide_errors")}  # источник скрыт уже после сбора — его ошибки тоже не красные
-            shown = [e for e in (r.get("errors") or []) if not e.get("muted") and e.get("source") not in hidden_src] if r else []
+            run_src = (r.get("source_name") or "") if r else ""  # сбор одного источника пишет ошибки без имени — берём имя из сбора
+            shown = [e for e in (r.get("errors") or []) if not e.get("muted") and (e.get("source") or run_src) not in hidden_src] if r else []
             hidden = len((r.get("errors") or [])) - len(shown) if r else 0
             p["last_run"] = {
                 "at": r["finished_at"], "scope": r.get("source_name") or "весь набор", "channels": r["channels"],
@@ -358,6 +359,10 @@ def kit_router(services, require):
             if p.get("last_build_ok") == 0 and r and not shown and hidden:
                 p["last_build_ok"] = 1  # остались только ошибки источников, которые вы скрыли
             p["status"] = pack_status(p["last_run"], p.get("last_build_ok"))  # ok — зелёная, warn — жёлтая, fail — красная
+            if p["status"] == "fail" and r and not shown and run_src in hidden_src:
+                p["status"] = "warn"  # последний сбор — одиночный источник с известной (скрытой) проблемой: не красное
+                if p["last_run"]:
+                    p["last_run"]["hidden_errors"] = max(p["last_run"]["hidden_errors"], 1)
             p["progress"] = kit.pack_progress(p["id"])
             srcs = store.list_sources(p["id"])
             p["errors_hidden"] = bool(srcs) and all(x.get("hide_errors") for x in srcs)
