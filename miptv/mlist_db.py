@@ -116,6 +116,18 @@ class Repository:
                 return False
         return self._sorted
 
+    def has_playlist_order(self):
+        """Есть ли в channels столбец playlist_order — по нему плейлист оператора (plist.php) сортирует каналы внутри категории."""
+        if getattr(self, "_porder", None) is None:
+            try:
+                self.run("SELECT playlist_order FROM channels LIMIT 1", read=True)
+                self._porder = True
+            except HTTPException:
+                raise
+            except Exception:
+                return False
+        return self._porder
+
     def run(self, sql, args=(), *, read=False):
         # MLIST_READONLY=1: база старой админки только читается (первый запуск на сервере оператора).
         if not read and self.readonly():
@@ -138,7 +150,8 @@ class Repository:
     def select(self, table, where="1=1", args=(), *, sort="id", desc=False, limit=50, offset=0):
         if table == "channels" and sort == "playlist":
             # как в плейлисте у абонентов: категории по порядку, внутри — свой порядок, затем по названию
-            order = self.PLAYLIST_ORDER + ("sort_order, " if self.has_sort_order() else "") + "name"
+            order = self.PLAYLIST_ORDER + ("playlist_order IS NULL, playlist_order, " if self.has_playlist_order() else "") \
+                + ("sort_order, " if self.has_sort_order() else "") + "name"
         else:
             order = ident(sort) + (" DESC" if desc else " ASC")
         rows = self.run(

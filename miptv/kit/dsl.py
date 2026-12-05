@@ -662,9 +662,21 @@ class HttpxFetcher:
         self.user_agent = user_agent
         self.clients: dict[str, "httpx.Client"] = {}
 
-    def _client(self, cookie_jar: str):
+    def _client(self, cookie_jar: str, proxy: str = ""):
         if httpx is None:
             raise DslError("Модуль httpx не установлен")
+        if proxy:  # отдельный клиент (и отдельные куки) для сайтов, которые качаем через прокси
+            pkey = cookie_jar + "|proxy"
+            if pkey not in self.clients:
+                import ssl
+                ctx = ssl.create_default_context()
+                try:
+                    ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
+                except ssl.SSLError:
+                    pass
+                ctx.options |= getattr(ssl, "OP_LEGACY_SERVER_CONNECT", 0x4)
+                self.clients[pkey] = httpx.Client(follow_redirects=True, verify=ctx, proxy=proxy, headers={"User-Agent": self.user_agent})
+            return self.clients[pkey]
         if cookie_jar not in self.clients:
             import ssl
             ctx = ssl.create_default_context()
@@ -682,7 +694,8 @@ class HttpxFetcher:
         host = (urlsplit(url).hostname or "").lower()
         if blacklist and host in blacklist:
             raise DslError(f"Хост {host} в чёрном списке")
-        client = self._client(cookie_jar or "default")
+        from .proxy import proxy_for
+        client = self._client(cookie_jar or "default", proxy_for(host))
         req_headers = dict(headers or {})
         if is_local_proxy_url(url):  # «прокси-скрипты» КИТ (.bat) встроены в панель — см. localproxy.py
             def get_text(target: str) -> str:
@@ -855,7 +868,7 @@ class _EvalContext:
                 f = getattr(_TL, "fetcher", None)
                 clients = getattr(f, "clients", None) or {}
                 jar_name = (str(args[0][1]) if args[0][0] in ("ident", "lit") else str(self.eval(args[0]))) if args else "default"
-                client = clients.get(jar_name)
+                client = clients.get(jar_name + "|proxy") or clients.get(jar_name)
                 if client is None:
                     return ""
                 if len(args) >= 3:

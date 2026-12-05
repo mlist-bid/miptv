@@ -303,7 +303,7 @@ def test_scan_mac_cannot_be_pinned_to_channel(authorized):
 def test_health_reports_version(authorized):
     client, _ = authorized
     data = client.get("/api/health").json()
-    assert data["status"] == "ok" and data["version"] == "1.140"
+    assert data["status"] == "ok" and data["version"] == "1.141"
 
 
 def test_channel_identifier_is_normalized_and_errors_are_specific(authorized):
@@ -599,3 +599,24 @@ def test_throttle_paces_total_download_rate():
     waited = monotonic() - t0
     throttle.set_limit(0)
     assert 0.05 < waited < 1.0
+
+
+def test_epg_proxy_rules_and_endpoints():
+    from miptv.kit import proxy
+    proxy.set_rules("http://u:p@px.test:3128", proxy.parse_hosts("bnt.bg\nhttps://pinkx.eu/"))
+    assert proxy.proxy_for("www.bnt.bg") and proxy.proxy_for("pinkx.eu") and not proxy.proxy_for("example.com")
+    proxy.set_rules("http://px.test:3128", ["*"])
+    assert proxy.proxy_for("anything.org")
+    proxy.set_rules("", [])
+    assert proxy.proxy_for("bnt.bg") == ""
+
+
+def test_proxy_settings_api_hides_password_and_applies_rules(authorized):
+    from miptv.kit import proxy
+    admin, csrf = authorized
+    got = admin.put("/api/admin/system/proxy", headers=csrf, json={"url": "http://user:secret@px.test:3128", "hosts": "bnt.bg, pinkx.eu"}).json()
+    assert got["url_set"] and "secret" not in got["url_masked"] and got["hosts"].split() == ["bnt.bg", "pinkx.eu"]
+    assert proxy.proxy_for("www.bnt.bg") == "http://user:secret@px.test:3128"
+    assert admin.put("/api/admin/system/proxy", headers=csrf, json={"url": "socks5://x", "hosts": ""}).status_code == 422
+    admin.put("/api/admin/system/proxy", headers=csrf, json={"url": "", "clear": True, "hosts": ""})
+    assert proxy.proxy_for("bnt.bg") == ""

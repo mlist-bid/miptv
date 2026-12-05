@@ -312,8 +312,37 @@ class Playlists:
     def category_channels(self, group):
         """Каналы категории в порядке плейлиста (свой порядок, затем название)."""
         order = "sort_order, name, id" if self.repo.has_sort_order() else "name, id"
+        if self.repo.has_playlist_order():  # как в plist.php: сначала playlist_order (пустые — в конце), затем остальное
+            order = "playlist_order IS NULL, playlist_order, " + order
         return [row["id"] for row in self.repo.run(
             f"SELECT id FROM channels WHERE id_group=? ORDER BY {order}", (group,), read=True)]
+
+    def write_order(self, group, order):
+        """Записывает порядок всей категории: sort_order (наш) и playlist_order (по нему сортирует plist.php оператора)."""
+        cases = " ".join("WHEN ? THEN ?" for _ in order)
+        args = [value for number, channel in enumerate(order, 1) for value in (channel, number)]
+        columns = ["sort_order"] + (["playlist_order"] if self.repo.has_playlist_order() else [])
+        sets = ", ".join(f"{col}=CASE id {cases} END" for col in columns)
+        self.repo.run(f"UPDATE channels SET {sets} WHERE id_group=?", (*args * len(columns), group))
+
+    def sync_playlist_order(self, admin, groups=None):
+        """Однократно переносит наш порядок (sort_order) в playlist_order для категорий, где playlist_order ещё пуст.
+        Категории, где оператор уже расставил playlist_order сам (есть хоть одно значение), не трогаем."""
+        if not (self.repo.has_playlist_order() and self.repo.has_sort_order()):
+            return {"synced": [], "skipped": []}
+        synced, skipped = [], []
+        for row in self.repo.run("SELECT id_group, COUNT(*) AS n, SUM(playlist_order IS NOT NULL) AS filled, SUM(sort_order>0) AS ours FROM channels GROUP BY id_group", read=True):
+            group = row["id_group"]
+            if groups is not None and group not in groups:
+                continue
+            if int(row["filled"] or 0) > 0 or int(row["ours"] or 0) == 0:
+                skipped.append(group)
+                continue
+            self.write_order(group, self.category_channels(group))
+            synced.append(group)
+        if synced:
+            self.audit(admin, "channels", "sync_order", [])
+        return {"synced": synced, "skipped": skipped}
 
     def place_channel(self, row_id, admin, *, direction=None, position=None):
         """Переставляет канал внутри категории: на шаг вверх/вниз или на номер position (1 — первый)."""
@@ -332,9 +361,7 @@ class Playlists:
             return {"position": index + 1, "total": len(order)}
         order.insert(target, order.pop(index))
         stamp = int(time())
-        cases = " ".join("WHEN ? THEN ?" for _ in order)
-        args = [value for number, channel in enumerate(order, 1) for value in (channel, number)]
-        self.repo.run(f"UPDATE channels SET sort_order=CASE id {cases} END WHERE id_group=?", (*args, current["id_group"]))
+        self.write_order(current["id_group"], order)
         self.repo.run("UPDATE channels SET last_mod=? WHERE id=?", (stamp, row_id))
         self.audit(admin, "channels", "move", [(current, current | {"sort_order": target + 1})])
         return {"position": target + 1, "total": len(order)}
@@ -368,9 +395,7 @@ class Playlists:
                 result = rest[:index] + chosen + rest[index:]
             if result == order:
                 continue
-            cases = " ".join("WHEN ? THEN ?" for _ in result)
-            args = [value for number, channel in enumerate(result, 1) for value in (channel, number)]
-            self.repo.run(f"UPDATE channels SET sort_order=CASE id {cases} END WHERE id_group=?", (*args, group))
+            self.write_order(group, result)
             stamp = int(time())
             for cid in chosen:
                 self.repo.run("UPDATE channels SET last_mod=? WHERE id=?", (stamp, cid))

@@ -436,3 +436,26 @@ def test_category_crud_and_reorder(playlists):
     playlists.repo.run("UPDATE channels SET id_group=0 WHERE id_group=1")
     playlists.category_delete(1, "operator")
     assert all(row["id"] != 1 for row in playlists.repo.categories())
+
+
+def test_moves_write_playlist_order_and_sync_fills_only_empty_categories(playlists):
+    playlists.repo.run("UPDATE channels SET id=id WHERE 0") if False else None
+    with playlists.repo.connection() as db:
+        db.execute("ALTER TABLE channels ADD COLUMN playlist_order INTEGER NULL")
+    playlists.repo._porder = None
+    for name in ("a", "b", "c"):
+        playlists.repo.run("INSERT INTO channels(name,url,id_group) VALUES(?,?,7)", (name, "http://x/" + name))
+    for name in ("x", "y"):
+        playlists.repo.run("INSERT INTO channels(name,url,id_group,playlist_order) VALUES(?,?,8,?)", (name, "http://x/" + name, 2 if name == "x" else 1))
+    ids = {row["name"]: row["id"] for row in playlists.repo.run("SELECT id,name FROM channels", read=True)}
+    playlists.place_channel(ids["c"], "operator", direction="up")
+    rows = playlists.repo.run("SELECT name, sort_order, playlist_order FROM channels WHERE id_group=7 ORDER BY playlist_order", read=True)
+    assert [r["name"] for r in rows] == ["a", "c", "b"] and [r["playlist_order"] for r in rows] == [1, 2, 3] and [r["sort_order"] for r in rows] == [1, 2, 3]
+    # порядок, выставленный раньше только в sort_order, переносится; категория, где оператор уже расставил playlist_order, не трогается
+    playlists.repo.run("UPDATE channels SET playlist_order=NULL WHERE id_group=7")
+    playlists.repo.run("UPDATE channels SET sort_order=0 WHERE id_group=8")
+    result = playlists.sync_playlist_order("operator")
+    assert result["synced"] == [7] and 8 in result["skipped"]
+    rows = playlists.repo.run("SELECT name, playlist_order FROM channels WHERE id_group=7 ORDER BY playlist_order", read=True)
+    assert [r["name"] for r in rows] == ["a", "c", "b"]
+    assert playlists.repo.run("SELECT name FROM channels WHERE id_group=8 ORDER BY playlist_order", read=True)[0]["name"] == "y"

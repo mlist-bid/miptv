@@ -205,6 +205,10 @@ def mlist_router(service, require):
     def move_many(body: MoveMany, admin=Depends(require)):
         return service.place_channels(body.ids, body.mode, admin["owner"], body.position)
 
+    @router.post("/channels/sync-order")
+    def sync_order(admin=Depends(require)):
+        return service.sync_playlist_order(admin["owner"])
+
     @router.get("/channels/{row_id}/position")
     def channel_position(row_id: int):
         return service.channel_position(row_id)

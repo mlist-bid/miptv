@@ -165,3 +165,8 @@
 - [x] Cookie[jar,url,name]; arr с cycle/split до var (telenet); относительные URL (sweet.tv); Path.Provider-папка (digisport); Date.MinValue (dir.bg).
 - [x] miptv/kit/fixes.py: FIXES (teleboy.ch, hophop.tv) применяются при upsert_provider и при старте; virtual_file dates.txt (tv-programa-bg).
 - Проверено с браузера оператора (немецкий IP): pinkx.eu открывается (960 КБ), с сервера — «недоступно в вашей стране»; bnt.bg за 1.2 с, с сервера таймаут → блок по IP сервера. kyivstar (main.js без ссылки), tvarenasport (зеркало HTTrack от 2024), tivibu (страница другая) — сайты сменились.
+
+## 1.141 (05.12 15:30)
+- [x] Причина «ShowTime в панели первые, в плейлисте в середине»: plist.php (изм. 01.12 23:22, не нами) сортирует по ch.playlist_order IS NULL, ch.playlist_order, name; наша панель писала только sort_order. Теперь write_order() пишет оба, category_channels и «как в плейлисте» учитывают playlist_order, sync_playlist_order() переносит sort_order → playlist_order там, где playlist_order пуст (категория 11 — оператора — не трогается). plist.php на сервере НЕ менялся.
+- [x] Прокси для EPG: miptv/kit/proxy.py, /system/proxy (GET/PUT/test), карточка в «Сервер». Настройки EPG_PROXY_URL (секрет), EPG_PROXY_HOSTS.
+- [ ] Поставить свои прокси на «Голландец»/«Молдова» (/opt/yai-proxy, служба yai-proxy), только после осмотра miptv-proxyprobe.

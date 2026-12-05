@@ -1380,6 +1380,50 @@ def admin_routes(services):
         throttle.set_limit(down * pct / 100 if down > 0 and 0 < pct < 100 else 0)
         return throttle.limit_mbit()
 
+    def apply_proxy():
+        from ..kit import proxy
+        proxy.set_rules(cfg.get("EPG_PROXY_URL") or "", proxy.parse_hosts(cfg.get("EPG_PROXY_HOSTS") or ""))
+
+    def proxy_info():
+        apply_proxy()
+        url = cfg.get("EPG_PROXY_URL") or ""
+        shown = re.sub(r"//[^@/]*@", "//***@", url)  # пароль прокси в панели не показываем
+        return {"url_set": bool(url), "url_masked": shown, "hosts": cfg.get("EPG_PROXY_HOSTS") or ""}
+
+    @api.get("/system/proxy")
+    def proxy_get():
+        return proxy_info()
+
+    @api.put("/system/proxy")
+    def proxy_put(body: dict):
+        from ..kit import proxy
+        url = str(body.get("url") or "").strip()
+        hosts = proxy.parse_hosts(str(body.get("hosts") or ""))
+        if url and not re.match(r"^https?://[^\s]+$", url):
+            raise HTTPException(422, "Адрес прокси — вида http://хост:порт или http://логин:пароль@хост:порт")
+        update = {"EPG_PROXY_HOSTS": "\n".join(hosts)}
+        if url or body.get("clear"):
+            update["EPG_PROXY_URL"] = url  # пустой адрес не затирает сохранённый, пока не нажата «Убрать прокси»
+        cfg.update(update)
+        return proxy_info()
+
+    @api.post("/system/proxy/test")
+    def proxy_test(body: dict):
+        import httpx
+        url = cfg.get("EPG_PROXY_URL") or ""
+        if not url:
+            raise HTTPException(409, "Сначала сохраните адрес прокси")
+        target = str(body.get("url") or "https://api.ipify.org").strip()
+        out = {}
+        for label, kwargs in (("direct", {}), ("proxy", {"proxy": url})):
+            try:
+                with httpx.Client(timeout=20, follow_redirects=True, **kwargs) as c:
+                    r = c.get(target)
+                    out[label] = {"status": r.status_code, "head": r.text[:120]}
+            except Exception as exc:  # noqa: BLE001
+                out[label] = {"error": str(exc)[:200]}
+        return out
+
     @api.get("/system/speed")
     def speed_info():
         return {"down_mbit": cfg.get("NET_DOWN_MBIT") or "", "up_mbit": cfg.get("NET_UP_MBIT") or "",
@@ -1940,6 +1984,7 @@ def admin_routes(services):
 
     router.include_router(api)
     try:
+        apply_proxy()
         apply_bandwidth()  # лимит скорости сбора EPG действует сразу после запуска
     except Exception:  # noqa: BLE001
         pass

@@ -876,6 +876,28 @@ async function speedCard() {
     el('p', {className: 'muted'}, 'Замер идёт через speed.cloudflare.com. Лимит считается от замеренной скорости скачивания: например, 1000 Мбит/с и 20 % — сбор EPG не быстрее 200 Мбит/с, остальное остаётся каналам.'));
 }
 
+async function proxyCard() {
+  let px = await api('/system/proxy');
+  const body = el('div', {});
+  const draw = () => {
+    const url = el('input', {type: 'text', placeholder: px.url_set ? px.url_masked + ' (сохранён; введите новый, чтобы заменить)' : 'http://логин:пароль@хост:порт', 'aria-label': 'Адрес прокси', style: 'width:100%'});
+    const hosts = el('textarea', {rows: '4', 'aria-label': 'Сайты через прокси', style: 'width:100%', placeholder: 'bnt.bg\npinkx.eu'}, px.hosts);
+    const status = el('pre', {className: 'muted', role: 'status', style: 'white-space:pre-wrap'}, '');
+    body.replaceChildren(
+      el('p', {}, px.url_set ? 'Прокси сохранён: ' + px.url_masked : 'Прокси не задан — все сайты качаются напрямую.'),
+      el('label', {}, 'Адрес прокси', url),
+      el('label', {}, 'Какие сайты качать через прокси (по одному в строке; «*» — все)', hosts),
+      bar(
+        action('Сохранить', async () => { try { px = await api('/system/proxy', 'PUT', {url: url.value, hosts: hosts.value}); draw(); } catch (e) { status.textContent = e.message; } }, true),
+        action('Проверить', async () => { status.textContent = 'Проверяю…'; try { const r = await api('/system/proxy/test', 'POST', {}); status.textContent = 'Без прокси: ' + JSON.stringify(r.direct) + '\nЧерез прокси: ' + JSON.stringify(r.proxy) + '\n(должны быть разные IP-адреса)'; } catch (e) { status.textContent = e.message; } }),
+        action('Убрать прокси', async () => { try { px = await api('/system/proxy', 'PUT', {url: '', clear: true, hosts: ''}); draw(); } catch (e) { status.textContent = e.message; } })),
+      status);
+  };
+  draw();
+  return card(el('h2', {}, 'Прокси для EPG'), body,
+    el('p', {className: 'muted'}, 'Для сайтов, которые не открываются с IP сервера (бан хостинга, «недоступно в вашей стране»): bnt.bg, pinkx.eu. Нужен HTTP-прокси на сервере в стране, где сайт открывается. Остальные сайты идут напрямую.'));
+}
+
 async function serverView() {
   const info = await api('/system');
   const used = info.disk.percent;
@@ -901,6 +923,7 @@ async function serverView() {
       info.live ? el('p', {className: 'muted'}, `Процессор прямо сейчас (замер за 1 с): программы ${info.live.user}%, система ${info.live.system}%, ожидание диска ${info.live.iowait}%, свободно ${info.live.idle}%. Ядро = 1,0 из ${info.cpus}.`) : null,
       info.live ? table(['Что грузит процессор', 'Процессов', 'Ядер'], info.live.groups.map(row => [row.name, String(row.count), String(row.cores)])) : null),
     await speedCard(),
+    await proxyCard(),
     card(el('h2', {}, 'Папки miptv'), table(['Папка', 'Размер'], own)),
     card(el('h2', {}, 'Старый сайт mlist.bid (только просмотр)'), old.length ? table(['Папка', 'Размер', 'Файлы'], old) : el('p', {className: 'muted'}, 'Папка старого сайта недоступна'),
       el('p', {className: 'muted'}, 'temp и logs на старом сайте постоянно растут. Эта панель их не меняет и не удаляет. Чистка делается отдельно и безопасно: только файлы старше нескольких дней, сам сайт и база не затрагиваются. Напишите разработчику, он подготовит проверенную команду.'))
