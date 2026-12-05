@@ -330,6 +330,7 @@ def _collect_xmltv_source(store: KitStore, pack: dict, source: dict, fetcher: Po
         return 0, 0, [{"url": "", "error": "Не указан URL XMLTV"}]
     tz_name = (cfg.get("tz") or "").strip()
     fill_existing = bool(cfg.get("fill_existing"))
+    only = cfg.get("only") if isinstance(cfg.get("only"), dict) else None  # {id канала в XMLTV: название у нас}: берём только их
     raw = fetcher.fetch_bytes(url, timeout=max(DEFAULT_TIMEOUT, 180))
     stream = io.BytesIO(raw)
     if url.lower().endswith(".gz") or raw[:2] == b"\x1f\x8b":
@@ -346,6 +347,8 @@ def _collect_xmltv_source(store: KitStore, pack: dict, source: dict, fetcher: Po
         tag = el.tag
         if tag == "channel":
             cid = (el.attrib.get("id") or "").strip()
+            if cid and only is not None and cid not in only:
+                cid = ""
             if cid:
                 if cid in existing:
                     ch_map[cid] = existing[cid]
@@ -353,7 +356,7 @@ def _collect_xmltv_source(store: KitStore, pack: dict, source: dict, fetcher: Po
                     icon_el = el.find("icon")
                     ch = store.upsert_channel(
                         pack_id=pack["id"], source_id=source["id"],
-                        name=el.findtext("display-name") or cid, source_number=cid,
+                        name=(only or {}).get(cid) or el.findtext("display-name") or cid, source_number=cid,
                         icon_url=icon_el.attrib.get("src", "") if icon_el is not None else "", position=pos,
                     )
                     existing[cid] = ch

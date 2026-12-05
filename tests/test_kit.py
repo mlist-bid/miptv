@@ -1592,3 +1592,25 @@ def test_later_day_404_is_skipped_when_earlier_days_collected():
 
     items = KitScriptRunner("t", {"schedule.ini": script}, fetcher=F()).run_schedule(channel={"number": "1", "name": "c", "region": "1"}, days=3)
     assert [p.title for p in items] == ["A"]
+
+
+def test_xmltv_only_filter_takes_listed_channels_with_our_names(tmp_path):
+    from miptv.kit.collect import _collect_xmltv_source, PoliteFetcher
+    store = KitStore(tmp_path / "epgkit.db")
+    pack = store.create_pack("Тест", slug="onlypack", tz="Europe/Paris", schedule_hours="9")
+    xml = ('<?xml version="1.0"?><tv>'
+           '<channel id="A.fr"><display-name>A tv</display-name></channel>'
+           '<channel id="B.fr"><display-name>B tv</display-name></channel>'
+           '<programme start="20261206100000 +0100" stop="20261206110000 +0100" channel="A.fr"><title>Нужное</title></programme>'
+           '<programme start="20261206100000 +0100" stop="20261206110000 +0100" channel="B.fr"><title>Лишнее</title></programme>'
+           '</tv>').encode()
+
+    class Net:
+        def fetch_bytes(self, url, timeout=30.0):
+            return xml
+
+    src = store.create_source(pack["id"], "Телерама-2", "xmltv", config={"url": "https://x/e.xml", "only": {"A.fr": "Наше имя"}})
+    ch, pr, err = _collect_xmltv_source(store, pack, store.get_source(src["id"]), PoliteFetcher(inner=Net(), min_interval=0.0), datetime(2026, 12, 5, 0, 0, tzinfo=timezone.utc).timestamp())
+    assert (ch, pr, err) == (1, 1, [])
+    names = [r["name"] for r in store.all("SELECT name FROM channels WHERE pack_id=?", (pack["id"],))]
+    assert names == ["Наше имя"]
