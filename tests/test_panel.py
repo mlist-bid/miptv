@@ -303,7 +303,7 @@ def test_scan_mac_cannot_be_pinned_to_channel(authorized):
 def test_health_reports_version(authorized):
     client, _ = authorized
     data = client.get("/api/health").json()
-    assert data["status"] == "ok" and data["version"] == "1.136"
+    assert data["status"] == "ok" and data["version"] == "1.137"
 
 
 def test_channel_identifier_is_normalized_and_errors_are_specific(authorized):
@@ -572,3 +572,30 @@ def test_logo_match_and_upload(tmp_path):
     with pytest.raises(ValueError):
         logos.save(tmp_path, b"<svg onload=alert(1)>")
     assert logos.find(tmp_path, "../x.png") is None
+
+
+def test_speed_test_saves_result_and_percent_sets_epg_limit(authorized, monkeypatch):
+    from miptv.kit import throttle
+    admin, csrf = authorized
+    monkeypatch.setattr("miptv.admin.speed_test", lambda: {"at": 1796000000, "down_mbit": 900.0, "up_mbit": 450.0})
+    first = admin.get("/api/admin/system/speed").json()
+    assert first["down_mbit"] == "" and first["limit_mbit"] == 0
+    done = admin.post("/api/admin/system/speed/test", headers=csrf).json()
+    assert done["down_mbit"] == "900.0" and done["up_mbit"] == "450.0"
+    saved = admin.put("/api/admin/system/speed/percent", headers=csrf, json={"pct": 20}).json()
+    assert saved["limit_mbit"] == 180.0 and throttle.limit_mbit() == 180.0
+    assert admin.put("/api/admin/system/speed/percent", headers=csrf, json={"pct": 1}).status_code == 422
+    admin.put("/api/admin/system/speed/percent", headers=csrf, json={"pct": 100})
+    assert throttle.limit_mbit() == 0
+
+
+def test_throttle_paces_total_download_rate():
+    from time import monotonic
+    from miptv.kit import throttle
+    throttle.set_limit(8)  # 8 Мбит/с = 1 МБ/с
+    t0 = monotonic()
+    throttle.pace(100_000)
+    throttle.pace(100_000)  # второй вызов ждёт окончания «времени» первого (≈0,1 с)
+    waited = monotonic() - t0
+    throttle.set_limit(0)
+    assert 0.05 < waited < 1.0

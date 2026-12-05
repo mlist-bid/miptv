@@ -694,6 +694,8 @@ class HttpxFetcher:
             resp = client.get(url, headers=req_headers, timeout=timeout)
         resp.raise_for_status()
         raw = resp.content
+        from .throttle import pace
+        pace(len(raw))  # доля канала, выделенная под EPG (панель → Сервер → Скорость канала)
         return smart_decode(raw, charset, resp.charset_encoding or "")
 
     def close(self):

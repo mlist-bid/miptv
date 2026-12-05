@@ -856,6 +856,26 @@ async function logsView() {
     card(el('p', {className: 'muted'}, 'Сюда приходят журналы ошибок из приложения: абонент нажимает «Отправить оператору» в «Журнале ошибок». Пароли и адреса в журнале скрыты.'), tabs, list, viewer))};
 }
 
+async function speedCard() {
+  let sp = await api('/system/speed');
+  const body = el('div', {});
+  const draw = () => {
+    const label = sp.down_mbit ? `Скачивание ${sp.down_mbit} Мбит/с, отдача ${sp.up_mbit} Мбит/с (замер ${new Date(Number(sp.at) * 1000).toLocaleString('ru-RU')}).` : 'Замера ещё не было.';
+    const pct = el('input', {type: 'number', min: '5', max: '100', value: sp.pct, 'aria-label': 'Процент канала под EPG', style: 'width:5em'});
+    const status = el('p', {className: 'muted', role: 'status'}, '');
+    body.replaceChildren(
+      el('p', {}, label),
+      el('p', {className: 'muted'}, sp.limit_mbit ? `Сбор EPG сейчас ограничен: не быстрее ${sp.limit_mbit.toFixed(1)} Мбит/с.` : 'Сбор EPG не ограничен.'),
+      bar(action('Замерить скорость (около 10 секунд)', async () => { status.textContent = 'Идёт замер… каналы на сервере могут на секунды притормозить.'; try { sp = await api('/system/speed/test', 'POST', {}); draw(); } catch (e) { status.textContent = 'Замер не удался: ' + e.message; } }, true)),
+      el('p', {}, 'Отдавать сбору EPG не больше ', pct, ' % канала (100 — без ограничения). ',
+        action('Сохранить', async () => { try { sp = await api('/system/speed/percent', 'PUT', {pct: Number(pct.value)}); draw(); } catch (e) { status.textContent = e.message; } })),
+      status);
+  };
+  draw();
+  return card(el('h2', {}, 'Скорость канала в интернет'), body,
+    el('p', {className: 'muted'}, 'Замер идёт через speed.cloudflare.com. Лимит считается от замеренной скорости скачивания: например, 1000 Мбит/с и 20 % — сбор EPG не быстрее 200 Мбит/с, остальное остаётся каналам.'));
+}
+
 async function serverView() {
   const info = await api('/system');
   const used = info.disk.percent;
@@ -880,6 +900,7 @@ async function serverView() {
       ...Object.entries(info.services).map(([name, state]) => [name, state])]),
       info.live ? el('p', {className: 'muted'}, `Процессор прямо сейчас (замер за 1 с): программы ${info.live.user}%, система ${info.live.system}%, ожидание диска ${info.live.iowait}%, свободно ${info.live.idle}%. Ядро = 1,0 из ${info.cpus}.`) : null,
       info.live ? table(['Что грузит процессор', 'Процессов', 'Ядер'], info.live.groups.map(row => [row.name, String(row.count), String(row.cores)])) : null),
+    await speedCard(),
     card(el('h2', {}, 'Папки miptv'), table(['Папка', 'Размер'], own)),
     card(el('h2', {}, 'Старый сайт mlist.bid (только просмотр)'), old.length ? table(['Папка', 'Размер', 'Файлы'], old) : el('p', {className: 'muted'}, 'Папка старого сайта недоступна'),
       el('p', {className: 'muted'}, 'temp и logs на старом сайте постоянно растут. Эта панель их не меняет и не удаляет. Чистка делается отдельно и безопасно: только файлы старше нескольких дней, сам сайт и база не затрагиваются. Напишите разработчику, он подготовит проверенную команду.'))

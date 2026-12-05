@@ -30,7 +30,7 @@ from ..naming import epg_name, public, resolve
 from ..viewers import base_url, playlist as build_playlist
 from ..schedule import QueueError, Schedule, reflow
 from .. import applogs, feedback, logos, notices
-from ..system import app_release, record_app_versions, server_info
+from ..system import app_release, record_app_versions, server_info, speed_test
 from ..subscribers import MAC, SubscriberInput, derive_identity, mac_for_login
 
 STATIC = Path(__file__).parent / "static"
@@ -1369,6 +1369,39 @@ def admin_routes(services):
         applogs.delete(db, log_id)
         return Response(status_code=204)
 
+    def apply_bandwidth():
+        """Лимит скорости сбора EPG = замеренная скорость скачивания × выбранный процент (без замера — без лимита)."""
+        from ..kit import throttle
+        try:
+            down = float(cfg.get("NET_DOWN_MBIT") or 0)
+            pct = float(cfg.get("EPG_BW_PCT") or 0)
+        except ValueError:
+            down = pct = 0
+        throttle.set_limit(down * pct / 100 if down > 0 and 0 < pct < 100 else 0)
+        return throttle.limit_mbit()
+
+    @api.get("/system/speed")
+    def speed_info():
+        return {"down_mbit": cfg.get("NET_DOWN_MBIT") or "", "up_mbit": cfg.get("NET_UP_MBIT") or "",
+                "at": cfg.get("NET_TEST_AT") or "", "pct": cfg.get("EPG_BW_PCT") or "100", "limit_mbit": apply_bandwidth()}
+
+    @api.post("/system/speed/test")
+    def speed_run():
+        result = speed_test()
+        cfg.update({"NET_DOWN_MBIT": str(result["down_mbit"]), "NET_UP_MBIT": str(result["up_mbit"]), "NET_TEST_AT": str(result["at"])})
+        return speed_info()
+
+    @api.put("/system/speed/percent")
+    def speed_percent(body: dict):
+        try:
+            pct = int(body.get("pct"))
+        except (TypeError, ValueError):
+            raise HTTPException(422, "Укажите число от 5 до 100") from None
+        if not 5 <= pct <= 100:
+            raise HTTPException(422, "Допустимо от 5 до 100 процентов")
+        cfg.update({"EPG_BW_PCT": str(pct)})
+        return speed_info()
+
     @api.get("/system")
     def system():
         site = cfg.env.get("MLIST_SITE_DIR") or "/var/www/mlist.bid"
@@ -1904,4 +1937,8 @@ def admin_routes(services):
         return {"id": channel_id, "created": created, "added": added, "films": len(films), "total": total}
 
     router.include_router(api)
+    try:
+        apply_bandwidth()  # лимит скорости сбора EPG действует сразу после запуска
+    except Exception:  # noqa: BLE001
+        pass
     return router, require

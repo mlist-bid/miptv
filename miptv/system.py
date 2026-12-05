@@ -226,3 +226,44 @@ def record_app_versions(db, current):
                            (channel, item["version"], item.get("date") or "", item.get("notes") or "", item.get("tv"), item.get("phone"), time()))
                 tx.execute("UPDATE app_versions SET notes=?, date=? WHERE channel=? AND version=?",
                            (item.get("notes") or "", item.get("date") or "", channel, item["version"]))
+
+
+def speed_test(down_seconds=6, up_seconds=4, streams=4):
+    """Замер канала сервера в интернет (Мбит/с): скачивание и отдача через speed.cloudflare.com. Идёт ~10 секунд и ненадолго занимает канал."""
+    import httpx
+    from concurrent.futures import ThreadPoolExecutor
+
+    def down_one(deadline):
+        got = 0
+        try:
+            with httpx.stream("GET", "https://speed.cloudflare.com/__down?bytes=200000000", timeout=15, follow_redirects=True) as r:
+                for chunk in r.iter_bytes(65536):
+                    got += len(chunk)
+                    if monotonic() > deadline:
+                        break
+        except Exception:  # noqa: BLE001
+            pass
+        return got
+
+    def up_one(deadline):
+        sent = 0
+        blob = os.urandom(2_000_000)
+        try:
+            with httpx.Client(timeout=15) as c:
+                while monotonic() < deadline:
+                    c.post("https://speed.cloudflare.com/__up", content=blob)
+                    sent += len(blob)
+        except Exception:  # noqa: BLE001
+            pass
+        return sent
+
+    result = {"at": int(time())}
+    start = monotonic()
+    with ThreadPoolExecutor(streams) as pool:
+        total = sum(pool.map(down_one, [start + down_seconds] * streams))
+    result["down_mbit"] = round(total * 8 / max(monotonic() - start, 0.1) / 1e6, 1)
+    start = monotonic()
+    with ThreadPoolExecutor(streams) as pool:
+        total = sum(pool.map(up_one, [start + up_seconds] * streams))
+    result["up_mbit"] = round(total * 8 / max(monotonic() - start, 0.1) / 1e6, 1)
+    return result
