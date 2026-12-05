@@ -1251,3 +1251,101 @@ def test_empty_global_finish_means_until_end_of_page():
     r = KitScriptRunner("b", {"schedule.ini": sched}, fetcher=lambda u, **k: "x<main><li>t=10:00;n=Alpha.<li>t=11:00;n=Beta.", tz_name="UTC")
     items = r.run_schedule({"source_number": "1", "name": "x"}, days=1, now=datetime(2026, 12, 5, 8, 0))
     assert [i.title for i in items] == ["Alpha", "Beta"]
+
+
+def test_url_provider_block_sends_post_headers_and_body_like_regular_url():
+    from datetime import datetime
+    from miptv.kit.dsl import KitScriptRunner
+    seen = []
+    sched = """version="2.00"
+[settings]
+\tupdate one day
+[url provider] cookie[cook]
+\turl = "https://auth.test/token"
+  "method"="POST"
+  "Authorization" = "Basic abc"
+  "Content-Type" = "application/json"
+post data = "{\\"d\\":1}"
+[page] var[tok]
+\t!begin = "\\"access_token\\":\\""
+\t!end = "\\""
+[url]
+\turl = "https://api.test/epg"
+  "Authorization" = "Bearer " + Var[tok]
+[container] all turn
+\tstart = "<i>"
+[container] var[time]
+\t!begin = "t="
+\t!end = ";"
+[time]
+\tresult = Date.Parse(Var[time], "HH:mm")
+[container] var[title]
+\t!begin = "n="
+\t!end = "."
+[title]
+\tresult = Var[title]
+"""
+
+    def fetch(url, method="GET", headers=None, data=None, **kw):
+        seen.append((url, method, dict(headers or {}), data))
+        if "auth.test" in url:
+            return '{"access_token":"T0K"}'
+        return "<i>t=10:00;n=Alpha."
+
+    r = KitScriptRunner("p", {"schedule.ini": sched}, fetcher=fetch, tz_name="UTC")
+    items = r.run_schedule({"source_number": "1", "name": "x"}, days=1, now=datetime(2026, 12, 5, 8, 0))
+    assert [i.title for i in items] == ["Alpha"]
+    auth = seen[0]
+    assert auth[1] == "POST" and auth[2].get("Authorization") == "Basic abc" and auth[3] == '{"d":1}'
+    assert seen[1][2].get("Authorization") == "Bearer T0K"
+
+
+def test_arr_with_cycle_var_and_idx_var_builds_parallel_arrays():
+    """fe.otv.kg: два массива по Idx.Var (id и имя канала), затем поиск номера по имени через Arr.Find."""
+    from datetime import datetime
+    from miptv.kit.dsl import KitScriptRunner
+    sched = """version="2.00"
+[settings]
+\tupdate one day
+[url provider] cookie[cook]
+\turl = "https://x.test/channels"
+[page] arr[all_chs] all
+\t!begin = "{\\"id\\":\\""
+\t!end = "\\",\\"d\\""
+[page] arr[number_chs]
+\tcycle = Arr.Length[all_chs]
+\tvar = Arr[all_chs, Idx.Var]
+\tremove after = "_"
+[page] arr[name_chs]
+\tcycle = Arr.Length[all_chs]
+\tvar = Arr[all_chs, Idx.Var]
+\tremove before = "_"
+[url channel]
+[page] var[url_ch]
+\tvar = Arr[number_chs, Arr.Find[name_chs, Channel.Number]]
+[url]
+\turl = "https://x.test/p/" + Var[url_ch]
+[container] all turn
+\tstart = "<i>"
+[container] var[time]
+\t!begin = "t="
+\t!end = ";"
+[time]
+\tresult = Date.Parse(Var[time], "HH:mm")
+[container] var[title]
+\t!begin = "n="
+\t!end = "."
+[title]
+\tresult = Var[title]
+"""
+    urls = []
+
+    def fetch(url, **kw):
+        urls.append(url)
+        if url.endswith("/channels"):
+            return '[{"id":"101_one","d":1},{"id":"202_two","d":2}]'
+        return "<i>t=10:00;n=Alpha."
+
+    r = KitScriptRunner("f", {"schedule.ini": sched}, fetcher=fetch, tz_name="UTC")
+    items = r.run_schedule({"source_number": "two", "name": "x"}, days=1, now=datetime(2026, 12, 5, 8, 0))
+    assert urls[-1].endswith("/p/202") and [i.title for i in items] == ["Alpha"]

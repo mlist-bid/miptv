@@ -155,3 +155,8 @@
 
 ## 1.138 (05.12 13:30)
 - [x] Замер: скачивание 0.0 (отдача 554 Мбит/с была верной) → короткие загрузки 25 МБ с запасными хостами и текстом ошибки.
+
+## 1.139 (05.12 14:10)
+- [x] [url provider] выполняется тем же кодом, что и [url] (_fetch_from_url_sec): POST, заголовки, post data, cookie. Тест test_url_provider_block_sends_post_headers_and_body_like_regular_url.
+- [x] Idx.Var + arr с cycle/var (fe.otv.kg). Тест test_arr_with_cycle_var_and_idx_var_builds_parallel_arrays.
+- [ ] Проверить на сервере: nova.gr 421, telemach 500/503, sbb 502, neterra 385, fe.otv.kg 428. Остальные из 22 — проверка с ПК-браузера (IP/токены).

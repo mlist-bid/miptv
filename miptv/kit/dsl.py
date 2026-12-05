@@ -718,6 +718,7 @@ class _EvalContext:
         self.region = region or RegionItem("0", "")
         self.idx_url = idx_url
         self.idx_container = idx_container
+        self.idx_var = 0
         self.now_dt = now_dt or datetime.now()
         self.current_dt = current_dt or self.now_dt
         self.day_idx = day_idx
@@ -763,6 +764,8 @@ class _EvalContext:
                 return self.idx_url
             if low == "idx.container":
                 return self.idx_container
+            if low == "idx.var":
+                return self.idx_var
             if low == "date.minvalue":
                 return datetime(1, 1, 1)
             if low in ("date.now", "now"):
@@ -1036,6 +1039,19 @@ def _run_var_block(section: IniSection, scope_text: str, ctx: _EvalContext) -> s
     """Выполняет блок var[...] или arr[...] на тексте scope_text."""
     if section.target_kind == "arr" and not section.lines:
         return [scope_text] if scope_text else []  # «[page] arr[pages] append» без правил — вся страница одним элементом
+    if section.target_kind == "arr" and "all" not in section.flags and any(k == "cycle" and v for _, k, v in section.lines) \
+            and any(k == "var" and v for _, k, v in section.lines):
+        # arr[x] с cycle и var = …Idx.Var…: массив строится поэлементно (по одному значению на шаг цикла, пустые остаются — важен порядок)
+        count = max(0, int(_lenient_float(ctx.eval(parse_expr(next(v for _, k, v in section.lines if k == "cycle" and v))))))
+        var_expr = next(v for _, k, v in section.lines if k == "var" and v)
+        rest = [ln for ln in section.lines if ln[1] not in ("cycle", "var")]
+        out_items: list[str] = []
+        old_idx = ctx.idx_var
+        for i in range(count):
+            ctx.idx_var = i
+            out_items.append(_apply_clean_lines(str(ctx.eval(parse_expr(var_expr))), rest, ctx))
+        ctx.idx_var = old_idx
+        return out_items
     is_arr = section.target_kind == "arr" and "all" in section.flags
     working = scope_text
     # Проверим явный var = ... в начале
@@ -1401,15 +1417,11 @@ class KitScriptRunner:
                 last_error = None
                 for cyc in range(cycle):  # cycle — сколько раз запросить адрес (Idx.Url = 0, 1, …), как в КИТе
                     ctx.idx_url = cyc
-                    url_val = ""
-                    for _, k, expr in sec.lines:
-                        if k == "url" and expr:
-                            url_val = str(ctx.eval(parse_expr(expr)))
-                    if not url_val:
+                    if not any(k in ("url", "page") and expr for _, k, expr in sec.lines):
                         break
                     try:
-                        provider_texts.append(self._fetch_resource(
-                            url_val, "GET", {}, None, 30.0, "utf-8", "default", settings["blacklist"]))
+                        # тот же разбор, что у обычного [url]: заголовки, "method"="POST", post data, cookie, time out, wait
+                        provider_texts.append(self._fetch_from_url_sec(sec, settings, ctx))
                     except Exception as exc:  # noqa: BLE001
                         last_error = exc
                         if cycle == 1:
