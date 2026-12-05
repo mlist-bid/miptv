@@ -1657,7 +1657,7 @@ class KitScriptRunner:
                 res = res[idx:] if idx != -1 else ""
             elif k in ("finish", "!finish") and expr:
                 needle = str(ctx.eval(parse_expr(expr)))
-                idx = res.find(needle)
+                idx = res.find(needle) if needle else -1  # пустое finish = «до конца»
                 if idx != -1:
                     res = res[:idx]
             elif k in ("finish min()", "!finish min()") and expr:
@@ -1678,7 +1678,7 @@ class KitScriptRunner:
             elif k in ("start()", "!start()", "start min()", "!start min()") and expr:
                 starts.extend(str(x) for x in ctx.eval(parse_expr(expr)))
             elif k in ("finish", "!finish") and expr:
-                finish = str(ctx.eval(parse_expr(expr)))
+                finish = str(ctx.eval(parse_expr(expr))) or None
             elif k == "cycle" and expr:
                 cycle = max(0, int(float(str(ctx.eval(parse_expr(expr))))))
         if cycle is not None and not starts:

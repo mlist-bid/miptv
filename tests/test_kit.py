@@ -1222,3 +1222,32 @@ def test_date_add_functions_are_lenient_about_trailing_text():
     ctx = _EvalContext({"t": "1796324400,"}, {}, None, None)
     out = ctx.eval(parse_expr('Date(Date.AddSeconds(Date.Parse("01.01.1970"), Var[t]), "dd.MM.yyyy")'))
     assert out == "03.12.2026"
+
+
+def test_empty_global_finish_means_until_end_of_page():
+    from datetime import datetime
+    from miptv.kit.dsl import KitScriptRunner
+    sched = """version="2.00"
+[settings]
+\tupdate one day
+[url]
+\turl = "https://b.test/p"
+[global]
+\tstart = "<main>"
+\tfinish = ""
+[container] all turn
+\tstart = "<li>"
+[container] var[time]
+\t!begin = "t="
+\t!end = ";"
+[time]
+\tresult = Date.Parse(Var[time], "HH:mm")
+[container] var[title]
+\t!begin = "n="
+\t!end = "."
+[title]
+\tresult = Var[title]
+"""
+    r = KitScriptRunner("b", {"schedule.ini": sched}, fetcher=lambda u, **k: "x<main><li>t=10:00;n=Alpha.<li>t=11:00;n=Beta.", tz_name="UTC")
+    items = r.run_schedule({"source_number": "1", "name": "x"}, days=1, now=datetime(2026, 12, 5, 8, 0))
+    assert [i.title for i in items] == ["Alpha", "Beta"]

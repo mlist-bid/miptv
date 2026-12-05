@@ -143,3 +143,7 @@
 ## 1.135 (05.12 ночь)
 - [x] После 1.134: 41 источник с ошибками → 39. Найдено: формат даты с 'T' в кавычках (programy-tv.cz), оборванный тег после remove xml tags (tv999.bg), число с запятой в Date.AddSeconds (ipko.com).
 - [ ] Нужны свежие скрипты из KIT оператора (сайт сменил вёрстку): teleboy.ch (в ответе нет {"subtitle": — другой порядок полей), myvideo.ge и playtv-bg (пустой ответ сайта по каналу), guidatv.sky.it (Euronews 801 пуст), silktv.ge (s_no_session), pinkx.eu (сайт закрыт для нашей страны), tv24.co.uk (пустой ответ, сайт режет сервер), tvplus.com.tr, tvmustra.hu, best4sport, zuragt.mn, m.tv.sms.cz.
+
+## 1.136 (05.12 день)
+- [x] После 1.135: tv999.bg, programy-tv.cz, ipko и др. исправились (39 → ~36 источников с ошибками, часть очереди ещё шла). Пустой finish в [global] (best4sport) исправлен.
+- Диагностика остатка (сайт, не код): vsetv.com — страница канала 1320 без заголовка (канал убран с сайта); tvmustra.hu — «на этот день нет данных»; pinkx.eu — закрыт для нашей страны; tv24.co.uk — пустой ответ; teleboy.ch — другой порядок полей; silktv.ge — s_no_session; playtv-bg, myvideo.ge, sky.it — по каналу пусто.
