@@ -338,6 +338,7 @@ async function packsListView() {
           await refresh();
         }),
         el('a', {href: '#epg/kit/' + p.id, className: 'button'}, 'Открыть'),
+        el('a', {href: '/kit/view/' + p.slug + '/', target: '_blank', rel: 'noopener', className: 'button', title: 'Публичная страница: каналы набора, что скачано и когда обновлено'}, 'Показать сайт'),
         action(p.errors_hidden ? 'Показать ошибки' : 'Скрыть ошибки', async () => {
           await api('/kit/packs/bulk', 'POST', {action: p.errors_hidden ? 'show_errors' : 'hide_errors', ids: [p.id]});
           tell(p.errors_hidden ? 'Ошибки набора снова показываются' : 'Ошибки набора скрыты (сбор идёт как раньше)');
@@ -560,6 +561,7 @@ async function packsListView() {
         el('a', {href: '#epg/kit/errors', className: 'button'}, 'Журнал общих ошибок'),
         el('a', {href: '#epg/kit/scripts', className: 'button'}, 'Скрипты сайтов'),
         action('Новая группа', newGroup),
+        el('a', {href: '/kit/view/', target: '_blank', rel: 'noopener', className: 'button'}, 'Сайт просмотра всех наборов'),
         action('Обновить', async () => { data = await api('/kit/packs'); paint(); })),
       bulkBar(),
       muted('Автоматический сбор телепрограммы с сайтов по скриптам KIT или готовых XMLTV и раздача файлов для Stalker-портала.'),

@@ -290,7 +290,7 @@ def create_app(root="/opt/miptv", services=None):
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
         preview_sources = " https: http:" if path in {"/admin", "/admin/", "/admin/player"} else ""
-        pictures = "'self' data: https: http:" if path.startswith("/epgx/view") else "'self' data:"
+        pictures = "'self' data: https: http:" if path.startswith(("/epgx/view", "/kit/view")) else "'self' data:"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; script-src 'self'; style-src 'self'; img-src " + pictures + "; "
             f"media-src 'self' blob:{preview_sources}; connect-src 'self'{preview_sources}; "

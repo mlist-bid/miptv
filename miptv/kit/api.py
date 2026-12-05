@@ -805,4 +805,7 @@ def kit_public_routes(services):
     def get_xml_gz(slug: str):
         return serve_file(slug, True)
 
+    from .view import view_routes
+    router.include_router(view_routes(services))
+
     return router

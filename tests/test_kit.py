@@ -1668,3 +1668,21 @@ def test_pack_card_ignores_interrupted_run(authorized, services):
     c = next(p for p in client.get("/api/admin/kit/packs").json()["packs"] if p["id"] == pack["id"])
     assert c["last_run"]["programmes"] == 25000 and c["last_run"]["channels"] == 100
     assert c["status"] == "ok"
+
+
+def test_kit_view_site_pages(authorized, services):
+    client, csrf = authorized
+    store = services.kit.store
+    pack = store.create_pack("Просмотр", slug="viewpack", tz="Europe/Paris")
+    src = store.create_source(pack["id"], "s", "xmltv", config={"url": "https://x"})
+    ch = store.upsert_channel(pack["id"], src["id"], "Канал А", source_number="a")
+    now = 1796600000.0
+    store.replace_channel_programmes(ch["id"], [{"start_utc": now, "stop_utc": now + 3600, "title": "Новости <b>", "description": "О чём"}], now=now)
+    r = client.get("/kit/view/")
+    assert r.status_code == 200 and "viewpack" in r.text and "Просмотр" in r.text
+    r = client.get("/kit/view/viewpack/")
+    assert r.status_code == 200 and "Канал А" in r.text and f"/kit/view/viewpack/{ch['id']}" in r.text
+    r = client.get(f"/kit/view/viewpack/{ch['id']}")
+    assert r.status_code == 200 and "Новости &lt;b&gt;" in r.text
+    assert client.get("/kit/view/nope/").status_code == 404
+    assert client.get("/kit/view/viewpack/999999").status_code == 404
