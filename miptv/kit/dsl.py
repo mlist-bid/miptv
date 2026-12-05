@@ -631,7 +631,7 @@ def parse_ini(text: str) -> list[IniSection]:
         if "=" in line:
             k, v = line.split("=", 1)
             raw_key = k.strip()
-            current.lines.append((raw_key, raw_key.lower(), v.strip()))
+            current.lines.append((raw_key, re.sub(r"\s+\(", "(", raw_key.lower()), v.strip()))
         else:
             current.lines.append((line, line.lower(), None))
     return sections
@@ -823,6 +823,13 @@ class _EvalContext:
                 return -1
             if target == "arr.new":
                 return [self.eval(a) for a in args]
+            if target == "page":  # Page[имя] — страница, скачанная блоком «[url] name[имя]»
+                a0 = args[0] if args else ("lit", "")
+                key = str(a0[1]) if a0[0] in ("ident", "lit") else str(self.eval(a0))
+                for k, v in self.vars.items():
+                    if k.lower() == "__page:" + key.lower():
+                        return v
+                return ""
             if target == "arr":
                 if len(args) == 1:
                     key = str(self.eval(args[0]))
@@ -1029,7 +1036,14 @@ def _run_var_block(section: IniSection, scope_text: str, ctx: _EvalContext) -> s
         begins = []
         end_expr = None
         clean_lines = []
+        repeat = 1
         for raw_k, k, v in lines[idx:]:
+            if k == "cycle" and v:  # cycle у блока массива — список повторяется N раз (недельные сетки: время одно на 7 дней)
+                try:
+                    repeat = max(1, int(float(str(ctx.eval(parse_expr(v))))))
+                except (ValueError, DslError):
+                    repeat = 1
+                continue
             if k in ("!begin", "begin") and end_expr is None and not clean_lines:
                 begins.append(str(ctx.eval(parse_expr(v))))
             elif k in ("!end", "end") and end_expr is None and not clean_lines:
@@ -1056,7 +1070,7 @@ def _run_var_block(section: IniSection, scope_text: str, ctx: _EvalContext) -> s
                 if piece:
                     items.append(piece)
                 cursor = eidx + len(end_expr)
-            return items
+            return items * repeat
 
     val = _apply_clean_lines(working, lines[idx:], ctx)
     if section.target_kind == "arr":
@@ -1068,6 +1082,17 @@ def _run_var_block(section: IniSection, scope_text: str, ctx: _EvalContext) -> s
                 sep = str(ctx.eval(parse_expr(expr))) or ","
         return [p.strip() for p in val.split(sep) if p.strip()]
     return val
+
+
+def lines_after(lines, key, expr):
+    """Строки блока, идущие после первой строки (key, expr) — нужно, чтобы понять, есть ли «remove to» после «remove from»."""
+    out, seen = [], False
+    for item in lines:
+        if seen:
+            out.append(item)
+        elif item[1] == key and item[2] == expr:
+            seen = True
+    return out
 
 
 def _apply_clean_lines(val: str, lines: list[tuple[str, str, str | None]], ctx: _EvalContext) -> str:
@@ -1111,6 +1136,41 @@ def _apply_clean_lines(val: str, lines: list[tuple[str, str, str | None]], ctx: 
                 if idx != -1 and (best is None or idx < best[0]):
                     best = (idx, len(cand))
             val = val[best[0] + best[1]:] if best is not None else ""
+            continue
+        if k in ("!end min()", "end min()"):
+            cands = [str(x) for x in ctx.eval(parse_expr(expr))]
+            pos = [val.find(c) for c in cands if c and val.find(c) != -1]
+            val = val[:min(pos)] if pos else ""
+            continue
+        if k in ("!begin max()", "begin max()"):  # из нескольких вариантов берём тот, что встретился позже всех
+            cands = [str(x) for x in ctx.eval(parse_expr(expr))]
+            hits = [(val.find(c), len(c)) for c in cands if c and val.find(c) != -1]
+            if hits:
+                at, ln = max(hits)
+                val = val[at + ln:]
+            else:
+                val = ""
+            continue
+        if k == "remove from":
+            pending_from = str(ctx.eval(parse_expr(expr)))
+            idx = val.find(pending_from) if pending_from else -1
+            nxt = next((kk for _, kk, _e in lines_after(lines, k, expr) if kk == "remove to"), None)
+            if idx != -1 and nxt is None:
+                val = val[:idx]
+            continue
+        if k == "remove to":
+            to_n = str(ctx.eval(parse_expr(expr)))
+            fr = next((str(ctx.eval(parse_expr(e))) for _, kk, e in lines if kk == "remove from" and e), "")
+            a = val.find(fr) if fr else 0
+            if a != -1:
+                b = val.find(to_n, a + len(fr)) if to_n else -1
+                if b != -1:
+                    val = val[:a] + val[b + len(to_n):]
+            continue
+        if k == "remove duplicate words":
+            w = str(ctx.eval(parse_expr(expr)))
+            if w:
+                val = re.sub("(?:" + re.escape(w) + ")+", w, val)
             continue
         m_end = re.fullmatch(r"!?end(?:\((\d+)\))?", k)
         if m_end:
@@ -1518,12 +1578,12 @@ class KitScriptRunner:
             post_data = ""
         return self._fetch_resource(url, method, headers, post_data, timeout, settings["charset"], cookie_jar, settings["blacklist"], wait_s)
 
-    def _run_url_pipeline(self, sections: list[IniSection], settings: dict, ctx: _EvalContext) -> list[tuple[str, _EvalContext]]:
+    def _run_url_pipeline(self, sections: list[IniSection], settings: dict, ctx: _EvalContext, prev_page: str = "") -> list[tuple[str, _EvalContext]]:
         url_indices = [i for i, s in enumerate(sections) if s.kind == "url"]
         if not url_indices:
             return [("", ctx)]
         pages = []
-        last_page = ""
+        last_page = prev_page
         skipped_404 = None
         for pos_idx, sec_i in enumerate(url_indices):
             sec = sections[sec_i]
@@ -1551,7 +1611,11 @@ class KitScriptRunner:
                         skipped_404 = exc
                         continue
                     raise
+                if not page_text and last_page and not any(k in ("url", "page") and expr for _, k, expr in sec.lines):
+                    page_text = last_page  # пустой [url] без адреса — работаем с уже скачанной страницей (как в КИТе)
                 last_page = page_text
+                if sec.target_name and sec.target_kind in ("name", "cookie"):
+                    uctx.vars["__page:" + sec.target_name] = page_text
                 # Выполняем [page] var[...] сразу после этого [url]
                 for sub in sections[sec_i + 1:next_url_i]:
                     if sub.kind == "page" and sub.target_kind in ("var", "arr") and sub.target_name:
@@ -1577,11 +1641,15 @@ class KitScriptRunner:
                 nth = int(m_st.group(1) or 1)
                 idx = _find_nth(res, needle, nth)
                 res = res[idx:] if idx != -1 else ""
-            elif k == "finish" and expr:
+            elif k in ("finish", "!finish") and expr:
                 needle = str(ctx.eval(parse_expr(expr)))
                 idx = res.find(needle)
                 if idx != -1:
                     res = res[:idx]
+            elif k in ("finish min()", "!finish min()") and expr:
+                pos = [res.find(str(x)) for x in ctx.eval(parse_expr(expr)) if str(x) and res.find(str(x)) != -1]
+                if pos:
+                    res = res[:min(pos)]
         return res
 
     def _iter_containers(self, sec: IniSection | None, text: str, ctx: _EvalContext) -> list[tuple[int, str]]:
@@ -1593,7 +1661,9 @@ class KitScriptRunner:
         for _, k, expr in sec.lines:
             if k in ("start", "!start") and expr:
                 starts.append(str(ctx.eval(parse_expr(expr))))
-            elif k == "finish" and expr:
+            elif k in ("start()", "!start()", "start min()", "!start min()") and expr:
+                starts.extend(str(x) for x in ctx.eval(parse_expr(expr)))
+            elif k in ("finish", "!finish") and expr:
                 finish = str(ctx.eval(parse_expr(expr)))
             elif k == "cycle" and expr:
                 cycle = max(0, int(float(str(ctx.eval(parse_expr(expr))))))
@@ -1672,7 +1742,8 @@ class KitScriptRunner:
             # Выполнить предваряющие [url] (до последнего) один раз
             last_url_idx = sections.index(url_secs[-1])
             pre_sections = sections[:last_url_idx]
-            self._run_url_pipeline(pre_sections, settings, base_ctx)
+            pre_pages = self._run_url_pipeline(pre_sections, settings, base_ctx)
+            prev_page = pre_pages[-1][0] if pre_pages else ""
             tail_sections = sections[last_url_idx:]
         else:
             tail_sections = sections
@@ -1693,7 +1764,7 @@ class KitScriptRunner:
                     m_dd = re.search(r"Data\.Day\([^)]*\)", uexpr, re.I)
                     if m_dd and str(dctx.eval(parse_expr(m_dd.group(0)))) == "":
                         continue
-            pages = self._run_url_pipeline(tail_sections, settings, dctx)
+            pages = self._run_url_pipeline(tail_sections, settings, dctx, prev_page if len(url_secs) > 1 else "")
             for page_text, pctx in pages:
                 if not page_text:
                     continue

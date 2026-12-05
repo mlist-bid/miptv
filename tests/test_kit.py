@@ -1113,3 +1113,98 @@ def test_dsl_extra_functions_addmilliseconds_notempty_round_tolower():
     assert ev('NotEmpty(Var[v], "x")') == "x"
     assert ev('Round(25 / 20, 0)') in (1, 1.0)
     assert ev('Str.Length(Var[v])') == 3
+
+
+def test_weekly_grid_script_empty_second_url_reuses_page_and_arr_cycle_repeats():
+    """traveltv.bg-подобный скрипт: пустой второй [url] работает с уже скачанной страницей, cycle у arr-блока повторяет список."""
+    from datetime import datetime
+    from miptv.kit.dsl import KitScriptRunner
+    sched = '''version="2.00"
+    [settings]
+    \tchar set = "utf-8"
+    \tupdate one day
+    [url]
+    \turl = "http://tv.test/programme/"
+    [page] arr[times] all
+    \tcycle = 7
+    \t!begin = "<tr class='datarow'>"
+    \t!end = "</tr>"
+    [page] arr[titles] all
+    \t!begin = "<tr class='datarow1'><td class=\\""
+    \t!end = "</tr>"
+    [url]
+    [container]
+    \tcycle = Arr.Length[times]
+    [container] var[time]
+    \tvar = Arr[times, Idx.Container]
+    \t!begin = "<th>"
+    \t!end = "</th>"
+    \ttrim spaces
+    [time]
+    \tresult = Date.Parse (Var[time], "H:mm")
+    [date]
+    \tresult = Date.StartWeek
+    [container] var[title]
+    \tvar = Arr[titles, Idx.Container]
+    \t!begin = "ws-item-title-1\\">"
+    \t!end = "</"
+    \tremove xml tags
+    \tdecode html
+    \tdecode escape
+    \ttrim spaces
+    \tremove duplicate spaces
+    [title]
+    \tresult = Var[title]
+    '''
+    rows_t = "".join("<tr class='datarow'><th>%d:00</th></tr>\n" % h for h in (8,14,22))
+    cols = ""
+    for d in range(7):
+        cols += "<tbody>" + "".join("<tr class='datarow1'><td class=\"ws-item-1 cat1\" ><div class=\"ws-item-title ws-item-title-1\">D%dT%d</div></td></tr>\n" % (d,h) for h in (8,14,22)) + "</tbody>"
+    page = "<table><tr class='topheader'><th></th></tr>" + rows_t + "</table>" + cols
+    r = KitScriptRunner("tb", {"schedule.ini": sched}, fetcher=lambda url, **kw: page, tz_name="UTC")
+    items = r.run_schedule({"source_number": "0", "name": "x"}, days=1, now=datetime(2026, 12, 5, 8, 0))
+    assert len(items) == 21
+    assert items[0].title == "D0T8" and items[3].title == "D1T8"
+    assert items[3].start_utc - items[0].start_utc == 86400
+
+
+def test_named_url_page_is_available_via_page_indexer():
+    """yes-ru.co.il: «[url] name[cook]» скачивает страницу, второй «[url] page = Page[cook]» отдаёт её же в разбор."""
+    from datetime import datetime
+    from miptv.kit.dsl import KitScriptRunner
+    sched = """version="2.00"
+[settings]
+\tupdate one day
+[url] name[cook]
+\turl = "https://y.test/guide"
+[page] var[..]
+\tvar = ""
+[url]
+\tpage = Page[cook]
+[container] all turn
+\tstart = "<li>"
+[container] var[time]
+\t!begin = "t="
+\t!end = ";"
+[time]
+\tresult = Date.Parse(Var[time], "HH:mm")
+[container] var[title]
+\t!begin = "n="
+\t!end = "."
+[title]
+\tresult = Var[title]
+"""
+    r = KitScriptRunner("y", {"schedule.ini": sched}, fetcher=lambda url, **kw: "<li>t=10:00;n=Alpha.<li>t=12:30;n=Beta.", tz_name="UTC")
+    items = r.run_schedule({"source_number": "1", "name": "x"}, days=1, now=datetime(2026, 12, 5, 8, 0))
+    assert [i.title for i in items] == ["Alpha", "Beta"]
+
+
+def test_dsl_end_min_begin_max_remove_from_to_and_start_array():
+    from miptv.kit.dsl import _apply_clean_lines, _EvalContext, parse_expr, _split_containers  # noqa: F401
+    ctx = _EvalContext({}, {}, None, None)
+    L = lambda *a: [(k, k.lower(), v) for k, v in a]  # noqa: E731
+    assert _apply_clean_lines("Title<br>x</div>y", L(("!end min()", 'Arr.New["</div>", "<br>"]')), ctx) == "Title"
+    assert _apply_clean_lines("a=1;b=2", L(("!begin max()", 'Arr.New["a=", "b="]')), ctx) == "2"
+    assert _apply_clean_lines("DR1 (HD) tv", L(("remove from", '"("'), ("remove to", '")"')), ctx) == "DR1  tv"
+    assert _apply_clean_lines("DR1 (HD)", L(("remove from", '"("')), ctx) == "DR1 "
+    assert _apply_clean_lines("a  b   c", L(("remove duplicate words", '" "')), ctx) == "a b c"

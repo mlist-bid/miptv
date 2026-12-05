@@ -2,6 +2,10 @@ import {card, el} from './common.js';
 
 // Новости панели: что менялось в каждой версии. Новая версия — новая запись СВЕРХУ (тест следит, чтобы версия совпадала с miptv/__init__.py).
 export const CHANGELOG = [
+  {version: '1.134', date: '2026-12-05',
+    fixed: [
+      'Скрипты KIT: главная причина «сайт ответил, но передач не нашлось» у многих зарубежных источников. Пустой второй [url] теперь работает с уже скачанной страницей (как в КИТе), cycle у блока массива повторяет список (недельные сетки, например tv.traveltv.bg), Page[имя] отдаёт страницу, скачанную блоком «[url] name[имя]» (yes-ru.co.il).',
+      'Скрипты KIT: добавлены end min / begin max / start() / finish min, remove from … remove to, remove duplicate words (BOSNIA tvprofil, poverkhnost.tv, go3.tv, programma-peredach, allente и др.).']},
   {version: '1.133', date: '2026-12-05',
     fixed: [
       'Скрипты KIT, которые у нас давали «0 передач», хотя у оператора в KIT всё собирается: добавлены функции, которых не было — Date.AddMilliseconds (sportklub и др.), NotEmpty (a1.si), Round, Fraction, ToLower, Str.Length, Date.AddYears, Date.Month, ToRating, Date.MinValue.',

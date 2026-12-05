@@ -135,3 +135,7 @@
 - [x] Причина (общая): интерпретатор DSL не знал ряда функций KIT → скрипт молча давал 0 передач. Добавлены: Date.AddMilliseconds, NotEmpty, Round, Fraction, ToLower/ToUpper, Str.Length, Date.AddYears, Date.Month, ToRating, Date.MinValue; Week.Current; пропуск 404 прошедших сегментов (telenet.tv).
 - [x] Проверочное поле probe в POST /kit/providers/{key}/test (кусок ответа сайта вокруг строки).
 - [ ] После установки 1.133 проверить serially: sportklub(UTC), a1.si, telenet.tv, fe.otv.kg, teliatv.ee (таймаут), allente.fi/no/se, filmweb.pl, magticom.ge, tvhebdo.com, meuguia-tv, magentatv.at. Не поддержано пока: Cookie.New, Get(), Date.New, Header[], idx.var, New[] (iltapulu.fi, flixed.io, tvguide.com, programme-tv, beinsports.com.tr, mobiletv.kg, sky.de).
+
+## 1.134 (05.12 ночь)
+- [x] Живая проверка 1.133: sportklub, teliatv.ee, allente.no исправились. Остальные layout-источники давали 0 из-за DSL: пустой второй [url] (страница не передавалась из первого), cycle у [page] arr … all игнорировался, Page[имя], end min/begin max/start()/finish min/remove from-to/remove duplicate words.
+- [ ] После установки 1.134 перезапустить источники с ошибками серийно и разобрать остаток; не лечится кодом: tv-programa-bg (нет dates.txt), sweet.tv, digisport.ro, 401 (sbb/telemach/nova.gr/magentatv), fasttv.am, sites с 404/500.
