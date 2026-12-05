@@ -1571,3 +1571,24 @@ def test_multi_pass_script_and_global_var_read_before_narrowing():
     items = KitScriptRunner("t", {"schedule.ini": script}, fetcher=F()).run_schedule(channel={"number": "1", "name": "c", "region": "1"}, days=1)
     assert [p.title for p in items] == ["A", "B"]
     assert items[1].start_utc - items[0].start_utc > 23 * 3600
+
+
+def test_later_day_404_is_skipped_when_earlier_days_collected():
+    from miptv.kit.dsl import KitScriptRunner
+    script = 'version="2.00"\n[settings]\n\tupdate all days\n[url]\n\turl = "https://x.test/" + Date(Date.Current, "dd-MM-yyyy")\n[container] all turn\n\tstart = "<p>"\n[container] var[time]\n\t!begin = "<b>"\n\t!end = "</b>"\n[container] var[title]\n\t!begin = "</b>"\n\t!end = "</p>"\n[time]\n\tresult = Date.Parse(Var[time], "HH:mm")\n\tutc\n[title]\n\tresult = Var[title]\n'
+
+    class F:
+        clients: dict = {}
+        n = 0
+
+        def fetch(self, url, **kw):
+            F.n += 1
+            if F.n > 1:
+                raise RuntimeError("HTTP 404 " + url)
+            return "<p><b>10:00</b>A</p>"
+
+        def close(self):
+            pass
+
+    items = KitScriptRunner("t", {"schedule.ini": script}, fetcher=F()).run_schedule(channel={"number": "1", "name": "c", "region": "1"}, days=3)
+    assert [p.title for p in items] == ["A"]

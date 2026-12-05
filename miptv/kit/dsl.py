@@ -1916,7 +1916,13 @@ class KitScriptRunner:
                     m_dd = re.search(r"Data\.Day\([^)]*\)", uexpr, re.I)
                     if m_dd and str(dctx.eval(parse_expr(m_dd.group(0)))) == "":
                         continue
-            pages = self._run_url_pipeline(tail_sections, settings, dctx, prev_page if len(url_secs) > 1 else "")
+            try:
+                pages = self._run_url_pipeline(tail_sections, settings, dctx, prev_page if len(url_secs) > 1 else "")
+            except Exception as exc:  # noqa: BLE001
+                # Дальние дни сайт ещё не опубликовал (404): если ближние дни уже собраны — это не ошибка источника (как в KIT).
+                if day_offset > 0 and programmes and "404" in str(exc):
+                    continue
+                raise
             for page_text, pctx in pages:
                 if not page_text:
                     continue
