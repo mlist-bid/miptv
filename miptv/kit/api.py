@@ -202,6 +202,7 @@ class ChannelUpdate(BaseModel):
     category: str | None = Field(default=None, max_length=80)
     icon_url: str | None = Field(default=None, max_length=500)
     is_new: bool | None = None
+    position: int | None = Field(default=None, ge=0, le=100000)
 
 
 class BulkChannels(BaseModel):

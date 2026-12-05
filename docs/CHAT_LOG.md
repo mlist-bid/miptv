@@ -202,3 +202,6 @@
 
 ## 1.148 (05.12 ночь)
 - [x] XMLTV config.only {id: название}. «Телерама-2» = xmltvfr.fr (xmltv_fr.xml.gz), 22 из 25 каналов telerama; нет TLC France, E!, TVE Internacional.
+
+## 1.149 (05.12 ночь)
+- [x] PATCH /kit/channels/{id} принимает position. Телерама-2: категория telerama и значки скопированы с оригинала, порядок выставляется после установки.

@@ -1614,3 +1614,11 @@ def test_xmltv_only_filter_takes_listed_channels_with_our_names(tmp_path):
     assert (ch, pr, err) == (1, 1, [])
     names = [r["name"] for r in store.all("SELECT name FROM channels WHERE pack_id=?", (pack["id"],))]
     assert names == ["Наше имя"]
+
+
+def test_channel_position_can_be_patched(tmp_path):
+    store = KitStore(tmp_path / "epgkit.db")
+    pack = store.create_pack("Тест", slug="pospack", tz="Europe/Paris", schedule_hours="9")
+    src = store.create_source(pack["id"], "s", "xmltv", config={"url": "https://x"})
+    ch = store.upsert_channel(pack["id"], src["id"], "A", source_number="a", position=5)
+    assert store.update_channel(ch["id"], position=277)["position"] == 277
