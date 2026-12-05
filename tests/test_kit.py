@@ -1622,3 +1622,20 @@ def test_channel_position_can_be_patched(tmp_path):
     src = store.create_source(pack["id"], "s", "xmltv", config={"url": "https://x"})
     ch = store.upsert_channel(pack["id"], src["id"], "A", source_number="a", position=5)
     assert store.update_channel(ch["id"], position=277)["position"] == 277
+
+
+def test_pack_card_errors_not_red_when_source_hidden_after_run(authorized, services):
+    client, csrf = authorized
+    store = services.kit.store
+    pack = store.create_pack("Скрытые", slug="hiddenpack")
+    src = store.create_source(pack["id"], name="Старый", kind="xmltv", config={"url": "http://old.example/epg.xml"})
+    run_id = store.one("SELECT COALESCE(MAX(id),0)+1 AS n FROM runs")["n"]
+    with store.write() as db:
+        db.execute("INSERT INTO runs(id,pack_id,started_at,finished_at,ok,channels,programmes,errors_json) VALUES(?,?,?,?,?,?,?,?)",
+                   (run_id, pack["id"], 1.0, 2.0, 0, 3, 5, json.dumps([{"source": "Старый", "error": "нет сети"}])))
+    def card():
+        return next(p for p in client.get("/api/admin/kit/packs").json()["packs"] if p["id"] == pack["id"])
+    assert card()["last_run"]["errors"] == 1
+    store.update_source(src["id"], hide_errors=True)
+    c = card()
+    assert c["last_run"]["errors"] == 0 and c["last_run"]["hidden_errors"] == 1

@@ -348,7 +348,8 @@ def kit_router(services, require):
             p["file"] = _pack_file_info(kit, cfg, request, p)
             done = [r for r in store.list_runs(pack_id=p["id"], limit=3) if r.get("finished_at") is not None]
             r = done[0] if done else None
-            shown = [e for e in (r.get("errors") or []) if not e.get("muted")] if r else []
+            hidden_src = {x["name"] for x in store.list_sources(p["id"]) if x.get("hide_errors")}  # источник скрыт уже после сбора — его ошибки тоже не красные
+            shown = [e for e in (r.get("errors") or []) if not e.get("muted") and e.get("source") not in hidden_src] if r else []
             hidden = len((r.get("errors") or [])) - len(shown) if r else 0
             p["last_run"] = {
                 "at": r["finished_at"], "scope": r.get("source_name") or "весь набор", "channels": r["channels"],
