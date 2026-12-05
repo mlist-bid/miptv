@@ -233,16 +233,29 @@ def speed_test(down_seconds=6, up_seconds=4, streams=4):
     import httpx
     from concurrent.futures import ThreadPoolExecutor
 
+    sources = ["https://speed.cloudflare.com/__down?bytes=25000000", "https://proof.ovh.net/files/100Mb.dat",
+               "http://speedtest.tele2.net/100MB.zip"]
+    errors = []
+
     def down_one(deadline):
         got = 0
-        try:
-            with httpx.stream("GET", "https://speed.cloudflare.com/__down?bytes=200000000", timeout=15, follow_redirects=True) as r:
-                for chunk in r.iter_bytes(65536):
-                    got += len(chunk)
-                    if monotonic() > deadline:
+        while monotonic() < deadline:
+            moved = 0
+            for url in sources:
+                try:
+                    with httpx.stream("GET", url, timeout=15, follow_redirects=True) as r:
+                        r.raise_for_status()
+                        for chunk in r.iter_bytes(65536):
+                            moved += len(chunk)
+                            if monotonic() > deadline:
+                                break
+                    if moved:
                         break
-        except Exception:  # noqa: BLE001
-            pass
+                except Exception as exc:  # noqa: BLE001
+                    errors.append(f"{url.split('/')[2]}: {str(exc)[:80]}")
+            got += moved
+            if not moved:
+                break
         return got
 
     def up_one(deadline):
@@ -262,6 +275,8 @@ def speed_test(down_seconds=6, up_seconds=4, streams=4):
     with ThreadPoolExecutor(streams) as pool:
         total = sum(pool.map(down_one, [start + down_seconds] * streams))
     result["down_mbit"] = round(total * 8 / max(monotonic() - start, 0.1) / 1e6, 1)
+    if total == 0:
+        result["down_error"] = "; ".join(dict.fromkeys(errors))[:300] or "нет ответа"
     start = monotonic()
     with ThreadPoolExecutor(streams) as pool:
         total = sum(pool.map(up_one, [start + up_seconds] * streams))

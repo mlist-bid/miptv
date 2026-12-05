@@ -1388,6 +1388,8 @@ def admin_routes(services):
     @api.post("/system/speed/test")
     def speed_run():
         result = speed_test()
+        if result["down_mbit"] <= 0:
+            raise HTTPException(502, "Скачивание не измерилось: " + result.get("down_error", "нет ответа"))
         cfg.update({"NET_DOWN_MBIT": str(result["down_mbit"]), "NET_UP_MBIT": str(result["up_mbit"]), "NET_TEST_AT": str(result["at"])})
         return speed_info()
 
