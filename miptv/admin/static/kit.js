@@ -317,7 +317,7 @@ async function packsListView() {
         freshnessBadge(p),
         lr ? el('div', {className: lr.errors ? 'bad' : 'ok'},
           `Обновлено: ${lr.scope} · каналов ${num(lr.channels)}, передач ${num(lr.programmes)}` + (lr.errors ? `, ошибок ${lr.errors}` : ', без ошибок')) : null,
-        lr?.hidden_errors ? el('div', {className: 'muted'}, 'Скрытых ошибок источников: ' + lr.hidden_errors) : null,
+        lr?.hidden_errors ? el('div', {className: 'warn'}, '⚠ Известные проблемы (скрыты из красного): ' + lr.hidden_errors) : null,
         el('div', {className: 'bar'},
           p.new_channels ? el('span', {className: 'badge kit-chip new'}, 'NEW на сайтах: ' + p.new_channels) : null,
           !p.running && !p.errors_hidden && (p.last_build_ok === 0 || lr?.errors) ? action('Причина ошибки', () => showReason(p)) : null)),
@@ -773,7 +773,7 @@ async function packDetailView(packId, initialTab = 'guide') {
       const ok = s.last_ok === 1;
       const bad = s.last_ok === 0;
       const statusEl = !s.enabled ? el('span', {className: 'muted'}, 'выключен')
-        : bad && s.hide_errors ? el('span', {className: 'muted'}, 'ошибки скрыты')
+        : bad && s.hide_errors ? el('span', {className: 'warn'}, '⚠ известная проблема')
         : ok ? el('span', {className: 'ok'}, '✓ работает')
           : bad ? el('span', {className: 'bad'}, '✗ ошибка')
             : el('span', {className: 'muted'}, 'ещё не запускался');
@@ -1381,6 +1381,8 @@ async function errorsView() {
       const n = k === 'all' ? allSources().length : (counts[k] || 0);
       return n || k === 'all' ? action((k === 'all' ? 'Все' : KINDS[k]) + ' (' + n + ')', () => { filter = k; paint(); }) : null;
     }));
+    const nHidden = allSources().filter(s => s.hidden).length;
+    const legend = card(el('p', {}, el('span', {className: 'bad'}, 'Красные: ' + (allSources().length - nHidden)), ' · ', el('span', {className: 'warn'}, '⚠ Жёлтые (известные проблемы, скрыты из красного, на них стоит обратить внимание позже): ' + nHidden)));
     const blocks = d.packs.map(p => {
       const rows = p.sources.filter(s => filter === 'all' || s.category === filter);
       if (filter !== 'all' && !rows.length) return null;
@@ -1388,8 +1390,8 @@ async function errorsView() {
         el('h2', {}, el('a', {href: '#epg/kit/' + p.pack_id + '/sources'}, p.pack), p.enabled ? '' : ' (выключен)'),
         rows.length ? table(['', 'Источник', 'Что не так', 'Что делать', 'Каналов', 'Последняя попытка', ''], rows.map(s => [
           el('input', {type: 'checkbox', checked: picked.has(s.id), onchange: e => { e.target.checked ? picked.add(s.id) : picked.delete(s.id); paintSel(); }}),
-          s.name + (s.hidden ? ' · ошибки скрыты' : '') + (s.enabled ? '' : ' · отключён'),
-          el('div', {}, el('span', {className: 'kit-errtag ' + s.category}, s.label), el('div', {className: 'muted'}, s.browser ? 'нужен браузер (Chromium) — на сервере не работает' : s.error)),
+          el('span', {className: s.hidden ? 'warn' : ''}, (s.hidden ? '⚠ ' : '') + s.name + (s.hidden ? ' · известная проблема (скрыта из красного)' : '') + (s.enabled ? '' : ' · отключён')),
+          el('div', {}, el('span', {className: 'kit-errtag ' + s.category}, s.label), el('div', {className: s.hidden ? 'warn' : 'muted'}, s.browser ? 'нужен браузер (Chromium) — на сервере не работает' : s.error)),
           s.advice,
           s.channels, s.last_run_at ? stamp(s.last_run_at) : '—',
           bar(
@@ -1413,7 +1415,7 @@ async function errorsView() {
         action('Скрыть ошибки навсегда', () => bulk('hide_errors', 'Ошибки скрыты', 'Скрыть ошибки у {n} отмеченных источников? Они перестанут попадать в красное и в журнал (источник остаётся в наборе).')),
         action('Удалить отмеченные насовсем', () => bulk('delete', 'Удалено', 'Удалить {n} отмеченных источников вместе с их каналами в наборах? Новый импорт KIT их не вернёт.'))),
       selBox);
-    holder.replaceChildren(tools, ...(blocks.length ? blocks : [card(el('p', {className: 'empty'}, 'Ошибок нет — всё собирается.'))]), ...(removed ? [removed] : []));
+    holder.replaceChildren(tools, legend, ...(blocks.length ? blocks : [card(el('p', {className: 'empty'}, 'Ошибок нет — всё собирается.'))]), ...(removed ? [removed] : []));
     paintSel();
   }
   paint();
