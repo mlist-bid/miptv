@@ -1208,3 +1208,17 @@ def test_dsl_end_min_begin_max_remove_from_to_and_start_array():
     assert _apply_clean_lines("DR1 (HD) tv", L(("remove from", '"("'), ("remove to", '")"')), ctx) == "DR1  tv"
     assert _apply_clean_lines("DR1 (HD)", L(("remove from", '"("')), ctx) == "DR1 "
     assert _apply_clean_lines("a  b   c", L(("remove duplicate words", '" "')), ctx) == "a b c"
+
+
+def test_date_format_with_quoted_literal_and_trailing_unclosed_tag():
+    from miptv.kit.dsl import _parse_dotnet_date, _apply_clean_lines, _EvalContext
+    assert _parse_dotnet_date("2026-12-05T05:00:00", "yyyy-MM-dd'T'HH:mm:ss", "ru").hour == 5
+    ctx = _EvalContext({}, {}, None, None)
+    assert _apply_clean_lines("00:00 <div", [("remove xml tags", "remove xml tags", None)], ctx) == "00:00 "
+
+
+def test_date_add_functions_are_lenient_about_trailing_text():
+    from miptv.kit.dsl import _EvalContext, parse_expr
+    ctx = _EvalContext({"t": "1796324400,"}, {}, None, None)
+    out = ctx.eval(parse_expr('Date(Date.AddSeconds(Date.Parse("01.01.1970"), Var[t]), "dd.MM.yyyy")'))
+    assert out == "03.12.2026"

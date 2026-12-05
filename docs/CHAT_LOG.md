@@ -139,3 +139,7 @@
 ## 1.134 (05.12 ночь)
 - [x] Живая проверка 1.133: sportklub, teliatv.ee, allente.no исправились. Остальные layout-источники давали 0 из-за DSL: пустой второй [url] (страница не передавалась из первого), cycle у [page] arr … all игнорировался, Page[имя], end min/begin max/start()/finish min/remove from-to/remove duplicate words.
 - [ ] После установки 1.134 перезапустить источники с ошибками серийно и разобрать остаток; не лечится кодом: tv-programa-bg (нет dates.txt), sweet.tv, digisport.ro, 401 (sbb/telemach/nova.gr/magentatv), fasttv.am, sites с 404/500.
+
+## 1.135 (05.12 ночь)
+- [x] После 1.134: 41 источник с ошибками → 39. Найдено: формат даты с 'T' в кавычках (programy-tv.cz), оборванный тег после remove xml tags (tv999.bg), число с запятой в Date.AddSeconds (ipko.com).
+- [ ] Нужны свежие скрипты из KIT оператора (сайт сменил вёрстку): teleboy.ch (в ответе нет {"subtitle": — другой порядок полей), myvideo.ge и playtv-bg (пустой ответ сайта по каналу), guidatv.sky.it (Euronews 801 пуст), silktv.ge (s_no_session), pinkx.eu (сайт закрыт для нашей страны), tv24.co.uk (пустой ответ, сайт режет сервер), tvplus.com.tr, tvmustra.hu, best4sport, zuragt.mn, m.tv.sms.cz.

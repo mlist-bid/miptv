@@ -489,6 +489,14 @@ def _format_dotnet_date(dt: datetime, fmt: str = "dd.MM.yyyy HH:mm:ss", lang: st
     return _FMT_TOKEN_RE.sub(repl, fmt)
 
 
+def _lenient_float(raw) -> float:
+    """Число из строки как в КИТе: «1796324400,» или «5 мин» → берём ведущее число, пусто → 0."""
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    m = re.match(r"\s*([+-]?\d+(?:[.,]\d+)?)", str(raw))
+    return float(m.group(1).replace(",", ".")) if m else 0.0
+
+
 def _parse_dotnet_date(text: str, fmt: str, lang: str = "ru", ref_dt: datetime | None = None) -> datetime:
     text = (text or "").strip()
     if not text:
@@ -503,6 +511,12 @@ def _parse_dotnet_date(text: str, fmt: str, lang: str = "ru", ref_dt: datetime |
     groups = []
     pos = 0
     while pos < len(fmt):
+        if fmt[pos] == "'":  # 'T' — текст в одинарных кавычках берётся как есть (.NET)
+            close = fmt.find("'", pos + 1)
+            if close != -1:
+                parts.append(re.escape(fmt[pos + 1:close]))
+                pos = close + 1
+                continue
         m = _FMT_TOKEN_RE.match(fmt, pos)
         if m:
             tok = m.group(0)
@@ -874,7 +888,7 @@ class _EvalContext:
                 try:
                     return int(v)
                 except ValueError:
-                    return int(float(v)) if v else 0
+                    return int(_lenient_float(v))
             if fn in ("date.totalmilliseconds", "date.totalseconds", "date.totalminutes", "date.totalhours", "date.totaldays"):
                 a, b = self.eval(args[0]), self.eval(args[1])
                 secs = (a - b).total_seconds()
@@ -882,23 +896,22 @@ class _EvalContext:
                        "date.totalhours": 3600, "date.totaldays": 86400}[fn]
                 return secs / div
             if fn in ("date.addminutes", "addminutes"):
-                return self.eval(args[0]) + timedelta(minutes=float(str(self.eval(args[1])) or 0))
+                return self.eval(args[0]) + timedelta(minutes=_lenient_float(self.eval(args[1])))
             if fn in ("date.adddays", "adddays"):
                 dt = self.eval(args[0])
-                n = int(float(str(self.eval(args[1])) or 0))
+                n = int(_lenient_float(self.eval(args[1])))
                 return dt + timedelta(days=n)
             if fn in ("date.addhours", "addhours"):
                 dt = self.eval(args[0])
-                raw = str(self.eval(args[1])).strip()
-                n = float(raw) if raw else 0.0
+                n = _lenient_float(self.eval(args[1]))
                 return dt + timedelta(hours=n)
             if fn in ("date.addseconds", "addseconds"):
                 dt = self.eval(args[0])
-                n = float(str(self.eval(args[1])).strip() or 0)
+                n = _lenient_float(self.eval(args[1]))
                 return dt + timedelta(seconds=n)
             if fn in ("date.addmilliseconds", "addmilliseconds"):
                 dt = self.eval(args[0])
-                n = float(str(self.eval(args[1])).strip() or 0)
+                n = _lenient_float(self.eval(args[1]))
                 return dt + timedelta(milliseconds=n)
             if fn in ("date.addyears", "addyears"):
                 dt = self.eval(args[0])
@@ -1207,6 +1220,7 @@ def _apply_clean_lines(val: str, lines: list[tuple[str, str, str | None]], ctx: 
             continue
         if k == "remove xml tags":
             val = re.sub(r"<[^>]+>", "", val)
+            val = re.sub(r"<[^<>]*$", "", val)  # оборванный в конце тег («00:00 <div») тоже убираем
             if ">" in val and ("<" not in val or val.find(">") < val.find("<")):
                 val = re.sub(r"^[^<>\n]{0,80}>", "", val)
             continue
