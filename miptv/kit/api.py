@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from ..config import SLUG
 from ..viewers import base_url
 from .errtext import pack_status
-from .stalker_match import detect_prefix, match_channels
+from .stalker_match import detect_prefix, detect_prefix_by_pc, load_pc_guide, match_channels, match_pc, pick_pc_file
 from .store import resolve_zone
 
 
@@ -630,8 +630,23 @@ def kit_router(services, require):
         found, extra = match_channels(channels, snap["channels"], prefix)
         store.save_stalker_match(pack["id"], prefix, channels, found, extra)
         info = store.get_stalker_pack(pack["id"])
+        pc = pc_refresh_pack(pack, channels, snap, (prefix or "").strip())
         return {"pack": pack["title"], "prefix": prefix, "total": info["total"], "found": info["found"],
-                "missing": info["missing"], "extra": len(info["extra"])}
+                "missing": info["missing"], "extra": len(info["extra"]), "pc": pc}
+
+    def pc_refresh_pack(pack: dict, channels: list[dict], snap: dict, prefix: str) -> dict:
+        """Сопоставление с TV Guide ПК: файл ПК подбирается по названиям, префикс — по числам (id) из файла."""
+        guide = load_pc_guide()
+        key, hit = pick_pc_file([c["name"] for c in channels], guide)
+        if not key:
+            store.save_pc_match(pack["id"], "", prefix, channels, [{"channel_id": c["id"], "pc_id": "", "pc_name": "", "xmltv_id": "", "stalker": None} for c in channels], 0)
+            return {"file": "", "in_pc": 0, "in_stalker": 0}
+        pc_channels = guide[key]
+        by_pc = (pack.get("stalker_prefix") or "").strip() or detect_prefix_by_pc({c[0] for c in pc_channels}, snap["channels"], snap["prefixes"]) or prefix
+        rows = match_pc(channels, pc_channels, snap["channels"], by_pc)
+        store.save_pc_match(pack["id"], key, by_pc, channels, rows, len(pc_channels))
+        info = store.get_pc_pack(pack["id"])
+        return {"file": f"mip_{key}.xml", "prefix": by_pc, "in_pc": info["in_pc"], "in_stalker": info["in_stalker"], "total": info["total"]}
 
     @router.post("/packs/{pack_id}/stalker/refresh")
     def stalker_refresh(pack_id: int, body: dict | None = Body(default=None)):

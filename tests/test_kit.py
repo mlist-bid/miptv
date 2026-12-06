@@ -1811,3 +1811,28 @@ def test_xmltv_fill_existing_without_channels_creates_them(services):
     finally:
         c.PoliteFetcher = orig
     assert res["channels"] == 1 and len(store.list_channels(pack["id"])) == 1
+
+
+def test_pc_guide_match(authorized, services, monkeypatch):
+    from miptv.kit.stalker_match import detect_prefix_by_pc, load_pc_guide, match_pc, pick_pc_file
+    guide = load_pc_guide()
+    assert len(guide.get("armenia", [])) == 3 and guide["armenia"][0][0] == "12"
+    key, hit = pick_pc_file(["Общественное телевидение Армении", "Международный канал Первого"], guide)
+    assert key == "armenia" and hit == 2
+    rows = [{"id": 7, "number": 9, "name": "H1 [am]", "xmltv_id": "armenia_12", "status": 1}]
+    assert detect_prefix_by_pc({"12", "13"}, rows, ["armenia_", "x_"]) == "armenia_"
+    out = match_pc([{"id": 1, "name": "Общественное телевидение Армении"}, {"id": 2, "name": "Нет"}], guide["armenia"], rows, "armenia_")
+    assert out[0]["xmltv_id"] == "armenia_12" and out[0]["stalker"]["id"] == 7 and out[1]["pc_id"] == ""
+    client, csrf = authorized
+    store = services.kit.store
+    pack = store.create_pack("Армения-тест", slug="am-test")
+    src = store.create_source(pack["id"], "s", "xmltv", config={"url": "https://x"})
+    store.upsert_channel(pack["id"], src["id"], "Общественное телевидение Армении", source_number="1")
+    store.upsert_channel(pack["id"], src["id"], "Международный канал Первого", source_number="2")
+    snap = {"prefixes": ["armenia_"], "channels": rows}
+    monkeypatch.setattr(services.stalker, 'epg_channels', lambda force=False: snap, raising=False)
+    monkeypatch.setattr(type(services.stalker), 'configured', property(lambda self: True))
+    r = client.post(f"/api/admin/kit/packs/{pack['id']}/stalker/refresh", headers=csrf, json={})
+    assert r.status_code == 200 and r.json()["pc"]["in_pc"] == 2 and r.json()["pc"]["in_stalker"] == 1, r.text
+    page = client.get("/kit/view/am-test/").text
+    assert "Сопоставление с TV Guide ПК" in page and "armenia_12" in page and "mip_armenia.xml" in page and "в Stalker такого ID нет" in page

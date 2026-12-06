@@ -147,6 +147,25 @@ def _stalker_cell(info, matches) -> str:
     return "".join(out)
 
 
+def _pc_cell(info, matches) -> str:
+    """Ячейка «Сопоставление с TV Guide ПК»: ID канала в файле ПК → ID в Stalker (мелким шрифтом)."""
+    if not info:
+        return "<span class=dim>не сверялось</span>"
+    if not info.get("pc_key"):
+        return "<span class=dim>файл ПК не найден</span>"
+    if not matches or not matches[0].get("pc_id"):
+        return "<span style='color:#ff8a8a'>нет в TV Guide ПК</span>"
+    out = []
+    for m in matches:
+        if m.get("itv_id") is not None:
+            name = re.sub(r"<[^>]+>", "", m.get("st_name") or "")
+            off = " (выключен)" if m.get("status") == 0 else ""
+            out.append(f"<code>{html.escape(m['xmltv_id'])}</code> <span class=dim>ПК {html.escape(m['pc_id'])} · Stalker №{m.get('number') or '—'} «{html.escape(name)}»{off}</span>")
+        else:
+            out.append(f"<code>{html.escape(m['xmltv_id'] or '—')}</code> <span style='color:#f0c36b'>есть на ПК (id {html.escape(m['pc_id'])}), в Stalker такого ID нет</span>")
+    return "<div class=pc>" + "<br>".join(out) + "</div>"
+
+
 def _runbox(run: str, state: str, stop: str, label: str = "⟳ Обновить", resume: bool = False, hint: str = "") -> str:
     """Кнопка обновления с процентом и «Стоп»; работает через API панели (нужен вход в /admin/ в этом браузере)."""
     return (f"<span class='runbox adm' data-run='{html.escape(run)}' data-state='{html.escape(state)}' data-stop='{html.escape(stop)}'"
@@ -155,7 +174,7 @@ def _runbox(run: str, state: str, stop: str, label: str = "⟳ Обновить"
             "<progress max=100 value=0 hidden></progress><span class='st dim'></span></span>")
 
 
-EXTRA_CSS = ("<style>.mini{padding:3px 9px;font-size:12px}progress{width:110px;height:10px;vertical-align:middle}"
+EXTRA_CSS = ("<style>.pc{font-size:11px;line-height:1.35;max-width:260px}.pc code{font-size:11px}.mini{padding:3px 9px;font-size:12px}progress{width:110px;height:10px;vertical-align:middle}"
              ".runbox{white-space:nowrap}.ign{font-size:12px}</style>")
 
 
@@ -228,6 +247,8 @@ def view_routes(services) -> APIRouter:
             total = sum(c["programmes_count"] or 0 for c in channels)
         sinfo = store.get_stalker_pack(pack["id"])
         smatch = store.stalker_matches(pack["id"])
+        pinfo = store.get_pc_pack(pack["id"])
+        pmatch = store.pc_matches(pack["id"])
         if st == "missing" and sinfo:
             channels = [c for c in channels if c["id"] not in smatch]
         elif st == "found":
@@ -266,6 +287,7 @@ def view_routes(services) -> APIRouter:
                 f"<td><a href='/kit/view/{html.escape(slug)}/{c['id']}'>{html.escape(c['name'])}</a>{mark}"
                 f"<div class=dim><a href='?src={c['source_id']}'>{html.escape(c['source_name'] or '')}</a></div></td>"
                 f"<td><code>{oid}</code></td><td>{_stalker_cell(sinfo, smatch.get(c['id']))}</td>"
+                f"<td>{_pc_cell(pinfo, pmatch.get(c['id']))}</td>"
                 f"<td class=dim>{html.escape(str(c.get('source_number') or '—'))}</td>"
                 f"<td class=dim>{html.escape(str(c.get('region') or '—'))}</td><td class=dim>{html.escape(c.get('category') or '—')}</td>"
                 f"<td>{c['programmes_count'] or 0}</td>"
@@ -309,6 +331,10 @@ def view_routes(services) -> APIRouter:
         else:
             sline = "<p class=dim>Сверка со Stalker ещё не делалась — нажмите «Обновить ID Stalker».</p>"
             filters = ""
+        if pinfo:
+            sline += (f"<p class=dim>TV Guide ПК: файл <code>{html.escape('mip_' + pinfo['pc_key'] + '.xml') if pinfo['pc_key'] else '— не найден'}</code> "
+                      f"({pinfo['pc_total']} каналов) · найдено каналов набора в файле ПК: {pinfo['in_pc']} из {pinfo['total']} · "
+                      f"с ID в Stalker: {pinfo['in_stalker']}</p>")
         packrun = _runbox(f"/api/admin/kit/packs/{pack['id']}/build", f"/api/admin/kit/packs/{pack['id']}/state",
                           f"/api/admin/kit/packs/{pack['id']}/stop", "⟳ Обновить весь набор", True, "Собрать телепрограмму всех источников набора заново")
         refresh = (f"<p class=bar>{packrun} <button class=adm data-refresh='/api/admin/kit/packs/{pack['id']}/stalker/refresh'>Обновить ID Stalker</button> "
@@ -323,7 +349,7 @@ def view_routes(services) -> APIRouter:
                             if extra_rows else "<p class=dim>Таких нет.</p>"))
         body = (head + refresh + sline + filters + "<h2>Источники</h2><p class=dim>Нажмите на название источника, чтобы увидеть только его каналы и программы.</p><table><tr><th>Источник</th><th>Последний сбор</th><th>Каналов</th><th>Передач</th><th>Статус</th><th class=adm>Обновить</th></tr>"
                 + srcs + "</table><h2>Каналы" + (f" источника «{html.escape(chosen['name'])}» · <a href='?'>показать все источники</a>" if chosen is not None else "") + "</h2>" + form
-                + "<div style='overflow-x:auto'><table><tr><th>№</th><th></th><th>Канал и источник</th><th>ID на выходе (в XML)</th><th>ID в Stalker</th>"
+                + "<div style='overflow-x:auto'><table><tr><th>№</th><th></th><th>Канал и источник</th><th>ID на выходе (в XML)</th><th>ID в Stalker</th><th>Сопоставление с TV Guide ПК</th>"
                 + "<th>№ на сайте</th><th>Регион</th><th>Категория</th><th>Передач</th><th>Программа с</th><th>Программа до</th><th>Обновлён</th><th class=adm>Действия</th></tr>"
                 + "".join(rows) + "</table></div><p class=bar>" + " · ".join(nav) + "</p>")
         return _page(pack["title"], body)
@@ -359,6 +385,7 @@ def view_routes(services) -> APIRouter:
                 + kv("Источник", f"<a href='/kit/view/{html.escape(slug)}/?src={ch['source_id']}'>{html.escape(src_name)}</a>")
                 + kv("№ на сайте источника", html.escape(str(ch.get("source_number") or "—")))
                 + kv("ID в Stalker", _stalker_cell(store.get_stalker_pack(pack["id"]), store.stalker_matches(pack["id"]).get(ch["id"])))
+                + kv("Сопоставление с TV Guide ПК", _pc_cell(store.get_pc_pack(pack["id"]), store.pc_matches(pack["id"]).get(ch["id"])))
                 + kv("Регион", html.escape(str(ch.get("region") or "—")))
                 + kv("Категория", html.escape(ch.get("category") or "—"))
                 + kv("Место в наборе", str(ch["position"]))

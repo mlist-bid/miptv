@@ -162,6 +162,29 @@ MIGRATIONS = (
     ALTER TABLE channels ADD COLUMN last_error TEXT NOT NULL DEFAULT '';
     ALTER TABLE channels ADD COLUMN ignore_error INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE channels ADD COLUMN ignore_note TEXT NOT NULL DEFAULT ''""",
+    # 9: 1.159 — сопоставление с TV Guide на ПК оператора (id канала в файле mip_*.xml → ID в Stalker)
+    """CREATE TABLE pc_pack(
+        pack_id INTEGER PRIMARY KEY REFERENCES packs(id) ON DELETE CASCADE,
+        pc_key TEXT NOT NULL DEFAULT '',
+        prefix TEXT NOT NULL DEFAULT '',
+        checked_at REAL NOT NULL,
+        total INTEGER NOT NULL DEFAULT 0,
+        in_pc INTEGER NOT NULL DEFAULT 0,
+        in_stalker INTEGER NOT NULL DEFAULT 0,
+        pc_total INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE pc_match(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+        pc_id TEXT NOT NULL DEFAULT '',
+        pc_name TEXT NOT NULL DEFAULT '',
+        xmltv_id TEXT NOT NULL DEFAULT '',
+        itv_id INTEGER,
+        number INTEGER,
+        st_name TEXT NOT NULL DEFAULT '',
+        status INTEGER
+    );
+    CREATE INDEX pc_match_channel ON pc_match(channel_id)""",
 )
 
 
@@ -1072,6 +1095,35 @@ class KitStore:
     def stalker_matches(self, pack_id: int) -> dict[int, list[dict]]:
         out: dict[int, list[dict]] = {}
         for r in self.all("""SELECT m.* FROM stalker_match m JOIN channels c ON c.id=m.channel_id WHERE c.pack_id=? ORDER BY m.id""", (pack_id,)):
+            out.setdefault(r["channel_id"], []).append(r)
+        return out
+
+    # ---------- сопоставление с TV Guide ПК ----------
+    def save_pc_match(self, pack_id: int, pc_key: str, prefix: str, channels: list[dict], rows: list[dict], pc_total: int, now: float | None = None):
+        now = time() if now is None else now
+        with self.write() as db:
+            db.execute("DELETE FROM pc_match WHERE channel_id IN (SELECT id FROM channels WHERE pack_id=?)", (pack_id,))
+            have_pc, have_st = set(), set()
+            for r in rows:
+                st = r.get("stalker") or {}
+                if r["pc_id"]:
+                    have_pc.add(r["channel_id"])
+                if st:
+                    have_st.add(r["channel_id"])
+                db.execute("INSERT INTO pc_match(channel_id,pc_id,pc_name,xmltv_id,itv_id,number,st_name,status) VALUES(?,?,?,?,?,?,?,?)",
+                           (r["channel_id"], r["pc_id"], r["pc_name"], r["xmltv_id"], st.get("id"), st.get("number"), st.get("name") or "", st.get("status")))
+            db.execute(
+                """INSERT INTO pc_pack(pack_id,pc_key,prefix,checked_at,total,in_pc,in_stalker,pc_total) VALUES(?,?,?,?,?,?,?,?)
+                   ON CONFLICT(pack_id) DO UPDATE SET pc_key=excluded.pc_key, prefix=excluded.prefix, checked_at=excluded.checked_at,
+                   total=excluded.total, in_pc=excluded.in_pc, in_stalker=excluded.in_stalker, pc_total=excluded.pc_total""",
+                (pack_id, pc_key, prefix, now, len(channels), len(have_pc), len(have_st), pc_total))
+
+    def get_pc_pack(self, pack_id: int):
+        return self.one("SELECT * FROM pc_pack WHERE pack_id=?", (pack_id,))
+
+    def pc_matches(self, pack_id: int) -> dict[int, list[dict]]:
+        out: dict[int, list[dict]] = {}
+        for r in self.all("""SELECT m.* FROM pc_match m JOIN channels c ON c.id=m.channel_id WHERE c.pack_id=? ORDER BY m.id""", (pack_id,)):
             out.setdefault(r["channel_id"], []).append(r)
         return out
 
