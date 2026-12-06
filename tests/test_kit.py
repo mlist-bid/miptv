@@ -1735,7 +1735,7 @@ def test_stalker_match_module():
     assert 12 not in found and [r["id"] for r in extra] == [3]
 
 
-def test_stalker_refresh_and_view(authorized, services):
+def test_stalker_refresh_and_view(authorized, services, monkeypatch):
     client, csrf = authorized
     store = services.kit.store
     pack = store.create_pack("Италия-тест", slug="ital-test")
@@ -1745,9 +1745,9 @@ def test_stalker_refresh_and_view(authorized, services):
     snap = {"prefixes": ["Ital_"], "channels": [
         {"id": 1, "number": 5, "name": "RAI Sport [it]", "xmltv_id": "Ital_680", "status": 1},
         {"id": 3, "number": 7, "name": "Лишний", "xmltv_id": "Ital_99", "status": 1}]}
-    services.stalker.epg_channels = lambda force=False: snap
-    services.stalker.__class__.configured = property(lambda self: True)
-    try:
+    monkeypatch.setattr(services.stalker, 'epg_channels', lambda force=False: snap, raising=False)
+    monkeypatch.setattr(type(services.stalker), 'configured', property(lambda self: True))
+    if True:
         r = client.post(f"/api/admin/kit/packs/{pack['id']}/stalker/refresh", headers=csrf, json={})
         assert r.status_code == 200, r.text
         assert r.json()["prefix"] == "Ital_" and r.json()["found"] == 1 and r.json()["missing"] == 1 and r.json()["extra"] == 1
@@ -1760,5 +1760,3 @@ def test_stalker_refresh_and_view(authorized, services):
         assert client.get("/kit/view/app.js").status_code == 200
         r = client.post("/api/admin/kit/stalker/refresh-all", headers=csrf, json={})
         assert r.status_code == 200 and r.json()["found"] >= 1
-    finally:
-        del services.stalker.__class__.configured
