@@ -1853,3 +1853,19 @@ def test_pc_refresh_without_stalker_and_keep_only(authorized, services):
     assert client.post("/api/admin/kit/pc/refresh-all", headers=csrf, json={}).status_code == 200
     assert client.post(f"/api/admin/kit/packs/{pack['id']}/pc/keep-only", headers=csrf, json={}).json()["disabled"] == 1
     assert store.get_channel(b["id"])["enabled"] == 0 and store.get_channel(a["id"])["enabled"] == 1
+
+
+def test_mixed_pack_global_fallback():
+    from miptv.kit.stalker_match import file_prefixes, match_channels, match_pc
+    rows = [{"id": 1, "number": 434, "name": "2x2", "xmltv_id": "EVERYDAY4_1295", "status": 1},
+            {"id": 2, "number": 3472, "name": "2x2 [pl]", "xmltv_id": "PL_603", "status": 0}] + \
+           [{"id": 10 + i, "number": i, "name": f"P{i}", "xmltv_id": f"PL_{i}", "status": 1} for i in range(1, 30)]
+    chans = [{"id": 5, "name": "2x2"}, {"id": 6, "name": "Нет такого"}]
+    found, _ = match_channels(chans, rows, "")
+    assert {r["xmltv_id"] for r in found[5]} == {"EVERYDAY4_1295", "PL_603"} and found[5][0]["match"] == "other" and 6 not in found
+    guide = {"EVERYDAY4": [["1295", "2x2"], ["1212", "ТВ-3"]], "iptvx_one": [["501", "Xezer"]]}
+    fp = file_prefixes(guide, rows + [{"id": 99, "number": 1, "name": "TV3", "xmltv_id": "EVERYDAY4_1212", "status": 1}], ["EVERYDAY4_", "PL_"])
+    assert fp == {"EVERYDAY4": "EVERYDAY4_"}
+    out = match_pc(chans, guide["iptvx_one"], rows, "", "iptvx_one", guide, fp)
+    assert out[0]["pc_key"] == "EVERYDAY4" and out[0]["xmltv_id"] == "EVERYDAY4_1295" and out[0]["stalker"]["id"] == 1
+    assert out[1]["pc_id"] == ""

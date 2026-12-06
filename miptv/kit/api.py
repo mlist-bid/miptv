@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from ..config import SLUG
 from ..viewers import base_url
 from .errtext import pack_status
-from .stalker_match import detect_prefix, detect_prefix_by_pc, load_pc_guide, match_channels, match_pc, pick_pc_file
+from .stalker_match import detect_prefix, detect_prefix_by_pc, file_prefixes, load_pc_guide, match_channels, match_pc, pick_pc_file
 from .store import resolve_zone
 
 
@@ -643,7 +643,11 @@ def kit_router(services, require):
             return {"file": "", "in_pc": 0, "in_stalker": 0}
         pc_channels = guide[key]
         by_pc = (pack.get("stalker_prefix") or "").strip() or detect_prefix_by_pc({c[0] for c in pc_channels}, snap["channels"], snap["prefixes"]) or prefix
-        rows = match_pc(channels, pc_channels, snap["channels"], by_pc)
+        cache = pc_refresh_pack.__dict__.setdefault("cache", {})
+        if cache.get("snap") is not snap:
+            cache.clear()
+            cache.update(snap=snap, fp=file_prefixes(guide, snap["channels"], snap["prefixes"]))
+        rows = match_pc(channels, pc_channels, snap["channels"], by_pc, key, guide, cache["fp"])
         store.save_pc_match(pack["id"], key, by_pc, channels, rows, len(pc_channels))
         info = store.get_pc_pack(pack["id"])
         return {"file": f"mip_{key}.xml", "prefix": by_pc, "in_pc": info["in_pc"], "in_stalker": info["in_stalker"], "total": info["total"]}
@@ -679,7 +683,7 @@ def kit_router(services, require):
         if not info or not info.get("pc_key"):
             raise HTTPException(409, "Сначала нажмите «Сопоставить с TV Guide ПК»")
         matches = store.pc_matches(pack_id)
-        ids = [c["id"] for c in store.list_channels(pack_id) if c["enabled"] and not (matches.get(c["id"]) and matches[c["id"]][0].get("pc_id"))]
+        ids = [c["id"] for c in store.list_channels(pack_id) if c["enabled"] and not any(m.get("pc_id") and m.get("pc_key") == info["pc_key"] for m in matches.get(c["id"], []))]
         return {"disabled": store.bulk_channels(pack_id, ids, "disable")}
 
     def auto_match():

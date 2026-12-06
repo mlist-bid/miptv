@@ -140,7 +140,7 @@ def _stalker_cell(info, matches) -> str:
         return "<span style='color:#ff8a8a'>не найден на Stalker</span>"
     out = []
     for m in matches:
-        loose = " <span class=dim title='название отличается только HD/SD'>≈</span>" if m.get("match") == "loose" else ""
+        loose = " <span class=dim title='название отличается только HD/SD'>≈</span>" if m.get("match") == "loose" else (" <span class=dim title='найден по названию в другой стране портала: проверьте'>?</span>" if m.get("match") == "other" else "")
         off = " <span class=dim>(выключен в Stalker)</span>" if m.get("status") == 0 else ""
         name = re.sub(r"<[^>]+>", "", m.get("name") or "")
         out.append(f"<code>{html.escape(m['xmltv_id'])}</code>{loose}{off}<div class=dim>в Stalker: канал №{m.get('number') or '—'} «{html.escape(name)}»</div>")
@@ -160,7 +160,8 @@ def _pc_cell(info, matches) -> str:
         if m.get("itv_id") is not None:
             name = re.sub(r"<[^>]+>", "", m.get("st_name") or "")
             off = " (выключен)" if m.get("status") == 0 else ""
-            out.append(f"<code>{html.escape(m['xmltv_id'])}</code> <span class=dim>ПК {html.escape(m['pc_id'])} · Stalker №{m.get('number') or '—'} «{html.escape(name)}»{off}</span>")
+            other = f" · файл {html.escape(m['pc_key'])}" if m.get("pc_key") and m["pc_key"] != (info or {}).get("pc_key") else ""
+            out.append(f"<code>{html.escape(m['xmltv_id'])}</code> <span class=dim>ПК {html.escape(m['pc_id'])}{other} · Stalker №{m.get('number') or '—'} «{html.escape(name)}»{off}</span>")
         else:
             out.append(f"<code>{html.escape(m['xmltv_id'] or '—')}</code> <span style='color:#f0c36b'>есть на ПК (id {html.escape(m['pc_id'])}), в Stalker такого ID нет</span>")
     return "<div class=pc>" + "<br>".join(out) + "</div>"

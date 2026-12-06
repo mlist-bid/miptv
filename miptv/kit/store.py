@@ -185,6 +185,8 @@ MIGRATIONS = (
         status INTEGER
     );
     CREATE INDEX pc_match_channel ON pc_match(channel_id)""",
+    # 10: 1.159.4 — из какого файла ПК взят канал (у «сборных» наборов бывает чужой файл)
+    "ALTER TABLE pc_match ADD COLUMN pc_key TEXT NOT NULL DEFAULT ''",
 )
 
 
@@ -1110,8 +1112,8 @@ class KitStore:
                     have_pc.add(r["channel_id"])
                 if st:
                     have_st.add(r["channel_id"])
-                db.execute("INSERT INTO pc_match(channel_id,pc_id,pc_name,xmltv_id,itv_id,number,st_name,status) VALUES(?,?,?,?,?,?,?,?)",
-                           (r["channel_id"], r["pc_id"], r["pc_name"], r["xmltv_id"], st.get("id"), st.get("number"), st.get("name") or "", st.get("status")))
+                db.execute("INSERT INTO pc_match(channel_id,pc_id,pc_name,xmltv_id,itv_id,number,st_name,status,pc_key) VALUES(?,?,?,?,?,?,?,?,?)",
+                           (r["channel_id"], r["pc_id"], r["pc_name"], r["xmltv_id"], st.get("id"), st.get("number"), st.get("name") or "", st.get("status"), r.get("pc_key") or ""))
             db.execute(
                 """INSERT INTO pc_pack(pack_id,pc_key,prefix,checked_at,total,in_pc,in_stalker,pc_total) VALUES(?,?,?,?,?,?,?,?)
                    ON CONFLICT(pack_id) DO UPDATE SET pc_key=excluded.pc_key, prefix=excluded.prefix, checked_at=excluded.checked_at,

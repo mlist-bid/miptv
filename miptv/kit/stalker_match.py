@@ -41,7 +41,7 @@ def detect_prefix(channel_names: list[str], rows: list[dict], prefixes: list[str
         score = 2 * precision * recall / (precision + recall)
         if score > best_score:
             best, best_score = prefix, score
-    return best
+    return best if best_score >= 0.3 else ""  # слабое совпадение — набор «сборный» (несколько стран), общий префикс не назначаем
 
 
 def match_channels(channels: list[dict], rows: list[dict], prefix: str) -> tuple[dict[int, list[dict]], list[dict]]:
@@ -63,6 +63,17 @@ def match_channels(channels: list[dict], rows: list[dict], prefix: str) -> tuple
             found[ch["id"]] = [{**r, "match": kind} for r, kind in hits]
             used.update(r["id"] for r, _ in hits)
     extra = [r for r in pool if r["id"] not in used]
+    # у «сборных» наборов (IPTVXONE, VSE_TV…) каналы из разных стран: не найденное в своём префиксе ищем по названию во всём портале
+    g_exact: dict[str, list[dict]] = {}
+    for r in rows:
+        if norm(r["name"]):
+            g_exact.setdefault(norm(r["name"]), []).append(r)
+    for ch in channels:
+        if ch["id"] in found or not norm(ch["name"]):
+            continue
+        hits = g_exact.get(norm(ch["name"]))
+        if hits:
+            found[ch["id"]] = [{**r, "match": "other"} for r in hits]
     return found, extra
 
 
@@ -114,23 +125,66 @@ def detect_prefix_by_pc(pc_ids: set[str], rows: list[dict], prefixes: list[str])
     return best
 
 
-def match_pc(channels: list[dict], pc_channels: list[list[str]], rows: list[dict], prefix: str) -> list[dict]:
+def file_prefixes(guide: dict[str, list[list[str]]], rows: list[dict], prefixes: list[str]) -> dict[str, str]:
+    """{ключ файла ПК: префикс Stalker} — для каждого файла префикс по числам (F-мера), по всему порталу сразу."""
+    ids: dict[str, set[str]] = {}
+    for r in rows:
+        xid = r.get("xmltv_id") or ""
+        for prefix in prefixes:
+            if prefix and xid.startswith(prefix):
+                ids.setdefault(prefix, set()).add(xid[len(prefix):])
+    out: dict[str, str] = {}
+    for key, chans in guide.items():
+        pc_ids = {c[0] for c in chans}
+        best, best_score = "", 0.0
+        for prefix, mine in ids.items():
+            hit = len(mine & pc_ids)
+            if not hit:
+                continue
+            precision, recall = hit / len(mine), hit / len(pc_ids)
+            score = 2 * precision * recall / (precision + recall)
+            if score > best_score:
+                best, best_score = prefix, score
+        if best_score >= 0.3:
+            out[key] = best
+    return out
+
+
+def match_pc(channels: list[dict], pc_channels: list[list[str]], rows: list[dict], prefix: str,
+             own_key: str = "", guide: dict | None = None, prefixes_by_file: dict[str, str] | None = None) -> list[dict]:
     """По каждому каналу набора: id и название в файле ПК, ID для Stalker (prefix+id) и найденный канал портала.
-    Строки: {channel_id, pc_id, pc_name, xmltv_id, stalker: row|None}; канал без пары в файле ПК даёт pc_id=''."""
-    by_exact: dict[str, list[list[str]]] = {}
-    by_loose: dict[str, list[list[str]]] = {}
-    for c in pc_channels:
-        by_exact.setdefault(norm(c[1]), []).append(c)
-        by_loose.setdefault(norm(c[1], True), []).append(c)
+    Строки: {channel_id, pc_key, pc_id, pc_name, xmltv_id, stalker: row|None}; канал без пары в файле ПК даёт pc_id=''.
+    Если в своём файле канала нет, ищем по названию в файлах остальных наборов (pc_key другого файла, префикс — того файла)."""
+    def index(chans):
+        ex: dict[str, list] = {}
+        lo: dict[str, list] = {}
+        for c in chans:
+            ex.setdefault(norm(c[1]), []).append(c)
+            lo.setdefault(norm(c[1], True), []).append(c)
+        return ex, lo
+    own_ex, own_lo = index(pc_channels)
+    other_ex: dict[str, list] = {}
+    for key, chans in (guide or {}).items():
+        if key == own_key or key not in (prefixes_by_file or {}):
+            continue
+        for c in chans:
+            other_ex.setdefault(norm(c[1]), []).append((key, c))
     by_xml = {(r.get("xmltv_id") or ""): r for r in rows}
     out: list[dict] = []
     for ch in channels:
         key, lkey = norm(ch["name"]), norm(ch["name"], True)
-        hits = by_exact.get(key) or (by_loose.get(lkey) if lkey else None) or []
-        if not hits:
-            out.append({"channel_id": ch["id"], "pc_id": "", "pc_name": "", "xmltv_id": "", "stalker": None})
+        hits = own_ex.get(key) or (own_lo.get(lkey) if lkey else None) or []
+        if hits:
+            for pc_id, pc_name in ((h[0], h[1]) for h in hits):
+                xid = f"{prefix}{pc_id}" if prefix else ""
+                out.append({"channel_id": ch["id"], "pc_key": own_key, "pc_id": pc_id, "pc_name": pc_name, "xmltv_id": xid, "stalker": by_xml.get(xid)})
             continue
-        for pc_id, pc_name in ((h[0], h[1]) for h in hits):
-            xid = f"{prefix}{pc_id}" if prefix else ""
-            out.append({"channel_id": ch["id"], "pc_id": pc_id, "pc_name": pc_name, "xmltv_id": xid, "stalker": by_xml.get(xid)})
+        found = False
+        for fkey, c in (other_ex.get(key) or []) if key else []:
+            xid = f"{prefixes_by_file[fkey]}{c[0]}"
+            if xid in by_xml:  # чужой файл берём, только если такой ID правда есть в Stalker
+                out.append({"channel_id": ch["id"], "pc_key": fkey, "pc_id": c[0], "pc_name": c[1], "xmltv_id": xid, "stalker": by_xml[xid]})
+                found = True
+        if not found:
+            out.append({"channel_id": ch["id"], "pc_key": "", "pc_id": "", "pc_name": "", "xmltv_id": "", "stalker": None})
     return out
