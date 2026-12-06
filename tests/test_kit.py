@@ -1892,3 +1892,9 @@ def test_stalker_id_equals_prefix_plus_slug_and_country_tag():
     assert [r["number"] for r in found[7]] == [3675] and found[7][0]["match"] == "id"
     out = match_pc(chans, [["1116", "Euronews"]], rows, "iptvx.one_", "iptvx_one")
     assert out[0]["pc_id"] == ""  # метка [EN] не совпала с русским «Euronews»
+
+
+def test_norm_html_entities():
+    from miptv.kit.stalker_match import norm
+    assert norm("Орел &amp; Решка+ HD") == norm("Орел & Решка+ HD")
+    assert norm("L&#x27;EQUIPE") == norm("L'EQUIPE") and norm("ТРК &quot;Рудана&quot;") == norm('ТРК "Рудана"')

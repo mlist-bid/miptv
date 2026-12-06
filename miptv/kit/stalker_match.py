@@ -4,6 +4,7 @@
 префикс (по совпадению названий) и для каждого канала набора — каналы Stalker с тем же названием."""
 from __future__ import annotations
 
+import html as _html
 import json
 import re
 from pathlib import Path
@@ -19,7 +20,7 @@ _LOOK = str.maketrans("авекмнорстух", "abekmhopctyx")
 
 def norm(name: str, loose: bool = False) -> str:
     """Название для сравнения: без HTML, без [it], в нижнем регистре, без знаков. loose — ещё и без HD/SD/4K."""
-    text = _BRACKETS.sub(" ", _TAG.sub(" ", name or "")).lower().replace("&", " and ").replace("+", " plus ")
+    text = _BRACKETS.sub(" ", _TAG.sub(" ", _html.unescape(name or ""))).lower().replace("&", " and ").replace("+", " plus ")
     text = text.translate(_LOOK)
     words = re.sub(r"[^\w]+", " ", text).replace("_", " ").split()
     if loose:
