@@ -1821,6 +1821,8 @@ def test_pc_guide_match(authorized, services, monkeypatch):
     assert key == "armenia" and hit == 2
     rows = [{"id": 7, "number": 9, "name": "H1 [am]", "xmltv_id": "armenia_12", "status": 1}]
     assert detect_prefix_by_pc({"12", "13"}, rows, ["armenia_", "x_"]) == "armenia_"
+    many = rows + [{"id": i, "number": i, "name": f"U{i}", "xmltv_id": f"UA_{n}", "status": 1} for i, n in enumerate(range(10, 60), 100)]
+    assert detect_prefix_by_pc({"12", "13", "14"}, many + [{"id": 8, "number": 1, "name": "x", "xmltv_id": "armenia_13", "status": 1}], ["UA_", "armenia_"]) == "armenia_"
     out = match_pc([{"id": 1, "name": "Общественное телевидение Армении"}, {"id": 2, "name": "Нет"}], guide["armenia"], rows, "armenia_")
     assert out[0]["xmltv_id"] == "armenia_12" and out[0]["stalker"]["id"] == 7 and out[1]["pc_id"] == ""
     client, csrf = authorized

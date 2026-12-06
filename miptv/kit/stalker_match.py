@@ -97,14 +97,20 @@ def pick_pc_file(names: list[str], guide: dict[str, list[list[str]]]) -> tuple[s
 
 
 def detect_prefix_by_pc(pc_ids: set[str], rows: list[dict], prefixes: list[str]) -> str:
-    """Префикс Stalker по числам ПК: у какого префикса больше всего xmltv_id = префикс + id из файла ПК (названия не нужны)."""
-    best, best_hit = "", 0
+    """Префикс Stalker по числам ПК. Чисел мало (12, 13, 14 есть у многих стран), поэтому считаем F-меру:
+    точность (какая доля каналов префикса есть в файле ПК) × полнота (какая доля id из файла нашлась у префикса)."""
+    best, best_score = "", 0.0
     for prefix in prefixes:
         if not prefix:
             continue
-        hit = sum(1 for r in rows if (r.get("xmltv_id") or "").startswith(prefix) and (r["xmltv_id"])[len(prefix):] in pc_ids)
-        if hit > best_hit:
-            best, best_hit = prefix, hit
+        mine = [r["xmltv_id"][len(prefix):] for r in rows if (r.get("xmltv_id") or "").startswith(prefix)]
+        hit = len({x for x in mine if x in pc_ids})
+        if not hit or not mine or not pc_ids:
+            continue
+        precision, recall = hit / len(mine), hit / len(pc_ids)
+        score = 2 * precision * recall / (precision + recall)
+        if score > best_score:
+            best, best_score = prefix, score
     return best
 
 
