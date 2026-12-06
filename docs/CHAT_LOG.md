@@ -267,3 +267,6 @@
 - [x] Миграция 11: stalker_pack.all_json (все каналы Stalker с префиксом набора), таблица stalker_pick (ручной выбор xmltv_id по каналу). stalker_refresh_pack применяет выбор после автоподбора (match=manual).
 - [x] Вид /kit/view/<набор>/?st=stalker; кнопки «выбрать»/«сбросить» в ячейке «ID в Stalker»; POST /kit/channels/{id}/stalker-pick.
 - [x] Stalker /channels?epg=<префикс|*|->; панель: фильтр ЭПГ, 200 строк на странице.
+
+## 1.160.1 (06.12)
+- [x] weak_name(): цифры/1-2 символа не ищутся в чужих странах; match_pc: чужие файлы только при единственном варианте ID; вкладка st=stalker — только свой префикс + manual.

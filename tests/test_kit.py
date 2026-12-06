@@ -1935,3 +1935,14 @@ def test_stalker_tab_and_manual_pick(authorized, services, monkeypatch):
     assert client.post(f"/api/admin/kit/channels/{ch['id']}/stalker-pick", headers=csrf, json={"xmltv_id": "Нет_1"}).status_code == 404
     client.post(f"/api/admin/kit/channels/{ch['id']}/stalker-pick", headers=csrf, json={"xmltv_id": ""})
     assert store.stalker_picks(pack["id"]) == {}
+
+
+def test_weak_and_ambiguous_names_not_matched_abroad():
+    from miptv.kit.stalker_match import match_pc, weak_name
+    assert weak_name("20") and weak_name("27") and not weak_name("History")
+    rows = [{"id": 1, "number": 1, "name": "History", "xmltv_id": "uk_1", "status": 1},
+            {"id": 2, "number": 2, "name": "History", "xmltv_id": "de_1", "status": 1},
+            {"id": 3, "number": 3, "name": "x", "xmltv_id": "UA_20", "status": 1}]
+    guide = {"ital": [["5", "Rai 1"]], "uk": [["1", "History"], ["20", "20"]], "de": [["1", "History"]]}
+    out = match_pc([{"id": 10, "name": "History"}, {"id": 11, "name": "20"}], guide["ital"], rows, "Ital_", "ital", guide, {"uk": "uk_", "de": "de_", "ital": "Ital_"})
+    assert all(o["stalker"] is None for o in out)

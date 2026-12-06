@@ -142,6 +142,14 @@ VIEW_JS = """(() => {
 """
 
 
+def _n(value) -> str:
+    """Номер канала Stalker без «.0» (в базе он дробный)."""
+    try:
+        return str(int(float(value))) if value not in (None, "") else "—"
+    except (TypeError, ValueError):
+        return str(value)
+
+
 def _stalker_cell(info, matches, cid=None, pid=None) -> str:
     """Ячейка «ID в Stalker»: найденные ID с номером и названием в портале или пометка, что канала там нет.
     Если вариантов несколько, у каждого кнопка «выбрать»: выбор запоминается и больше не меняется."""
@@ -163,7 +171,7 @@ def _stalker_cell(info, matches, cid=None, pid=None) -> str:
         if m.get("match") == "manual" and cid is not None:
             btn = (f" <button class='adm mini' data-pick='/api/admin/kit/channels/{cid}/stalker-pick' data-refresh='/api/admin/kit/packs/{pid}/stalker/refresh' "
                    "title='Снять выбор и подобрать заново'>сбросить</button>")
-        out.append(f"<code>{html.escape(m['xmltv_id'])}</code>{mark}{off}{btn}<div class=dim>в Stalker: канал №{m.get('number') or '—'} «{html.escape(name)}»</div>")
+        out.append(f"<code>{html.escape(m['xmltv_id'])}</code>{mark}{off}{btn}<div class=dim>в Stalker: канал №{_n(m.get('number'))} «{html.escape(name)}»</div>")
     return "".join(out)
 
 
@@ -181,7 +189,7 @@ def _pc_cell(info, matches) -> str:
             name = re.sub(r"<[^>]+>", "", m.get("st_name") or "")
             off = " (выключен)" if m.get("status") == 0 else ""
             other = f" · файл {html.escape(m['pc_key'])}" if m.get("pc_key") and m["pc_key"] != (info or {}).get("pc_key") else ""
-            out.append(f"<code>{html.escape(m['xmltv_id'])}</code> <span class=dim>ПК {html.escape(m['pc_id'])}{other} · Stalker №{m.get('number') or '—'} «{html.escape(name)}»{off}</span>")
+            out.append(f"<code>{html.escape(m['xmltv_id'])}</code> <span class=dim>ПК {html.escape(m['pc_id'])}{other} · Stalker №{_n(m.get('number'))} «{html.escape(name)}»{off}</span>")
         else:
             out.append(f"<code>{html.escape(m['xmltv_id'] or '—')}</code> <span style='color:#f0c36b'>есть на ПК (id {html.escape(m['pc_id'])}), в Stalker такого ID нет</span>")
     return "<div class=pc>" + "<br>".join(out) + "</div>"
@@ -380,7 +388,7 @@ def view_routes(services) -> APIRouter:
                 with_pack += bool(mine)
                 who = ", ".join(f"<a href='/kit/view/{html.escape(slug)}/{x['id']}'>{html.escape(x['name'])}</a>" for x in mine) \
                     or "<span style='color:#f0c36b'>нет в наборе</span>"
-                lines.append(f"<tr><td><code>{html.escape(r['xmltv_id'])}</code></td><td>№{r.get('number') or '—'}</td>"
+                lines.append(f"<tr><td><code>{html.escape(r['xmltv_id'])}</code></td><td>№{_n(r.get('number'))}</td>"
                              f"<td>{html.escape(nm)}</td><td class=dim>{'включён' if r.get('status') else 'выключен'}</td><td>{who}</td></tr>")
             note2 = ("" if allr else "<p class=dim>Список появится после нажатия «Проверить ID в Stalker».</p>")
             sform = (f"<form class=bar><input type=hidden name=st value=stalker><input name=q value='{html.escape(q, quote=True)}' "
@@ -392,7 +400,7 @@ def view_routes(services) -> APIRouter:
                          + "".join(lines) + "</table></div>")
         if st == "extra" and sinfo:
             extra_rows = "".join(
-                f"<tr><td><code>{html.escape(r['xmltv_id'])}</code></td><td>№{r.get('number') or '—'}</td>"
+                f"<tr><td><code>{html.escape(r['xmltv_id'])}</code></td><td>№{_n(r.get('number'))}</td>"
                 f"<td>{html.escape(re.sub(r'<[^>]+>', '', r.get('name') or ''))}</td>"
                 f"<td class=dim>{'включён' if r.get('status') else 'выключен'}</td></tr>" for r in sinfo["extra"])
             return _page(pack["title"], head + refresh + sline + filters + "<h2>Есть в Stalker, но нет в наборе</h2>"

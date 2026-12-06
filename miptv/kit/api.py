@@ -641,7 +641,10 @@ def kit_router(services, require):
         used = {x["id"] for rs in found.values() for x in rs}
         extra = [x for x in extra if x["id"] not in used]
         pfx = (prefix or "").strip()
-        every = [r for r in snap["channels"] if (pfx and (r["xmltv_id"] or "").startswith(pfx)) or r["id"] in used]
+        # вкладка «Каналы в Stalker»: только свой префикс (и ручной выбор); чужие страны видны в ячейке канала со знаком «?»
+        manual = {r["id"] for rs in found.values() for r in rs if r.get("match") == "manual"}
+        every = [r for r in snap["channels"] if (pfx and (r["xmltv_id"] or "").startswith(pfx)) or r["id"] in manual
+                 or (not pfx and r["id"] in used)]
         every.sort(key=lambda r: (r.get("number") or 0, r["id"]))
         store.save_stalker_match(pack["id"], prefix, channels, found, extra, all_rows=every)
         info = store.get_stalker_pack(pack["id"])

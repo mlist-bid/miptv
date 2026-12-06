@@ -50,6 +50,12 @@ def detect_prefix(channel_names: list[str], rows: list[dict], prefixes: list[str
     return best if best_score >= 0.3 else ""  # слабое совпадение — набор «сборный» (несколько стран), общий префикс не назначаем
 
 
+def weak_name(name: str) -> bool:
+    """Название из одних цифр или 1–2 символов («20», «27», «K2») нельзя искать по чужим странам: совпадёт с чем попало."""
+    n = norm(name)
+    return len(n) < 3 or n.isdigit()
+
+
 def match_channels(channels: list[dict], rows: list[dict], prefix: str, prefixes: list[str] | None = None) -> tuple[dict[int, list[dict]], list[dict]]:
     """channel_id → найденные каналы Stalker (match: exact — то же название, loose — отличается только HD/SD),
     и «лишние» — каналы Stalker с этим префиксом, которым нет пары в наборе."""
@@ -90,7 +96,7 @@ def match_channels(channels: list[dict], rows: list[dict], prefix: str, prefixes
         if norm(r["name"]):
             g_exact.setdefault(norm(r["name"]), []).append(r)
     for ch in channels:
-        if ch["id"] in found or not norm(ch["name"]):
+        if ch["id"] in found or not norm(ch["name"]) or weak_name(ch["name"]):
             continue
         hits = g_exact.get(norm(ch["name"]))
         if hits:
@@ -212,12 +218,17 @@ def match_pc(channels: list[dict], pc_channels: list[list[str]], rows: list[dict
                     out.append({"channel_id": ch["id"], "pc_key": own_key, "pc_id": pc_id, "pc_name": pc_name, "xmltv_id": xid, "stalker": st})
             continue
         found = False
-        for fkey, c in (other_ex.get(key) or []) if key else []:
+        cands = []
+        for fkey, c in (other_ex.get(key) or []) if key and not weak_name(ch["name"]) else []:
             xid = f"{prefixes_by_file[fkey]}{c[0]}"
             if xid in by_xml:  # чужой файл берём, только если такой ID правда есть в Stalker
-                for st in by_xml[xid]:
-                    out.append({"channel_id": ch["id"], "pc_key": fkey, "pc_id": c[0], "pc_name": c[1], "xmltv_id": xid, "stalker": st})
-                found = True
+                cands.append((fkey, c, xid))
+        # History / Nickelodeon / Cartoon Network есть почти в каждой стране: если вариантов несколько, угадывать нельзя
+        if len({x[2] for x in cands}) == 1:
+            fkey, c, xid = cands[0]
+            for st in by_xml[xid]:
+                out.append({"channel_id": ch["id"], "pc_key": fkey, "pc_id": c[0], "pc_name": c[1], "xmltv_id": xid, "stalker": st})
+            found = True
         if not found:
             out.append({"channel_id": ch["id"], "pc_key": "", "pc_id": "", "pc_name": "", "xmltv_id": "", "stalker": None})
     return out
