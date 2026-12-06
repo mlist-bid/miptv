@@ -240,3 +240,6 @@
 - [x] Сопоставление с TV Guide ПК: kit/pc_guide.json (id→название из mip_*.xml с ПК, 53 файла), pick_pc_file/detect_prefix_by_pc/match_pc в stalker_match.py, таблицы pc_pack/pc_match (миграция 9), колонка на сайте просмотра, строка по набору. Набор без каналов сам один раз собирается в tick().
 - [ ] Файл mip_PL.xml (Польша) не дошёл с ПК — добавить в pc_guide.json.
 - [ ] Позже: подмена ID на выходе на ID из Stalker.
+
+## 1.159.1 (06.12)
+- [x] Добавлен mip_PL.xml в pc_guide.json.
