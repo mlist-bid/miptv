@@ -303,7 +303,7 @@ def test_scan_mac_cannot_be_pinned_to_channel(authorized):
 def test_health_reports_version(authorized):
     client, _ = authorized
     data = client.get("/api/health").json()
-    assert data["status"] == "ok" and data["version"] == "1.160.1"
+    assert data["status"] == "ok" and data["version"] == "1.161"
 
 
 def test_channel_identifier_is_normalized_and_errors_are_specific(authorized):
@@ -620,3 +620,19 @@ def test_proxy_settings_api_hides_password_and_applies_rules(authorized):
     assert admin.put("/api/admin/system/proxy", headers=csrf, json={"url": "socks5://x", "hosts": ""}).status_code == 422
     admin.put("/api/admin/system/proxy", headers=csrf, json={"url": "", "clear": True, "hosts": ""})
     assert proxy.proxy_for("bnt.bg") == ""
+
+
+def test_ukrainian_proxies_failover_and_hidden_password(authorized, monkeypatch):
+    from miptv.kit import proxy
+    admin, csrf = authorized
+    got = admin.put("/api/admin/system/proxy", headers=csrf, json={
+        "ua_urls": "http://u:secret1@ua1.test:18888\nhttp://u:secret2@ua2.test:18888", "ua_hosts": "api-prosto-player.prosto.tv"}).json()
+    assert "secret" not in str(got) and len(got["ua_urls_masked"]) == 2 and got["ua_hosts"] == "api-prosto-player.prosto.tv"
+    monkeypatch.setattr(proxy, "alive", lambda url, ttl=30.0: "ua2" in url)      # первый не отвечает — берётся второй
+    assert proxy.proxy_for("api-prosto-player.prosto.tv").endswith("@ua2.test:18888")
+    assert proxy.proxy_for("example.com") == ""
+    monkeypatch.setattr(proxy, "alive", lambda url, ttl=30.0: True)
+    assert proxy.proxy_for("api-prosto-player.prosto.tv").endswith("@ua1.test:18888")
+    assert admin.put("/api/admin/system/proxy", headers=csrf, json={"ua_urls": "socks5://x", "ua_hosts": ""}).status_code == 422
+    admin.put("/api/admin/system/proxy", headers=csrf, json={"ua_urls": "", "ua_hosts": "", "ua_clear": True})
+    assert proxy.proxy_for("api-prosto-player.prosto.tv") == ""

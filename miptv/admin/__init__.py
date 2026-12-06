@@ -1383,12 +1383,17 @@ def admin_routes(services):
     def apply_proxy():
         from ..kit import proxy
         proxy.set_rules(cfg.get("EPG_PROXY_URL") or "", proxy.parse_hosts(cfg.get("EPG_PROXY_HOSTS") or ""))
+        proxy.set_ua_rules(proxy.parse_urls(cfg.get("EPG_PROXY_UA_URLS") or ""), proxy.parse_hosts(cfg.get("EPG_PROXY_UA_HOSTS") or ""))
 
     def proxy_info():
+        from ..kit import proxy
         apply_proxy()
         url = cfg.get("EPG_PROXY_URL") or ""
         shown = re.sub(r"//[^@/]*@", "//***@", url)  # пароль прокси в панели не показываем
-        return {"url_set": bool(url), "url_masked": shown, "hosts": cfg.get("EPG_PROXY_HOSTS") or ""}
+        ua = proxy.parse_urls(cfg.get("EPG_PROXY_UA_URLS") or "")
+        return {"url_set": bool(url), "url_masked": shown, "hosts": cfg.get("EPG_PROXY_HOSTS") or "",
+                "ua_urls_masked": [re.sub(r"//[^@/]*@", "//***@", u) for u in ua], "ua_alive": [proxy.alive(u, 0) for u in ua],
+                "ua_hosts": cfg.get("EPG_PROXY_UA_HOSTS") or ""}
 
     @api.get("/system/proxy")
     def proxy_get():
@@ -1401,15 +1406,38 @@ def admin_routes(services):
         hosts = proxy.parse_hosts(str(body.get("hosts") or ""))
         if url and not re.match(r"^https?://[^\s]+$", url):
             raise HTTPException(422, "Адрес прокси — вида http://хост:порт или http://логин:пароль@хост:порт")
-        update = {"EPG_PROXY_HOSTS": "\n".join(hosts)}
-        if url or body.get("clear"):
-            update["EPG_PROXY_URL"] = url  # пустой адрес не затирает сохранённый, пока не нажата «Убрать прокси»
+        update = {}
+        if "ua_hosts" in body or "ua_urls" in body or body.get("ua_clear"):
+            ua_urls = proxy.parse_urls(str(body.get("ua_urls") or ""))
+            if any(not re.match(r"^https?://[^\s]+$", u) for u in ua_urls):
+                raise HTTPException(422, "Адреса украинских прокси — по одному в строке, вида http://логин:пароль@хост:порт")
+            update["EPG_PROXY_UA_HOSTS"] = "\n".join(proxy.parse_hosts(str(body.get("ua_hosts") or "")))
+            if ua_urls or body.get("ua_clear"):
+                update["EPG_PROXY_UA_URLS"] = "\n".join(ua_urls)  # пустой список не затирает сохранённые, пока не нажата «Убрать»
+        else:
+            update["EPG_PROXY_HOSTS"] = "\n".join(hosts)
+            if url or body.get("clear"):
+                update["EPG_PROXY_URL"] = url  # пустой адрес не затирает сохранённый, пока не нажата «Убрать прокси»
         cfg.update(update)
         return proxy_info()
 
     @api.post("/system/proxy/test")
     def proxy_test(body: dict):
         import httpx
+        from ..kit import proxy
+        if body.get("ua"):  # проверка украинских прокси: каждый отдельно
+            target = str(body.get("url") or "https://api.ipify.org").strip()
+            out = {}
+            for i, u in enumerate(proxy.parse_urls(cfg.get("EPG_PROXY_UA_URLS") or ""), 1):
+                try:
+                    with httpx.Client(timeout=20, follow_redirects=True, proxy=u) as c:
+                        r = c.get(target)
+                        out[f"ua{i}"] = {"status": r.status_code, "head": r.text[:120]}
+                except Exception as exc:  # noqa: BLE001
+                    out[f"ua{i}"] = {"error": str(exc)[:200]}
+            if not out:
+                raise HTTPException(409, "Сначала сохраните адреса украинских прокси")
+            return out
         url = cfg.get("EPG_PROXY_URL") or ""
         if not url:
             raise HTTPException(409, "Сначала сохраните адрес прокси")

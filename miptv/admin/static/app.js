@@ -894,7 +894,24 @@ async function proxyCard() {
       status);
   };
   draw();
-  return card(el('h2', {}, 'Прокси для EPG'), body,
+  const ua = el('div', {});
+  const drawUa = () => {
+    const urls = el('textarea', {rows: '3', 'aria-label': 'Украинские прокси', style: 'width:100%', placeholder: px.ua_urls_masked?.length ? px.ua_urls_masked.join('\n') + '\n(сохранены; введите новые, чтобы заменить)' : 'http://логин:пароль@195.234.6.153:18888\nhttp://логин:пароль@195.234.6.155:18888'});
+    const hosts = el('textarea', {rows: '3', 'aria-label': 'Сайты через украинские прокси', style: 'width:100%', placeholder: 'api-prosto-player.prosto.tv'}, px.ua_hosts || '');
+    const status = el('pre', {className: 'muted', role: 'status', style: 'white-space:pre-wrap'}, '');
+    const state = (px.ua_urls_masked || []).map((u, i) => u + (px.ua_alive?.[i] ? ' — отвечает' : ' — НЕ отвечает')).join('\n');
+    ua.replaceChildren(el('h3', {}, 'Прокси с украинским IP (два сервера, запасной включается сам)'),
+      el('pre', {className: 'muted', style: 'white-space:pre-wrap'}, state || 'Не заданы.'),
+      el('label', {}, 'Адреса (по одному в строке: сначала основной, потом запасной)', urls),
+      el('label', {}, 'Какие сайты качать через них (по одному в строке)', hosts),
+      bar(
+        action('Сохранить', async () => { try { px = await api('/system/proxy', 'PUT', {ua_urls: urls.value, ua_hosts: hosts.value}); drawUa(); } catch (e) { status.textContent = e.message; } }, true),
+        action('Проверить оба', async () => { status.textContent = 'Проверяю…'; try { const r = await api('/system/proxy/test', 'POST', {ua: true}); status.textContent = Object.entries(r).map(([k, v]) => k + ': ' + JSON.stringify(v)).join('\n') + '\n(IP должны быть украинскими и разными)'; } catch (e) { status.textContent = e.message; } }),
+        action('Убрать', async () => { try { px = await api('/system/proxy', 'PUT', {ua_urls: '', ua_hosts: '', ua_clear: true}); drawUa(); } catch (e) { status.textContent = e.message; } })),
+      status);
+  };
+  drawUa();
+  return card(el('h2', {}, 'Прокси для EPG'), body, ua,
     el('p', {className: 'muted'}, 'Для сайтов, которые не открываются с IP сервера (бан хостинга, «недоступно в вашей стране»): bnt.bg, pinkx.eu. Нужен HTTP-прокси на сервере в стране, где сайт открывается. Остальные сайты идут напрямую.'));
 }
 

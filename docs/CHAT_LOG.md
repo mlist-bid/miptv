@@ -270,3 +270,6 @@
 
 ## 1.160.1 (06.12)
 - [x] weak_name(): цифры/1-2 символа не ищутся в чужих странах; match_pc: чужие файлы только при единственном варианте ID; вкладка st=stalker — только свой префикс + manual.
+
+## 1.161 (06.12)
+- [x] Украинские прокси: настройки EPG_PROXY_UA_URLS/EPG_PROXY_UA_HOSTS, kit/proxy.py (set_ua_rules, alive, ua_pick: первый живой), API /system/proxy (ua_*), /system/proxy/test {ua:true}, карточка в «Сервер». На серверах Астра 195.234.6.155 и Флюс 195.234.6.153 стоит yai-proxy:18888 (только с 194.26.203.2; снимок и откат: /root/yai-backup-ukraine-*/rollback.sh).
