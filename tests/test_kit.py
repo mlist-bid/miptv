@@ -1752,7 +1752,7 @@ def test_stalker_refresh_and_view(authorized, services, monkeypatch):
         assert r.status_code == 200, r.text
         assert r.json()["prefix"] == "Ital_" and r.json()["found"] == 1 and r.json()["missing"] == 1 and r.json()["extra"] == 1
         page = client.get("/kit/view/ital-test/").text
-        assert "Ital_680" in page and "не найден на Stalker" in page and "Обновить ID Stalker" in page
+        assert "Ital_680" in page and "не найден на Stalker" in page and "Проверить ID в Stalker" in page
         assert "Ital_680" not in client.get("/kit/view/ital-test/?st=missing").text
         assert "Ital_99" in client.get("/kit/view/ital-test/?st=extra").text
         assert "Ital_680" in client.get(f"/kit/view/ital-test/{a['id']}").text
@@ -1836,3 +1836,18 @@ def test_pc_guide_match(authorized, services, monkeypatch):
     assert r.status_code == 200 and r.json()["pc"]["in_pc"] == 2 and r.json()["pc"]["in_stalker"] == 1, r.text
     page = client.get("/kit/view/am-test/").text
     assert "Сопоставление с TV Guide ПК" in page and "armenia_12" in page and "mip_armenia.xml" in page and "в Stalker такого ID нет" in page
+
+
+def test_pc_refresh_without_stalker_and_keep_only(authorized, services):
+    client, csrf = authorized
+    store = services.kit.store
+    pack = store.create_pack("Армения-2", slug="am2")
+    src = store.create_source(pack["id"], "s", "xmltv", config={"url": "https://x"})
+    a = store.upsert_channel(pack["id"], src["id"], "Общественное телевидение Армении", source_number="1")
+    b = store.upsert_channel(pack["id"], src["id"], "Лишний канал", source_number="2")
+    assert client.post(f"/api/admin/kit/packs/{pack['id']}/pc/keep-only", headers=csrf, json={}).status_code == 409
+    r = client.post(f"/api/admin/kit/packs/{pack['id']}/pc/refresh", headers=csrf, json={})
+    assert r.status_code == 200 and r.json()["in_pc"] == 1, r.text
+    assert client.post("/api/admin/kit/pc/refresh-all", headers=csrf, json={}).status_code == 200
+    assert client.post(f"/api/admin/kit/packs/{pack['id']}/pc/keep-only", headers=csrf, json={}).json()["disabled"] == 1
+    assert store.get_channel(b["id"])["enabled"] == 0 and store.get_channel(a["id"])["enabled"] == 1

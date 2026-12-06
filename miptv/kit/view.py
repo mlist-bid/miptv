@@ -90,7 +90,7 @@ VIEW_JS = """(() => {
     const refresh = event.target.closest('[data-refresh]');
     if (refresh) {
       const label = refresh.textContent;
-      refresh.disabled = true; refresh.textContent = 'Сверяю со Stalker…';
+      refresh.disabled = true; refresh.textContent = 'Сверяю…';
       try { await post(refresh.dataset.refresh); location.reload(); }
       catch (error) { refresh.disabled = false; refresh.textContent = label; note(error.message); }
       return;
@@ -221,7 +221,8 @@ def view_routes(services) -> APIRouter:
                 f"<td class=t>{_stamp(mtime or p.get('last_build_at'), tz)}</td><td>{p['channels_count']}</td>"
                 f"<td>{p['programmes_count']}</td><td class=t>{_size(size) if size else '—'}</td><td>{stalker}</td>"
                 f"<td>{_runbox(f'/api/admin/kit/packs/{p['id']}/build', f'/api/admin/kit/packs/{p['id']}/state', f'/api/admin/kit/packs/{p['id']}/stop', '⟳ Обновить набор', False, 'Собрать телепрограмму всего набора заново')}</td></tr>")
-        body = ("<p class=bar><button class=adm data-refresh='/api/admin/kit/stalker/refresh-all'>Обновить ID Stalker у всех наборов</button> "
+        body = ("<p class=bar><button class=adm data-refresh='/api/admin/kit/stalker/refresh-all' title='Заново прочитать каналы портала Stalker и найти ID каждого канала. На Stalker ничего не пишется'>Проверить ID в Stalker у всех</button> "
+                "<button class=adm data-refresh='/api/admin/kit/pc/refresh-all' title='Сопоставить каналы всех наборов с файлами TvGuide с ПК оператора: id на ПК → ID в Stalker'>Сопоставить все с TV Guide ПК</button> "
                 "<span id=refresh-note class=dim></span></p>"
                 "<table><tr><th>Набор</th><th>Обновлён</th><th>Каналов</th><th>Передач</th><th>Размер файла</th><th>Найдено в Stalker</th><th class=adm>Обновить</th></tr>"
                 + "".join(rows) + "</table>") if rows else "<p class=dim>Наборов пока нет.</p>"
@@ -329,7 +330,7 @@ def view_routes(services) -> APIRouter:
                                                        filt("Лишние в Stalker", "extra", len(sinfo["extra"]))])
                        + "</p>")
         else:
-            sline = "<p class=dim>Сверка со Stalker ещё не делалась — нажмите «Обновить ID Stalker».</p>"
+            sline = "<p class=dim>Сверка со Stalker ещё не делалась — нажмите «Проверить ID в Stalker» (само делается раз в 6 часов).</p>"
             filters = ""
         if pinfo:
             sline += (f"<p class=dim>TV Guide ПК: файл <code>{html.escape('mip_' + pinfo['pc_key'] + '.xml') if pinfo['pc_key'] else '— не найден'}</code> "
@@ -337,7 +338,9 @@ def view_routes(services) -> APIRouter:
                       f"с ID в Stalker: {pinfo['in_stalker']}</p>")
         packrun = _runbox(f"/api/admin/kit/packs/{pack['id']}/build", f"/api/admin/kit/packs/{pack['id']}/state",
                           f"/api/admin/kit/packs/{pack['id']}/stop", "⟳ Обновить весь набор", True, "Собрать телепрограмму всех источников набора заново")
-        refresh = (f"<p class=bar>{packrun} <button class=adm data-refresh='/api/admin/kit/packs/{pack['id']}/stalker/refresh'>Обновить ID Stalker</button> "
+        refresh = (f"<p class=bar>{packrun} <button class=adm data-refresh='/api/admin/kit/packs/{pack['id']}/stalker/refresh' title='Заново прочитать каналы Stalker и найти ID каждого канала набора. На Stalker ничего не пишется'>Проверить ID в Stalker</button> "
+                   f"<button class=adm data-refresh='/api/admin/kit/packs/{pack['id']}/pc/refresh' title='Сопоставить каналы набора с файлом TvGuide с ПК: id на ПК → ID в Stalker'>Сопоставить с TV Guide ПК</button> "
+                   f"<button class='adm mini' data-refresh='/api/admin/kit/packs/{pack['id']}/pc/keep-only' title='Отключить (не удалять) каналы набора, которых нет в файле TvGuide ПК. Нужно после сопоставления'>Оставить только каналы ПК</button> "
                    "<span id=refresh-note class=dim></span></p>")
         if st == "extra" and sinfo:
             extra_rows = "".join(

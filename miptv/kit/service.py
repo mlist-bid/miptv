@@ -563,6 +563,11 @@ class KitService:
         """Раз в минуту проверяет, пора ли собрать набор или отдельный источник по расписанию."""
         now = time() if now is None else now
         started = []
+        hook = getattr(self, "match_hook", None)  # сверка со Stalker и TV Guide ПК: после запуска и затем раз в 6 часов, сама
+        if hook and now - getattr(self, "_match_at", 0) > 6 * 3600:
+            self._match_at = now
+            import threading
+            threading.Thread(target=hook, daemon=True).start()
         # Автосбор: не больше SCHEDULE_PARALLEL наборов/источников одновременно, остальные — на следующих минутах.
         if self._batch.get("running"):
             return started
@@ -570,19 +575,9 @@ class KitService:
         if free <= 0:
             return started
         busy = set(self.active_packs())
-        tried = self.__dict__.setdefault("_empty_tried", set())
         for pack in self.store.list_packs():
             if not pack["enabled"] or pack["id"] in busy:
                 continue
-            # набор без каналов (например IPTVXONE из xmltv-источника): один раз после запуска сам собирает каналы, без ручной кнопки
-            if pack["id"] not in tried and not self.store.list_channels(pack["id"]) and any(x["enabled"] for x in self.store.list_sources(pack["id"])):
-                tried.add(pack["id"])
-                if self.start_pack_build(pack["id"], background=True, scheduled=False):
-                    started.append(pack["id"])
-                    free -= 1
-                    if free <= 0:
-                        return started
-                    continue
             tz = pack.get("tz") or "Europe/Kyiv"
             slot = last_pack_slot(now, tz, pack.get("schedule_hours") or "9", pack.get("schedule_days") or "")
             last_at = pack.get("last_build_at") or 0

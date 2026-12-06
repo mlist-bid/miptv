@@ -648,6 +648,54 @@ def kit_router(services, require):
         info = store.get_pc_pack(pack["id"])
         return {"file": f"mip_{key}.xml", "prefix": by_pc, "in_pc": info["in_pc"], "in_stalker": info["in_stalker"], "total": info["total"]}
 
+    def pc_snapshot() -> dict:
+        try:
+            return stalker_snapshot(False)
+        except HTTPException:
+            return {"channels": [], "prefixes": []}  # без Stalker всё равно покажем id из файла ПК
+
+    @router.post("/packs/{pack_id}/pc/refresh")
+    def pc_refresh(pack_id: int):
+        """Сопоставить каналы набора с TV Guide ПК (id из mip_*.xml → ID для Stalker). Ничего не меняет на Stalker."""
+        pack = store.get_pack(pack_id)
+        if not pack:
+            raise HTTPException(404, "Набор не найден")
+        snap = pc_snapshot()
+        return pc_refresh_pack(pack, store.list_channels(pack_id), snap, (store.get_stalker_pack(pack_id) or {}).get("prefix") or "")
+
+    @router.post("/pc/refresh-all")
+    def pc_refresh_all():
+        snap = pc_snapshot()
+        out = []
+        for p in store.list_packs():
+            r = pc_refresh_pack(p, store.list_channels(p["id"]), snap, (store.get_stalker_pack(p["id"]) or {}).get("prefix") or "")
+            out.append({"pack": p["title"], **r})
+        return {"packs": len(out), "in_pc": sum(r.get("in_pc", 0) for r in out), "in_stalker": sum(r.get("in_stalker", 0) for r in out), "results": out}
+
+    @router.post("/packs/{pack_id}/pc/keep-only")
+    def pc_keep_only(pack_id: int):
+        """Отключить (не удалять) каналы набора, которых нет в файле TV Guide ПК. Только после сопоставления."""
+        info = store.get_pc_pack(pack_id)
+        if not info or not info.get("pc_key"):
+            raise HTTPException(409, "Сначала нажмите «Сопоставить с TV Guide ПК»")
+        matches = store.pc_matches(pack_id)
+        ids = [c["id"] for c in store.list_channels(pack_id) if c["enabled"] and not (matches.get(c["id"]) and matches[c["id"]][0].get("pc_id"))]
+        return {"disabled": store.bulk_channels(pack_id, ids, "disable")}
+
+    def auto_match():
+        """Само раз в 6 часов: ID в Stalker и сопоставление с ПК для всех наборов (чтение, на Stalker ничего не пишется)."""
+        try:
+            snap = stalker_snapshot(False)
+            for p in store.list_packs():
+                stalker_refresh_pack(p, snap)
+        except Exception:  # noqa: BLE001
+            try:
+                pc_refresh_all()
+            except Exception:  # noqa: BLE001
+                pass
+
+    kit.match_hook = auto_match
+
     @router.post("/packs/{pack_id}/stalker/refresh")
     def stalker_refresh(pack_id: int, body: dict | None = Body(default=None)):
         """Обновить ID ЭПГ из Stalker для набора: найти префикс и пары каналов по названию. На Stalker ничего не пишется."""
