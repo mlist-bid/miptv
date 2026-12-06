@@ -1702,3 +1702,16 @@ def test_kit_view_filter_by_source(authorized, services):
     assert "Канал-Два" in r.text and "Канал-Один" not in r.text and "показать все источники" in r.text
     r = client.get("/kit/view/srcfilter/?src=999999")
     assert "Канал-Один" in r.text and "Канал-Два" in r.text
+
+
+def test_kit_view_shows_output_id_and_details(authorized, services):
+    client, csrf = authorized
+    store = services.kit.store
+    pack = store.create_pack("Выход", slug="outid", stalker_prefix="UA_")
+    src = store.create_source(pack["id"], "s", "xmltv", config={"url": "https://x"})
+    ch = store.upsert_channel(pack["id"], src["id"], "Первый", source_number="77", region="ua", category="news")
+    text = client.get("/kit/view/outid/").text
+    assert "UA_" + ch["slug"] in text and ">77<" in text and "news" in text
+    page = client.get(f"/kit/view/outid/{ch['id']}").text
+    assert "UA_" + ch["slug"] in page and "ID на выходе" in page
+    assert "UA_" + ch["slug"] in client.get("/kit/view/outid/?q=UA_").text

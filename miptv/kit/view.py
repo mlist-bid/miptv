@@ -28,6 +28,13 @@ def _stamp(value, tz, fmt="%d.%m.%Y %H:%M") -> str:
     return datetime.fromtimestamp(value, tz).strftime(fmt) if value else "—"
 
 
+def _out_id(pack: dict, ch: dict) -> str:
+    """ID канала в готовом XMLTV: префикс набора + slug (как в xmltv.py)."""
+    prefix = (pack.get("stalker_prefix") or "").strip()
+    slug = ch["slug"]
+    return prefix + slug if prefix and not slug.startswith(prefix) else slug
+
+
 def _page(title: str, body: str, crumbs: str = "") -> HTMLResponse:
     text = ("<!doctype html><html lang=ru><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
             f"<title>{html.escape(title)}</title><link rel=stylesheet href='/epgx/view/style.css'></head><body><main>"
@@ -85,7 +92,8 @@ def view_routes(services) -> APIRouter:
             total = sum(c["programmes_count"] or 0 for c in channels)
         needle = q.strip().lower()
         items = [c for c in channels if not needle or needle in c["name"].lower() or needle in (c["source_name"] or "").lower()
-                 or needle in (c["slug"] or "").lower()]
+                 or needle in _out_id(pack, c).lower() or needle in str(c.get("source_number") or "").lower()
+                 or needle in (c.get("category") or "").lower() or needle in str(c.get("region") or "").lower()]
         pages = max(1, -(-len(items) // PAGE))
         p = min(max(p, 1), pages)
         rows = []
@@ -99,9 +107,14 @@ def view_routes(services) -> APIRouter:
                 mark = " <span style='color:#ff8a8a'>· нет программы</span>"
             elif c["short_programmes"]:
                 mark = " <span style='color:#f0c36b'>· программа заканчивается</span>"
+            oid = html.escape(_out_id(pack, c))
             rows.append(
-                f"<tr><td>{icon}</td><td><a href='/kit/view/{html.escape(slug)}/{c['id']}'>{html.escape(c['name'])}</a>{mark}"
-                f"<div class=dim><a href='?src={c['source_id']}'>{html.escape(c['source_name'] or '')}</a></div></td><td>{c['programmes_count'] or 0}</td>"
+                f"<tr><td class=t>{c['position']}</td><td>{icon}</td>"
+                f"<td><a href='/kit/view/{html.escape(slug)}/{c['id']}'>{html.escape(c['name'])}</a>{mark}"
+                f"<div class=dim><a href='?src={c['source_id']}'>{html.escape(c['source_name'] or '')}</a></div></td>"
+                f"<td><code>{oid}</code></td><td class=dim>{html.escape(str(c.get('source_number') or '—'))}</td>"
+                f"<td class=dim>{html.escape(str(c.get('region') or '—'))}</td><td class=dim>{html.escape(c.get('category') or '—')}</td>"
+                f"<td>{c['programmes_count'] or 0}</td>"
                 f"<td class=t>{_stamp(c['first_programme_at'], tz)}</td><td class=t>{_stamp(c['last_programme_at'], tz)}</td></tr>")
         qq = html.escape(quote(q))
         keep = f"&src={src}" if src else ""
@@ -124,11 +137,12 @@ def view_routes(services) -> APIRouter:
                 f"каналов {len(channels)} · передач {total}"
                 + (f" (в наборе всего {total_all})" if chosen is not None else "") + f" · файл {_size(size) if size else '—'} · "
                 f"<a href='/kit/{html.escape(slug)}.xml.gz'>{html.escape(slug)}.xml.gz</a></p>")
-        form = f"<form class=bar>{f'<input type=hidden name=src value={src}>' if src else ''}<input name=q value='{html.escape(q, quote=True)}' placeholder='Поиск по названию или источнику'> <button>Найти</button></form>"
+        form = f"<form class=bar>{f'<input type=hidden name=src value={src}>' if src else ''}<input name=q value='{html.escape(q, quote=True)}' placeholder='Поиск: название, ID, номер, регион, категория'> <button>Найти</button></form>"
         body = (head + "<h2>Источники</h2><p class=dim>Нажмите на название источника, чтобы увидеть только его каналы и программы.</p><table><tr><th>Источник</th><th>Последний сбор</th><th>Каналов</th><th>Передач</th><th>Статус</th></tr>"
                 + srcs + "</table><h2>Каналы" + (f" источника «{html.escape(chosen['name'])}» · <a href='?'>показать все источники</a>" if chosen is not None else "") + "</h2>" + form
-                + "<table><tr><th></th><th>Канал</th><th>Передач</th><th>Программа с</th><th>Программа до</th></tr>"
-                + "".join(rows) + "</table><p class=bar>" + " · ".join(nav) + "</p>")
+                + "<div style='overflow-x:auto'><table><tr><th>№</th><th></th><th>Канал и источник</th><th>ID на выходе (в XML)</th>"
+                + "<th>№ на сайте</th><th>Регион</th><th>Категория</th><th>Передач</th><th>Программа с</th><th>Программа до</th></tr>"
+                + "".join(rows) + "</table></div><p class=bar>" + " · ".join(nav) + "</p>")
         return _page(pack["title"], body)
 
     @router.get("/kit/view/{slug}/{channel_id}")
@@ -153,8 +167,22 @@ def view_routes(services) -> APIRouter:
         src_row = store.get_source(ch["source_id"])
         src_name = (src_row or {}).get("name") or "—"
         crumbs = f" · <a href='/kit/view/{html.escape(slug)}/'>{html.escape(pack['title'])}</a>"
-        body = (f"<p class=dim>Набор: <a href='/kit/view/{html.escape(slug)}/'>{html.escape(pack['title'])}</a> · "
-                f"источник: <a href='/kit/view/{html.escape(slug)}/?src={ch['source_id']}'>{html.escape(src_name)}</a> · id <code>{html.escape(ch['slug'])}</code> · передач {len(progs)} · часовой пояс {html.escape(pack.get('tz') or '')}</p>"
+        def kv(k, v):
+            return f"<tr><td class=dim>{k}</td><td>{v}</td></tr>"
+        first = progs[0]["start_utc"] if progs else None
+        last = progs[-1]["stop_utc"] if progs else None
+        info = ("<table style='max-width:640px'>"
+                + kv("ID на выходе (в XML)", f"<code>{html.escape(_out_id(pack, ch))}</code>")
+                + kv("Источник", f"<a href='/kit/view/{html.escape(slug)}/?src={ch['source_id']}'>{html.escape(src_name)}</a>")
+                + kv("№ на сайте источника", html.escape(str(ch.get("source_number") or "—")))
+                + kv("Регион", html.escape(str(ch.get("region") or "—")))
+                + kv("Категория", html.escape(ch.get("category") or "—"))
+                + kv("Место в наборе", str(ch["position"]))
+                + kv("В файле XML", "да" if ch["enabled"] else "нет (канал выключен)")
+                + kv("Передач", str(len(progs)))
+                + kv("Программа с / до", f"{_stamp(first, tz)} — {_stamp(last, tz)}")
+                + kv("Часовой пояс набора", html.escape(pack.get("tz") or "")) + "</table>")
+        body = (info + "<h2>Программа</h2>"
                 + ("<table><tr><th>Время</th><th>Длит.</th><th>Название</th><th>Описание</th></tr>" + "".join(rows) + "</table>"
                    if rows else "<p class=dim>Программы нет.</p>"))
         return _page(ch["name"], body, crumbs)
