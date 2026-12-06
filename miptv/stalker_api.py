@@ -162,8 +162,8 @@ def stalker_router(service, require):
     @router.get("/channels")
     def channels(q: str = Query("", max_length=100), genre: int | None = None, package: int | None = None,
                  status: int | None = Query(None, ge=0, le=1), limit: int = Query(100, ge=1, le=500),
-                 offset: int = Query(0, ge=0)):
-        return service.channels(q.strip(), genre, package, status, limit, offset)
+                 offset: int = Query(0, ge=0), epg: str = Query("", max_length=100)):
+        return service.channels(q.strip(), genre, package, status, limit, offset, epg.strip())
 
     @router.get("/channels/{channel_id}")
     def channel(channel_id: int):

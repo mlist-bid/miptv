@@ -633,9 +633,17 @@ def kit_router(services, require):
         for r in pc.pop("rows", []):
             if r.get("stalker") and r["channel_id"] not in found:
                 found.setdefault(r["channel_id"], []).append({**r["stalker"], "match": "pc"})
+        # ручной выбор оператора сильнее любого автоподбора
+        for cid, xid in store.stalker_picks(pack["id"]).items():
+            rows = [r for r in snap["channels"] if r["xmltv_id"] == xid]
+            if rows and any(c["id"] == cid for c in channels):
+                found[cid] = [{**r, "match": "manual"} for r in rows]
         used = {x["id"] for rs in found.values() for x in rs}
         extra = [x for x in extra if x["id"] not in used]
-        store.save_stalker_match(pack["id"], prefix, channels, found, extra)
+        pfx = (prefix or "").strip()
+        every = [r for r in snap["channels"] if (pfx and (r["xmltv_id"] or "").startswith(pfx)) or r["id"] in used]
+        every.sort(key=lambda r: (r.get("number") or 0, r["id"]))
+        store.save_stalker_match(pack["id"], prefix, channels, found, extra, all_rows=every)
         info = store.get_stalker_pack(pack["id"])
         return {"pack": pack["title"], "prefix": prefix, "total": info["total"], "found": info["found"],
                 "missing": info["missing"], "extra": len(info["extra"]), "pc": pc}
@@ -774,6 +782,14 @@ def kit_router(services, require):
         if not ch:
             raise HTTPException(404, "Канал не найден")
         return {"channel_id": channel_id, "ignore_error": bool(ch.get("ignore_error")), "note": ch.get("ignore_note") or ""}
+
+    @router.post("/channels/{channel_id}/stalker-pick")
+    def stalker_pick(channel_id: int, body: dict = Body(default={})):
+        """Оператор выбрал, какой ID Stalker верный для канала (или xmltv_id пустой — снять выбор и заново подобрать)."""
+        xid = str(body.get("xmltv_id") or "").strip()
+        if not store.set_stalker_pick(channel_id, xid or None):
+            raise HTTPException(404, "Такого варианта у канала нет: сначала нажмите «Проверить ID в Stalker»")
+        return {"channel_id": channel_id, "xmltv_id": xid}
 
     @router.post("/sources/{source_id}/diagnose")
     def diagnose_source(source_id: int):

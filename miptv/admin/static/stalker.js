@@ -480,15 +480,22 @@ async function packageEditor(p) {
 async function channelsView(params) {
   const {node: offline} = await connection();
   if (offline) return {node: el('div', {className: 'stack'}, heading('Каналы'), offline)};
-  const [genres, packages] = await Promise.all([api(base + '/genres'), api(base + '/packages')]);
+  const [genres, packages, epgInfo] = await Promise.all([api(base + '/genres'), api(base + '/packages'), api(base + '/epg').catch(() => ({sources: []}))]);
   const state = {offset: 0};
+  const PAGE = 200;
+  const prefixes = new Map();
+  for (const s of epgInfo.sources || []) if (s.id_prefix) prefixes.set(s.id_prefix, (prefixes.get(s.id_prefix) || 0) + (s.channels || 0));
   const search = el('input', {type: 'search', value: params.get('q') || '', placeholder: 'Название, номер или ID ЭПГ', 'aria-label': 'Поиск канала'});
   const genre = el('select', {'aria-label': 'Жанр'}, el('option', {value: ''}, 'Все жанры'), genres.map(g => el('option', {value: g.id}, g.title + ' (' + g.channels + ')')));
   const pack = el('select', {'aria-label': 'Пакет'}, el('option', {value: ''}, 'Все пакеты'), packages.filter(p => p.type === 'tv').map(p => el('option', {value: p.id}, p.name)));
   const status = el('select', {'aria-label': 'Состояние'}, el('option', {value: ''}, 'Включённые и выключенные'), el('option', {value: '1'}, 'Только включённые'), el('option', {value: '0'}, 'Только выключенные'));
-  const results = el('div', {className: 'stack'});
+  const epg = el('select', {'aria-label': 'ЭПГ'}, el('option', {value: ''}, 'Любой ЭПГ'), el('option', {value: '*'}, 'Есть ID ЭПГ'), el('option', {value: '-'}, 'Нет ID ЭПГ'),
+    [...prefixes.keys()].sort().map(p => el('option', {value: p}, 'ЭПГ ' + p + ' (' + prefixes.get(p) + ')')));
+  if (params.get('epg')) epg.value = params.get('epg');
+  const results = el('div', {className: 'stack long-list'});
   async function load() {
-    const query = new URLSearchParams({q: search.value.trim(), offset: state.offset, limit: 100});
+    const query = new URLSearchParams({q: search.value.trim(), offset: state.offset, limit: PAGE});
+    if (epg.value) query.set('epg', epg.value);
     if (genre.value) query.set('genre', genre.value);
     if (pack.value) query.set('package', pack.value);
     if (status.value) query.set('status', status.value);
@@ -498,13 +505,13 @@ async function channelsView(params) {
         String(c.number), el('button', {type: 'button', className: 'link-button', onclick: () => channelDialog(c.id, genres, packages, load)}, plainName(c.name)),
         c.genre || '—', c.xmltv_id || '—', String(c.links), num(c.watching),
         el('span', {}, c.status ? badge('вкл', 'success') : badge('выкл', 'alert'), ' ', c.own ? badge('наш') : null, c.enable_tv_archive ? badge('архив') : null)])) : empty('Ничего не найдено'),
-      bar(state.offset > 0 ? action('← Назад', () => { state.offset -= 100; return load(); }) : null,
-        state.offset + 100 < data.total ? action('Дальше →', () => { state.offset += 100; return load(); }) : null));
+      bar(state.offset > 0 ? action('← Назад', () => { state.offset -= PAGE; return load(); }) : null,
+        state.offset + PAGE < data.total ? action('Дальше →', () => { state.offset += PAGE; return load(); }) : null));
   }
   const node = el('div', {className: 'stack'},
     heading('Каналы портала', action('+ Добавить канал', () => channelForm(null, genres, packages, load), true)),
     muted('Полное управление каналами Stalker: поток (ссылки), вкл/выкл, архив, жанр, номер, ЭПГ, пакеты. Каждое изменение — в «Журнал и откат».'),
-    card(form(async () => { state.offset = 0; await load(); }, el('div', {className: 'bar'}, search, genre, pack, status, submit('Показать'))), results));
+    card(form(async () => { state.offset = 0; await load(); }, el('div', {className: 'bar'}, search, genre, pack, epg, status, submit('Показать'))), results));
   load().catch(error => tell(error.message, true));
   return {node};
 }

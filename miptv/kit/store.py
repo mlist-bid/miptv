@@ -187,6 +187,12 @@ MIGRATIONS = (
     CREATE INDEX pc_match_channel ON pc_match(channel_id)""",
     # 10: 1.159.4 — из какого файла ПК взят канал (у «сборных» наборов бывает чужой файл)
     "ALTER TABLE pc_match ADD COLUMN pc_key TEXT NOT NULL DEFAULT ''",
+    """ALTER TABLE stalker_pack ADD COLUMN all_json TEXT NOT NULL DEFAULT '[]';
+    CREATE TABLE stalker_pick(
+        channel_id INTEGER PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE,
+        xmltv_id TEXT NOT NULL,
+        picked_at REAL
+    )""",
 )
 
 
@@ -1070,7 +1076,7 @@ class KitStore:
         return channels, progs
 
     # ---------- сверка со Stalker ----------
-    def save_stalker_match(self, pack_id: int, prefix: str, channels: list[dict], found: dict, extra: list[dict], now: float | None = None):
+    def save_stalker_match(self, pack_id: int, prefix: str, channels: list[dict], found: dict, extra: list[dict], now: float | None = None, all_rows: list[dict] | None = None):
         now = time() if now is None else now
         ids = [c["id"] for c in channels]
         with self.write() as db:
@@ -1081,18 +1087,42 @@ class KitStore:
                                (cid, r.get("id"), r.get("number"), r.get("name") or "", r.get("xmltv_id") or "", r.get("status"), r.get("match") or "exact"))
             slim = [{"id": r.get("id"), "number": r.get("number"), "name": r.get("name") or "", "xmltv_id": r.get("xmltv_id") or "",
                      "status": r.get("status")} for r in extra]
+            allr = [{"id": r.get("id"), "number": r.get("number"), "name": r.get("name") or "", "xmltv_id": r.get("xmltv_id") or "",
+                     "status": r.get("status")} for r in (all_rows or [])]
             db.execute(
-                """INSERT INTO stalker_pack(pack_id,prefix,checked_at,total,found,missing,extra_json) VALUES(?,?,?,?,?,?,?)
+                """INSERT INTO stalker_pack(pack_id,prefix,checked_at,total,found,missing,extra_json,all_json) VALUES(?,?,?,?,?,?,?,?)
                    ON CONFLICT(pack_id) DO UPDATE SET prefix=excluded.prefix, checked_at=excluded.checked_at, total=excluded.total,
-                   found=excluded.found, missing=excluded.missing, extra_json=excluded.extra_json""",
+                   found=excluded.found, missing=excluded.missing, extra_json=excluded.extra_json, all_json=excluded.all_json""",
                 (pack_id, prefix, now, len(ids), len([i for i in ids if i in found]), len([i for i in ids if i not in found]),
-                 json.dumps(slim, ensure_ascii=False)))
+                 json.dumps(slim, ensure_ascii=False), json.dumps(allr, ensure_ascii=False)))
 
     def get_stalker_pack(self, pack_id: int):
         row = self.one("SELECT * FROM stalker_pack WHERE pack_id=?", (pack_id,))
         if row:
             row["extra"] = json.loads(row.pop("extra_json") or "[]")
+            row["all"] = json.loads(row.pop("all_json", None) or "[]")
         return row
+
+    # ---------- ручной выбор ID Stalker (запоминается, сверка его больше не меняет) ----------
+    def stalker_picks(self, pack_id: int) -> dict[int, str]:
+        return {r["channel_id"]: r["xmltv_id"] for r in self.all(
+            "SELECT p.channel_id, p.xmltv_id FROM stalker_pick p JOIN channels c ON c.id=p.channel_id WHERE c.pack_id=?", (pack_id,))}
+
+    def set_stalker_pick(self, channel_id: int, xmltv_id: str | None, now: float | None = None) -> bool:
+        """Запомнить выбранный ID (xmltv_id) или снять выбор (None). У канала остаётся только выбранное совпадение."""
+        now = time() if now is None else now
+        with self.write() as db:
+            if not xmltv_id:
+                db.execute("DELETE FROM stalker_pick WHERE channel_id=?", (channel_id,))
+                return True
+            have = db.execute("SELECT COUNT(*) FROM stalker_match WHERE channel_id=? AND xmltv_id=?", (channel_id, xmltv_id)).fetchone()[0]
+            if not have:
+                return False
+            db.execute("DELETE FROM stalker_match WHERE channel_id=? AND xmltv_id<>?", (channel_id, xmltv_id))
+            db.execute("UPDATE stalker_match SET match='manual' WHERE channel_id=?", (channel_id,))
+            db.execute("INSERT INTO stalker_pick(channel_id,xmltv_id,picked_at) VALUES(?,?,?) ON CONFLICT(channel_id) DO UPDATE SET xmltv_id=excluded.xmltv_id, picked_at=excluded.picked_at",
+                       (channel_id, xmltv_id, now))
+        return True
 
     def stalker_matches(self, pack_id: int) -> dict[int, list[dict]]:
         out: dict[int, list[dict]] = {}

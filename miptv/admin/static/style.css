@@ -453,3 +453,6 @@ details.kit-group[open] > summary::before { content: '▾'; }
 .kit-chrun progress { width: 120px; height: .6rem; }
 .kit-chmini { padding: 0 .35rem; font-size: .75rem; min-height: 0; margin-left: auto; }
 .kit-ch { display: flex; align-items: center; gap: .4rem; }
+
+.long-list .scroll { max-height: none; overflow: visible; border: 0; }
+.long-list thead th { position: sticky; top: 0; background: var(--bg, #fff); }

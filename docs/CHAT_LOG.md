@@ -262,3 +262,8 @@
 
 ## 1.159.7 (06.12)
 - [x] norm(): html.unescape. Известно: CZ — названия с битой кодировкой (ÈT1 вместо ČT1), IPTVXONE — 4392 канала вместо ~454 (кнопка «Оставить только каналы ПК»).
+
+## 1.160 (06.12)
+- [x] Миграция 11: stalker_pack.all_json (все каналы Stalker с префиксом набора), таблица stalker_pick (ручной выбор xmltv_id по каналу). stalker_refresh_pack применяет выбор после автоподбора (match=manual).
+- [x] Вид /kit/view/<набор>/?st=stalker; кнопки «выбрать»/«сбросить» в ячейке «ID в Stalker»; POST /kit/channels/{id}/stalker-pick.
+- [x] Stalker /channels?epg=<префикс|*|->; панель: фильтр ЭПГ, 200 строк на странице.

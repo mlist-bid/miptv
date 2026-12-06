@@ -259,7 +259,7 @@ class Stalker:
         return {"package": package, "channels": rows}
 
     # ---------- каналы ----------
-    def channels(self, q="", genre=None, package=None, status=None, limit=100, offset=0):
+    def channels(self, q="", genre=None, package=None, status=None, limit=100, offset=0, epg=""):
         where, args = ["1=1"], []
         if q:
             if q.isdigit():
@@ -277,6 +277,13 @@ class Stalker:
         if status in (0, 1):
             where.append("i.status=%s")
             args.append(status)
+        if epg == "-":                       # без ID ЭПГ
+            where.append("(i.xmltv_id IS NULL OR i.xmltv_id='')")
+        elif epg == "*":                     # с любым ID ЭПГ
+            where.append("(i.xmltv_id IS NOT NULL AND i.xmltv_id<>'')")
+        elif epg:                            # по префиксу источника (Ital_, albania_ …)
+            where.append("LEFT(i.xmltv_id, %s)=%s")
+            args += [len(epg), epg]
         sql = " AND ".join(where)
         total = self.db.value(f"SELECT COUNT(*) FROM itv i WHERE {sql}", args)
         rows = self.db.all(f"SELECT i.id, i.number, i.name, i.status, i.tv_genre_id, g.title genre, i.xmltv_id, i.logo, "

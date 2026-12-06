@@ -1898,3 +1898,40 @@ def test_norm_html_entities():
     from miptv.kit.stalker_match import norm
     assert norm("Орел &amp; Решка+ HD") == norm("Орел & Решка+ HD")
     assert norm("L&#x27;EQUIPE") == norm("L'EQUIPE") and norm("ТРК &quot;Рудана&quot;") == norm('ТРК "Рудана"')
+
+
+def test_stalker_tab_and_manual_pick(authorized, services, monkeypatch):
+    client, csrf = authorized
+    store = services.kit.store
+    pack = store.create_pack("Пик", slug="pick-test")
+    src = store.create_source(pack["id"], "s", "xmltv", config={"url": "https://x"})
+    ch = store.upsert_channel(pack["id"], src["id"], "Канал 27", source_number="27")
+    store.upsert_channel(pack["id"], src["id"], "Rai Sport", source_number="1")
+    store.upsert_channel(pack["id"], src["id"], "Rai Movie", source_number="2")
+    snap = {"prefixes": ["Ital_", "Belarus_", "Norway_"], "channels": [
+        {"id": 1, "number": 5, "name": "RAI Sport", "xmltv_id": "Ital_680", "status": 1},
+        {"id": 4, "number": 8, "name": "RAI Movie", "xmltv_id": "Ital_681", "status": 1},
+        {"id": 2, "number": 6, "name": "Канал 27", "xmltv_id": "Belarus_27", "status": 1},
+        {"id": 5, "number": 9, "name": "Канал 27", "xmltv_id": "Norway_27", "status": 1},
+        {"id": 3, "number": 7, "name": "Лишний", "xmltv_id": "Ital_99", "status": 1}]}
+    monkeypatch.setattr(services.stalker, 'epg_channels', lambda force=False: snap, raising=False)
+    monkeypatch.setattr(type(services.stalker), 'configured', property(lambda self: True))
+    r = client.post(f"/api/admin/kit/packs/{pack['id']}/stalker/refresh", headers=csrf, json={})
+    assert r.status_code == 200, r.text
+    info = store.get_stalker_pack(pack["id"])
+    assert info["all"] and {x["xmltv_id"] for x in info["all"]} >= {"Ital_99"}
+    tab = client.get("/kit/view/pick-test/?st=stalker").text
+    assert "Каналы в Stalker" in tab and "Ital_99" in tab and "нет в наборе" in tab
+    xids = {m["xmltv_id"] for m in store.stalker_matches(pack["id"]).get(ch["id"], [])}
+    assert xids == {"Belarus_27", "Norway_27"}
+    assert "data-pick" in client.get("/kit/view/pick-test/").text
+    target = sorted(xids)[0]
+    r = client.post(f"/api/admin/kit/channels/{ch['id']}/stalker-pick", headers=csrf, json={"xmltv_id": target})
+    assert r.status_code == 200
+    got = store.stalker_matches(pack["id"])[ch["id"]]
+    assert [m["xmltv_id"] for m in got] == [target] and got[0]["match"] == "manual"
+    client.post(f"/api/admin/kit/packs/{pack['id']}/stalker/refresh", headers=csrf, json={})   # выбор переживает пересверку
+    assert [m["xmltv_id"] for m in store.stalker_matches(pack["id"])[ch["id"]]] == [target]
+    assert client.post(f"/api/admin/kit/channels/{ch['id']}/stalker-pick", headers=csrf, json={"xmltv_id": "Нет_1"}).status_code == 404
+    client.post(f"/api/admin/kit/channels/{ch['id']}/stalker-pick", headers=csrf, json={"xmltv_id": ""})
+    assert store.stalker_picks(pack["id"]) == {}

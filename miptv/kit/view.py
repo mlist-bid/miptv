@@ -95,6 +95,16 @@ VIEW_JS = """(() => {
       catch (error) { refresh.disabled = false; refresh.textContent = label; note(error.message); }
       return;
     }
+    const pick = event.target.closest('[data-pick]');
+    if (pick) {
+      pick.disabled = true;
+      try {
+        await post(pick.dataset.pick, {xmltv_id: pick.dataset.xid || ''});
+        if (!pick.dataset.xid && pick.dataset.refresh) await post(pick.dataset.refresh);
+        location.reload();
+      } catch (error) { pick.disabled = false; note(error.message); }
+      return;
+    }
     const go = event.target.closest('.runbox .go');
     if (go) {
       const box = go.closest('.runbox');
@@ -132,18 +142,28 @@ VIEW_JS = """(() => {
 """
 
 
-def _stalker_cell(info, matches) -> str:
-    """Ячейка «ID в Stalker»: найденные ID с номером и названием в портале или пометка, что канала там нет."""
+def _stalker_cell(info, matches, cid=None, pid=None) -> str:
+    """Ячейка «ID в Stalker»: найденные ID с номером и названием в портале или пометка, что канала там нет.
+    Если вариантов несколько, у каждого кнопка «выбрать»: выбор запоминается и больше не меняется."""
     if not info:
         return "<span class=dim>не сверялось</span>"
     if not matches:
         return "<span style='color:#ff8a8a'>не найден на Stalker</span>"
+    many = len({m["xmltv_id"] for m in matches}) > 1 and cid is not None
     out = []
     for m in matches:
-        loose = " <span class=dim title='название отличается только HD/SD'>≈</span>" if m.get("match") == "loose" else (" <span class=dim title='найден по названию в другой стране портала: проверьте'>?</span>" if m.get("match") == "other" else (" <span class=dim title='название другое, но совпал ID из TV Guide ПК'>ПК</span>" if m.get("match") == "pc" else ""))
+        mark = {"loose": " <span class=dim title='название отличается только HD/SD'>≈</span>",
+                "other": " <span class=dim title='найден по названию в другой стране портала: проверьте'>?</span>",
+                "pc": " <span class=dim title='название другое, но совпал ID из TV Guide ПК'>ПК</span>",
+                "manual": " <span style='color:#7bd88f' title='выбрано оператором, автоматика это не меняет'>✓ выбрано</span>"}.get(m.get("match"), "")
         off = " <span class=dim>(выключен в Stalker)</span>" if m.get("status") == 0 else ""
         name = re.sub(r"<[^>]+>", "", m.get("name") or "")
-        out.append(f"<code>{html.escape(m['xmltv_id'])}</code>{loose}{off}<div class=dim>в Stalker: канал №{m.get('number') or '—'} «{html.escape(name)}»</div>")
+        btn = (f" <button class='adm mini' data-pick='/api/admin/kit/channels/{cid}/stalker-pick' data-xid='{html.escape(m['xmltv_id'], quote=True)}' "
+               "title='Это правильный ID: запомнить, больше не предлагать другие'>выбрать</button>") if many else ""
+        if m.get("match") == "manual" and cid is not None:
+            btn = (f" <button class='adm mini' data-pick='/api/admin/kit/channels/{cid}/stalker-pick' data-refresh='/api/admin/kit/packs/{pid}/stalker/refresh' "
+                   "title='Снять выбор и подобрать заново'>сбросить</button>")
+        out.append(f"<code>{html.escape(m['xmltv_id'])}</code>{mark}{off}{btn}<div class=dim>в Stalker: канал №{m.get('number') or '—'} «{html.escape(name)}»</div>")
     return "".join(out)
 
 
@@ -288,7 +308,7 @@ def view_routes(services) -> APIRouter:
                 f"<tr><td class=t>{n}</td><td>{icon}</td>"
                 f"<td><a href='/kit/view/{html.escape(slug)}/{c['id']}'>{html.escape(c['name'])}</a>{mark}"
                 f"<div class=dim><a href='?src={c['source_id']}'>{html.escape(c['source_name'] or '')}</a></div></td>"
-                f"<td><code>{oid}</code></td><td>{_stalker_cell(sinfo, smatch.get(c['id']))}</td>"
+                f"<td><code>{oid}</code></td><td>{_stalker_cell(sinfo, smatch.get(c['id']), c['id'], pack['id'])}</td>"
                 f"<td>{_pc_cell(pinfo, pmatch.get(c['id']))}</td>"
                 f"<td class=dim>{html.escape(str(c.get('source_number') or '—'))}</td>"
                 f"<td class=dim>{html.escape(str(c.get('region') or '—'))}</td><td class=dim>{html.escape(c.get('category') or '—')}</td>"
@@ -326,7 +346,8 @@ def view_routes(services) -> APIRouter:
             sline = (f"<p class=dim>Stalker: префикс <code>{html.escape(sinfo['prefix'] or '—')}</code> · проверено {_stamp(sinfo['checked_at'], tz)} · "
                      f"найдено {sinfo['found']} из {sinfo['total']}, <span style='color:#ff8a8a'>не найдено на Stalker: {sinfo['missing']}</span>"
                      f" · есть в Stalker, но нет в наборе: {len(sinfo['extra'])}</p>")
-            filters = ("<p class=bar>" + " · ".join([filt("Все каналы", ""), filt("Найдены в Stalker", "found", sinfo["found"]),
+            filters = ("<p class=bar>" + " · ".join([filt("Все каналы", ""), filt("Каналы в Stalker", "stalker", len(sinfo.get("all") or [])),
+                                                       filt("Найдены в Stalker", "found", sinfo["found"]),
                                                        filt("Не найдены на Stalker", "missing", sinfo["missing"]),
                                                        filt("Лишние в Stalker", "extra", len(sinfo["extra"]))])
                        + "</p>")
@@ -343,6 +364,32 @@ def view_routes(services) -> APIRouter:
                    f"<button class=adm data-refresh='/api/admin/kit/packs/{pack['id']}/pc/refresh' title='Сопоставить каналы набора с файлом TvGuide с ПК: id на ПК → ID в Stalker'>Сопоставить с TV Guide ПК</button> "
                    f"<button class='adm mini' data-refresh='/api/admin/kit/packs/{pack['id']}/pc/keep-only' title='Отключить (не удалять) каналы набора, которых нет в файле TvGuide ПК. Нужно после сопоставления'>Оставить только каналы ПК</button> "
                    "<span id=refresh-note class=dim></span></p>")
+        if st == "stalker" and sinfo:
+            by_x: dict[str, list] = {}
+            for cc in store.list_channels(pack["id"]):
+                for m in smatch.get(cc["id"], []):
+                    by_x.setdefault(m["xmltv_id"], []).append(cc)
+            allr = sinfo.get("all") or []
+            needle2 = q.strip().lower()
+            lines, with_pack = [], 0
+            for r in allr:
+                nm = re.sub(r"<[^>]+>", "", r.get("name") or "")
+                mine = by_x.get(r["xmltv_id"], [])
+                if needle2 and needle2 not in nm.lower() and needle2 not in (r["xmltv_id"] or "").lower() and not any(needle2 in x["name"].lower() for x in mine):
+                    continue
+                with_pack += bool(mine)
+                who = ", ".join(f"<a href='/kit/view/{html.escape(slug)}/{x['id']}'>{html.escape(x['name'])}</a>" for x in mine) \
+                    or "<span style='color:#f0c36b'>нет в наборе</span>"
+                lines.append(f"<tr><td><code>{html.escape(r['xmltv_id'])}</code></td><td>№{r.get('number') or '—'}</td>"
+                             f"<td>{html.escape(nm)}</td><td class=dim>{'включён' if r.get('status') else 'выключен'}</td><td>{who}</td></tr>")
+            note2 = ("" if allr else "<p class=dim>Список появится после нажатия «Проверить ID в Stalker».</p>")
+            sform = (f"<form class=bar><input type=hidden name=st value=stalker><input name=q value='{html.escape(q, quote=True)}' "
+                     "placeholder='Поиск: название или ID в Stalker'> <button>Найти</button></form>")
+            return _page(pack["title"], head + refresh + sline + filters
+                         + f"<h2>Каналы в Stalker с префиксом <code>{html.escape(sinfo['prefix'] or '—')}</code>: {len(lines)} из {len(allr)}</h2>"
+                         + "<p class=dim>Все каналы портала, у которых ID ЭПГ этого набора. В последней колонке — какой канал набора им соответствует.</p>"
+                         + sform + note2 + "<div style='overflow-x:auto'><table><tr><th>ID в Stalker</th><th>№</th><th>Название в Stalker</th><th>Статус</th><th>Канал набора</th></tr>"
+                         + "".join(lines) + "</table></div>")
         if st == "extra" and sinfo:
             extra_rows = "".join(
                 f"<tr><td><code>{html.escape(r['xmltv_id'])}</code></td><td>№{r.get('number') or '—'}</td>"
@@ -388,7 +435,7 @@ def view_routes(services) -> APIRouter:
                 + kv("ID на выходе (в XML)", f"<code>{html.escape(_out_id(pack, ch))}</code>")
                 + kv("Источник", f"<a href='/kit/view/{html.escape(slug)}/?src={ch['source_id']}'>{html.escape(src_name)}</a>")
                 + kv("№ на сайте источника", html.escape(str(ch.get("source_number") or "—")))
-                + kv("ID в Stalker", _stalker_cell(store.get_stalker_pack(pack["id"]), store.stalker_matches(pack["id"]).get(ch["id"])))
+                + kv("ID в Stalker", _stalker_cell(store.get_stalker_pack(pack["id"]), store.stalker_matches(pack["id"]).get(ch["id"]), ch["id"], pack["id"]))
                 + kv("Сопоставление с TV Guide ПК", _pc_cell(store.get_pc_pack(pack["id"]), store.pc_matches(pack["id"]).get(ch["id"])))
                 + kv("Регион", html.escape(str(ch.get("region") or "—")))
                 + kv("Категория", html.escape(ch.get("category") or "—"))
