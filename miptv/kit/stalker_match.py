@@ -49,7 +49,7 @@ def detect_prefix(channel_names: list[str], rows: list[dict], prefixes: list[str
     return best if best_score >= 0.3 else ""  # слабое совпадение — набор «сборный» (несколько стран), общий префикс не назначаем
 
 
-def match_channels(channels: list[dict], rows: list[dict], prefix: str) -> tuple[dict[int, list[dict]], list[dict]]:
+def match_channels(channels: list[dict], rows: list[dict], prefix: str, prefixes: list[str] | None = None) -> tuple[dict[int, list[dict]], list[dict]]:
     """channel_id → найденные каналы Stalker (match: exact — то же название, loose — отличается только HD/SD),
     и «лишние» — каналы Stalker с этим префиксом, которым нет пары в наборе."""
     pool = _rows_with_prefix(rows, prefix) if prefix else []
@@ -60,7 +60,22 @@ def match_channels(channels: list[dict], rows: list[dict], prefix: str) -> tuple
         loose.setdefault(norm(r["name"], True), []).append(r)
     found: dict[int, list[dict]] = {}
     used: set[int] = set()
+    # самый надёжный путь: ID в Stalker = префикс источника + slug канала (IPTVXONE: «1.iptvx_» + «euronews-en»)
+    by_xml: dict[str, list[dict]] = {}
+    for r in rows:
+        by_xml.setdefault(r.get("xmltv_id") or "", []).append(r)
     for ch in channels:
+        slug = ch.get("slug") or ""
+        if not slug:
+            continue
+        for pf in {*(prefixes or []), prefix}:
+            hits = by_xml.get(f"{pf}{slug}") if pf else None
+            if hits:
+                found.setdefault(ch["id"], []).extend({**r, "match": "id"} for r in hits)
+    for ch in channels:
+        if ch["id"] in found:
+            used.update(r["id"] for r in found[ch["id"]])
+            continue
         hits = [(r, "exact") for r in exact.get(norm(ch["name"]), [])] if norm(ch["name"]) else []
         if not hits and norm(ch["name"], True):
             hits = [(r, "loose") for r in loose.get(norm(ch["name"], True), [])]
@@ -155,6 +170,11 @@ def file_prefixes(guide: dict[str, list[list[str]]], rows: list[dict], prefixes:
     return out
 
 
+def _tag(name: str) -> str:
+    m = _BRACKETS.search(_TAG.sub(" ", name or ""))
+    return m.group(0).strip("[] ").lower() if m else ""
+
+
 def match_pc(channels: list[dict], pc_channels: list[list[str]], rows: list[dict], prefix: str,
              own_key: str = "", guide: dict | None = None, prefixes_by_file: dict[str, str] | None = None) -> list[dict]:
     """По каждому каналу набора: id и название в файле ПК, ID для Stalker (prefix+id) и найденный канал портала.
@@ -181,6 +201,9 @@ def match_pc(channels: list[dict], pc_channels: list[list[str]], rows: list[dict
     for ch in channels:
         key, lkey = norm(ch["name"]), norm(ch["name"], True)
         hits = own_ex.get(key) or (own_lo.get(lkey) if lkey else None) or []
+        tag = _tag(ch["name"])
+        if tag:  # «Euronews [EN]» не то же самое, что «Euronews» русского файла: метка страны должна совпасть
+            hits = [h for h in hits if _tag(h[1]) == tag]
         if hits:
             for pc_id, pc_name in ((h[0], h[1]) for h in hits):
                 xid = f"{prefix}{pc_id}" if prefix else ""

@@ -627,7 +627,7 @@ def kit_router(services, require):
     def stalker_refresh_pack(pack: dict, snap: dict, prefix: str | None = None) -> dict:
         channels = store.list_channels(pack["id"])
         prefix = (prefix or "").strip() or detect_prefix([c["name"] for c in channels], snap["channels"], snap["prefixes"])
-        found, extra = match_channels(channels, snap["channels"], prefix)
+        found, extra = match_channels(channels, snap["channels"], prefix, snap["prefixes"])
         pc = pc_refresh_pack(pack, channels, snap, (prefix or "").strip())
         # название не совпало, но ID из файла ПК в Stalker есть — тоже считаем найденным (Армения: «Общественное ТВ» = H1)
         for r in pc.pop("rows", []):

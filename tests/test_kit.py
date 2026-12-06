@@ -1880,3 +1880,15 @@ def test_homoglyph_and_shared_epg_id():
     assert found[9][0]["number"] == 434 and found[9][0]["match"] == "exact"
     out = match_pc([{"id": 9, "name": "2х2"}], [["1295", "2x2"]], rows, "E4_", "e4")
     assert [r["stalker"]["number"] for r in out] == [434, 435]
+
+
+def test_stalker_id_equals_prefix_plus_slug_and_country_tag():
+    from miptv.kit.stalker_match import match_channels, match_pc
+    rows = [{"id": 1, "number": 3675, "name": "EuroNews English HD", "xmltv_id": "1.iptvx_euronews-en", "status": 1},
+            {"id": 2, "number": 326, "name": "EuroNews [ru]", "xmltv_id": "iptvx.one_1116", "status": 1},
+            {"id": 3, "number": 5012, "name": "Euronews [rs]", "xmltv_id": "Serb_3792", "status": 1}]
+    chans = [{"id": 7, "name": "Euronews [EN]", "slug": "euronews-en"}]
+    found, _ = match_channels(chans, rows, "", ["1.iptvx_", "Serb_"])
+    assert [r["number"] for r in found[7]] == [3675] and found[7][0]["match"] == "id"
+    out = match_pc(chans, [["1116", "Euronews"]], rows, "iptvx.one_", "iptvx_one")
+    assert out[0]["pc_id"] == ""  # метка [EN] не совпала с русским «Euronews»
