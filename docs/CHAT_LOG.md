@@ -276,3 +276,6 @@
 
 ## 1.162 (06.12)
 - [x] Мониторинг серверов в «Сервер»: miptv/fleet.py (опрос, ring-буфер 720 точек + таблица fleet_samples, миграция), miptv/fleet_agent.py (агент, только чтение), API /system/fleet, /system/fleet/{id}/history, POST /system/fleet/{id}/speed; фронт admin/static/fleet.js (спидометры, графики, карточки), стили в style.css. Оператор — напрямую; Сталкер — из stalker-stats.json (ничего на нём не менялось); Астра/Флюс — ssh ключом panel `data/fleet/key` с принудительной командой в authorized_keys (restrict,from=194.26.203.2), строка строится fleet.key_line(). Установка/откат — SSH/run-fleet-install.bat / run-fleet-rollback.bat (копия authorized_keys: /root/yai-backup-fleet-*). Частый опрос (5 с) только пока раздел открыт, иначе раз в минуту.
+
+## 1.162.1 (07.12)
+- [x] Новости → «В планах» обновлены; главная цель: EPG KIT вместо localhost на Stalker (шаги 1–3).
