@@ -30,6 +30,7 @@ from ..naming import epg_name, public, resolve
 from ..viewers import base_url, playlist as build_playlist
 from ..schedule import QueueError, Schedule, reflow
 from .. import applogs, feedback, logos, notices
+from ..fleet import SERVERS as fleet_servers
 from ..system import app_release, record_app_versions, server_info, speed_test
 from ..subscribers import MAC, SubscriberInput, derive_identity, mac_for_login
 
@@ -178,6 +179,8 @@ def admin_routes(services):
     db, cfg, sessions = services.db, services.config, services.sessions
     queue, engine = services.schedule, services.engine
     scanner, subscribers = services.scanner, services.subscribers
+
+    fleet_ids = {item['id'] for item in fleet_servers}
 
     def require(request: Request):
         session = sessions.get("admin", request.cookies.get(COOKIE))
@@ -1475,6 +1478,26 @@ def admin_routes(services):
             raise HTTPException(422, "Допустимо от 5 до 100 процентов")
         cfg.update({"EPG_BW_PCT": str(pct)})
         return speed_info()
+
+    @api.get("/system/fleet")
+    def fleet_info():
+        return services.fleet.overview()
+
+    @api.get("/system/fleet/{sid}/history")
+    def fleet_history(sid: str, minutes: int = 30):
+        if sid not in fleet_ids:
+            raise HTTPException(404, "Нет такого сервера")
+        return services.fleet.past(sid, max(5, min(minutes, 7 * 1440)))
+
+    @api.post("/system/fleet/{sid}/speed")
+    def fleet_speed(sid: str):
+        if sid not in fleet_ids:
+            raise HTTPException(404, "Нет такого сервера")
+        try:
+            services.fleet.speed_start(sid)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from None
+        return {"started": True}
 
     @api.get("/system")
     def system():

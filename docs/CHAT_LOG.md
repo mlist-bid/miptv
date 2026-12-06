@@ -273,3 +273,6 @@
 
 ## 1.161 (06.12)
 - [x] Украинские прокси: настройки EPG_PROXY_UA_URLS/EPG_PROXY_UA_HOSTS, kit/proxy.py (set_ua_rules, alive, ua_pick: первый живой), API /system/proxy (ua_*), /system/proxy/test {ua:true}, карточка в «Сервер». На серверах Астра 195.234.6.155 и Флюс 195.234.6.153 стоит yai-proxy:18888 (только с 194.26.203.2; снимок и откат: /root/yai-backup-ukraine-*/rollback.sh).
+
+## 1.162 (06.12)
+- [x] Мониторинг серверов в «Сервер»: miptv/fleet.py (опрос, ring-буфер 720 точек + таблица fleet_samples, миграция), miptv/fleet_agent.py (агент, только чтение), API /system/fleet, /system/fleet/{id}/history, POST /system/fleet/{id}/speed; фронт admin/static/fleet.js (спидометры, графики, карточки), стили в style.css. Оператор — напрямую; Сталкер — из stalker-stats.json (ничего на нём не менялось); Астра/Флюс — ssh ключом panel `data/fleet/key` с принудительной командой в authorized_keys (restrict,from=194.26.203.2), строка строится fleet.key_line(). Установка/откат — SSH/run-fleet-install.bat / run-fleet-rollback.bat (копия authorized_keys: /root/yai-backup-fleet-*). Частый опрос (5 с) только пока раздел открыт, иначе раз в минуту.

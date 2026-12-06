@@ -456,3 +456,68 @@ details.kit-group[open] > summary::before { content: '▾'; }
 
 .long-list .scroll { max-height: none; overflow: visible; border: 0; }
 .long-list thead th { position: sticky; top: 0; background: var(--bg, #fff); }
+
+/* 1.162: раздел «Сервер» — мониторинг серверов (спидометры, графики) */
+.fleet { display: grid; gap: .75rem; }
+.srv { background: var(--panel); border: 1px solid var(--line); border-radius: 15px; box-shadow: var(--shadow); min-width: 0; overflow: hidden; }
+.srv[open] { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.srv-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem 1.2rem; padding: .7rem 1rem; cursor: pointer; list-style: none; }
+.srv-head::-webkit-details-marker { display: none; }
+.srv-head::before { content: "▸"; color: var(--accent); margin-right: .15rem; transition: transform .2s; }
+.srv[open] > .srv-head::before { transform: rotate(90deg); }
+.srv-head:hover { background: var(--active); }
+.srv-title { display: flex; align-items: baseline; gap: .55rem; flex-wrap: wrap; min-width: 12rem; flex: 1 1 14rem; }
+.srv-title strong { font-size: 1.12rem; }
+.srv .dot { display: inline-block; inline-size: .7rem; block-size: .7rem; border-radius: 50%; background: var(--muted); align-self: center; }
+.srv .dot.ok { background: #34d399; box-shadow: 0 0 0 0 #34d39980; animation: pulse 2s infinite; }
+.srv .dot.bad { background: #f87171; }
+@keyframes pulse { 70% { box-shadow: 0 0 0 7px #34d39900; } 100% { box-shadow: 0 0 0 0 #34d39900; } }
+.minis { display: flex; flex-wrap: wrap; gap: .5rem 1.1rem; flex: 3 1 24rem; justify-content: flex-end; }
+.mini { display: grid; gap: .1rem; min-width: 5.2rem; font-variant-numeric: tabular-nums; }
+.mini small { color: var(--muted); font-size: .72rem; }
+.mini b { font-size: 1.02rem; }
+.mini .meter { block-size: 5px; }
+.srv-body { padding: .2rem 1rem 1rem; display: grid; gap: 1rem; border-top: 1px solid var(--line); }
+.gauges { display: grid; grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr)); gap: .5rem; }
+.gauge-box { margin: 0; text-align: center; background: radial-gradient(circle at 50% 35%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 70%), var(--surface);
+  border: 1px solid var(--line); border-radius: 14px; padding: .4rem .3rem .6rem; }
+.gauge-box figcaption { font-weight: 650; font-size: .9rem; margin-top: -.35rem; }
+.gauge-box small { display: block; min-height: 1.2em; padding: 0 .3rem; font-size: .72rem; overflow-wrap: anywhere; }
+.gauge { inline-size: 100%; max-inline-size: 13rem; block-size: auto; overflow: visible; }
+.gauge .g-track { fill: none; stroke: var(--line); stroke-width: 13; stroke-linecap: round; opacity: .55; }
+.gauge .g-zone { fill: none; stroke-width: 3; stroke-linecap: butt; opacity: .85; }
+.gauge .g-value { fill: none; stroke-width: 13; stroke-linecap: round; transition: stroke .4s; filter: drop-shadow(0 0 6px currentColor); }
+.gauge .g-tick { stroke: var(--muted); stroke-width: 1.4; opacity: .7; }
+.gauge .g-needle { transform-origin: 100px 100px; transform: rotate(-120deg); transition: transform 1s cubic-bezier(.2, .9, .3, 1.15); }
+.gauge .g-hand { fill: var(--accent); }
+.gauge .g-hub { fill: var(--panel); stroke: var(--accent); stroke-width: 3; }
+.gauge .g-text { fill: currentColor; font-size: 27px; font-weight: 760; text-anchor: middle; font-variant-numeric: tabular-nums; }
+.gauge .g-unit { fill: var(--muted); font-size: 11px; text-anchor: middle; }
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr)); gap: .75rem; }
+.chart-box { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: .6rem .7rem; min-width: 0; }
+.chart-box figcaption { display: flex; justify-content: space-between; gap: .5rem; flex-wrap: wrap; font-weight: 650; font-size: .92rem; }
+.chart-now { color: var(--muted); font-weight: 500; font-size: .8rem; font-variant-numeric: tabular-nums; }
+.chart-wrap { position: relative; }
+.chart2 { inline-size: 100%; block-size: auto; display: block; }
+.c-grid { stroke: var(--line); stroke-width: 1; stroke-dasharray: 3 4; opacity: .7; }
+.c-axis { fill: var(--muted); font-size: 10px; }
+.c-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.c-empty { fill: var(--muted); text-anchor: middle; font-size: 13px; }
+.legend { display: flex; gap: .8rem; font-size: .75rem; color: var(--muted); }
+.legend i, .chart-tip i { display: inline-block; inline-size: .65rem; block-size: .65rem; border-radius: 3px; margin-right: .3rem; }
+.chart-tip { position: absolute; top: 0; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: .35rem .55rem;
+  font-size: .75rem; pointer-events: none; box-shadow: var(--shadow); z-index: 2; white-space: nowrap; }
+.ranges { display: flex; gap: .3rem; flex-wrap: wrap; }
+.ranges button { padding: .25rem .6rem; font-size: .8rem; }
+.core-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(1.5rem, 1fr)); gap: 4px; }
+.core { position: relative; block-size: 3.2rem; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; display: flex; align-items: flex-end; overflow: hidden; }
+.core i { inline-size: 100%; transition: height .6s; opacity: .85; }
+.core small { position: absolute; inset: auto 0 1px; text-align: center; font-size: .6rem; color: #fff; text-shadow: 0 0 3px #000; }
+.chips { display: flex; flex-wrap: wrap; gap: .4rem; }
+.chip { border: 1px solid var(--line); border-radius: 999px; padding: .15rem .6rem; font-size: .78rem; background: var(--surface); }
+.chip.on { border-color: #34d39988; color: #34d399; }
+.chip.off { border-color: #f8717188; color: #f87171; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1rem; }
+.speedbox .gauges { grid-template-columns: repeat(auto-fit, minmax(10.5rem, 14rem)); }
+.op-fold { opacity: .95; }
+@media (prefers-reduced-motion: reduce) { .gauge .g-needle, .core i, .srv .dot.ok { transition: none; animation: none; } }

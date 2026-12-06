@@ -9,6 +9,7 @@ from .extepg import ExtEpg
 from .epgx import FIXED as EPGX_FIXED, Epgx
 from .epgx_api import epgx_router, public_routes as epgx_public
 from .extepg_api import extepg_router, public_routes as extepg_public
+from .fleet import Fleet
 from .health import Health
 from .health_api import health_router
 from .kit import KitService
@@ -79,6 +80,7 @@ class Services:
         self.playlists = Playlists(cfg, self.db)
         self.sessions, self.subscribers = Sessions(self.db), Subscribers(self.db, cfg, self.playlists)
         self.stalker = Stalker(cfg, self.db)
+        self.fleet = Fleet(cfg, self.db, self.stalker)
         self.linking = Linking(self.db, cfg, self.subscribers, self.stalker, self.playlists)
 
     def epgx_sources(self):
@@ -195,6 +197,14 @@ def create_app(root="/opt/miptv", services=None):
                 except Exception as exc:
                     LOG.warning("Замер нагрузки не удался (%s)", type(exc).__name__)
 
+        def fleet_samples():
+            # раздел «Сервер»: раз в 5 с (пока он открыт) или раз в минуту — Оператор, Сталкер, Астра, Флюс
+            while not finished.wait(5):
+                try:
+                    s.fleet.tick()
+                except Exception as exc:
+                    LOG.warning("Замер серверов не удался (%s)", type(exc).__name__)
+
         def playlist_notifications():
             while not finished.is_set():
                 try:
@@ -246,6 +256,7 @@ def create_app(root="/opt/miptv", services=None):
             Thread(target=kit_tick, daemon=True, name="kit-tick").start()
             Thread(target=epgx_tick, daemon=True, name="epgx-tick").start()
             Thread(target=health_samples, daemon=True, name="health-samples").start()
+            Thread(target=fleet_samples, daemon=True, name="fleet-samples").start()
             sampler.start()
             Thread(target=app_versions, daemon=True, name="app-versions").start()
             yield
@@ -317,7 +328,7 @@ def create_app(root="/opt/miptv", services=None):
     @app.get("/admin/static/{asset}")
     def static(asset: str, request: Request):
         if asset not in {"logo.jpg", "app.js", "common.js", "login.js", "style.css", "hls.min.js", "hls.LICENSE", "player.js",
-                         "playlists.js", "countries.js", "channels.js", "viewers.js", "tvsettings.js", "series.js", "epgimport.js", "newfilms.js", "journal.js", "changelog.js", "stalker.js", "epg.js", "kit.js", "health.js", "shell.js", "icons.svg", "i18n.js", "uk.json"}:
+                         "playlists.js", "countries.js", "channels.js", "viewers.js", "tvsettings.js", "series.js", "epgimport.js", "newfilms.js", "journal.js", "changelog.js", "stalker.js", "fleet.js", "epg.js", "kit.js", "health.js", "shell.js", "icons.svg", "i18n.js", "uk.json"}:
             return Response(status_code=404)
         return serve(asset, request)
 

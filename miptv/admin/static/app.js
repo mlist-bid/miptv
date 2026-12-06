@@ -12,6 +12,7 @@ import {newsView} from './changelog.js';
 import {viewersCard} from './viewers.js';
 import {auditView, dialog, overview, playlistPicker, playlistView} from './playlists.js';
 import {stalkerView} from './stalker.js';
+import {fleetSection} from './fleet.js';
 import {epgView} from './epg.js';
 import {auditTabs, brokenView, collectView, healthView, incidentsView} from './health.js';
 
@@ -924,7 +925,8 @@ async function serverView() {
   const dates = item => item?.dates?.files ? item.dates.files + (item.dates.capped ? '+' : '') + ' файлов в корне, самый старый ' + item.dates.oldest_days + ' дн., самый новый ' + item.dates.newest_days + ' дн.' : '';
   const own = Object.entries(info.own).map(([name, item]) => [name, size(item)]);
   const old = info.old_site ? Object.entries(info.old_site).map(([name, item]) => [name, size(item), dates(item)]) : [];
-  return {node: el('div', {className: 'stack'}, heading('Сервер'),
+  const fleet = await fleetSection();
+  const opCards = el('div', {className: 'stack'},
     card(el('h2', {}, 'Диск'), meter, el('p', {}, 'Занято ' + info.disk.used_gb + ' из ' + info.disk.total_gb + ' ГБ (' + used + '%), свободно ' + info.disk.free_gb + ' ГБ'),
       used >= 85 ? el('p', {className: 'bad', role: 'alert'}, 'Диск почти заполнен. Освободите место (см. ниже).') : null,
       el('p', {className: 'muted'}, 'Нагрузка: ' + info.load.join(' / ') + (info.memory_mb.MemTotal ? ' · Память свободна ' + info.memory_mb.MemAvailable + ' из ' + info.memory_mb.MemTotal + ' МБ' : ''))),
@@ -944,7 +946,12 @@ async function serverView() {
     card(el('h2', {}, 'Папки miptv'), table(['Папка', 'Размер'], own)),
     card(el('h2', {}, 'Старый сайт mlist.bid (только просмотр)'), old.length ? table(['Папка', 'Размер', 'Файлы'], old) : el('p', {className: 'muted'}, 'Папка старого сайта недоступна'),
       el('p', {className: 'muted'}, 'temp и logs на старом сайте постоянно растут. Эта панель их не меняет и не удаляет. Чистка делается отдельно и безопасно: только файлы старше нескольких дней, сам сайт и база не затрагиваются. Напишите разработчику, он подготовит проверенную команду.'))
-  )};
+  );
+  const fold = el('details', {className: 'srv op-fold', open: localStorage.getItem('miptv-fleet-op') === '1'},
+    el('summary', {className: 'srv-head'}, el('strong', {}, 'Оператор: диск, прокси, скорость, папки, старый сайт'),
+      el('small', {className: 'muted'}, ' — нажмите, чтобы развернуть; прежние настройки здесь, ничего не пропало')), el('div', {className: 'srv-body'}, opCards));
+  fold.addEventListener('toggle', () => { try { localStorage.setItem('miptv-fleet-op', fold.open ? '1' : '0'); } catch { /* память браузера недоступна */ } });
+  return {node: el('div', {className: 'stack'}, heading('Сервер'), fleet.node, fold), dispose: fleet.dispose};
 }
 
 async function render() {

@@ -229,6 +229,11 @@ MIGRATIONS = (
     "ALTER TABLE health_samples ADD COLUMN ssh INTEGER",
     "ALTER TABLE health_samples ADD COLUMN rss REAL",
     "ALTER TABLE health_samples ADD COLUMN fds INTEGER",
+    # 1.162: история нагрузки наших серверов (раздел «Сервер»), раз в минуту, хранится 7 дней
+    """
+    CREATE TABLE IF NOT EXISTS fleet_samples(at INTEGER NOT NULL, server TEXT NOT NULL, cpu REAL, mem REAL, rx INTEGER, tx INTEGER, load1 REAL,
+                               gpu REAL, temp REAL, conn INTEGER, PRIMARY KEY(at, server))
+    """,
 )
 
 

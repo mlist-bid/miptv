@@ -303,7 +303,7 @@ def test_scan_mac_cannot_be_pinned_to_channel(authorized):
 def test_health_reports_version(authorized):
     client, _ = authorized
     data = client.get("/api/health").json()
-    assert data["status"] == "ok" and data["version"] == "1.161"
+    assert data["status"] == "ok" and data["version"] == "1.162"
 
 
 def test_channel_identifier_is_normalized_and_errors_are_specific(authorized):
@@ -636,3 +636,26 @@ def test_ukrainian_proxies_failover_and_hidden_password(authorized, monkeypatch)
     assert admin.put("/api/admin/system/proxy", headers=csrf, json={"ua_urls": "socks5://x", "ua_hosts": ""}).status_code == 422
     admin.put("/api/admin/system/proxy", headers=csrf, json={"ua_urls": "", "ua_hosts": "", "ua_clear": True})
     assert proxy.proxy_for("api-prosto-player.prosto.tv") == ""
+
+
+def test_fleet_monitoring_rates_key_line_and_endpoints(authorized, monkeypatch):
+    from miptv import fleet, fleet_agent
+    admin, csrf = authorized
+    # авторизованная выдача: четыре сервера, у «Астры» и «Флюса» доступ ещё не настроен
+    got = admin.get("/api/admin/system/fleet").json()
+    assert [s["id"] for s in got] == ["operator", "stalker", "astra", "flyus"]
+    assert [s["access"] for s in got if s["id"] in ("astra", "flyus")] == [False, False]
+    assert admin.get("/api/admin/system/fleet/nope/history").status_code == 404
+    assert admin.post("/api/admin/system/fleet/stalker/speed", headers=csrf).status_code == 409
+    # ключ: только отчёт, только с адреса «Оператора», без терминала; строка помещается в лимит sshd
+    line = fleet.key_line("ssh-ed25519 AAAAkey")
+    assert line.startswith('restrict,from="194.26.203.2",command="echo ') and line.endswith(" ssh-ed25519 AAAAkey miptv-fleet") and len(line) < 8000
+    # скорости считаются по двум снимкам
+    snap = fleet_agent.snapshot()
+    later = {**snap, "t": snap["t"] + 5, "net": {"eth0": {"rx": 5_000_000, "tx": 1_000_000, "rxp": 500, "txp": 100, "rxe": 0, "txe": 0, "mbit": 1000, "up": True}}}
+    first = {**snap, "net": {"eth0": {"rx": 0, "tx": 0, "rxp": 0, "txp": 0, "rxe": 0, "txe": 0, "mbit": 1000, "up": True}}}
+    service = fleet.Fleet.__new__(fleet.Fleet)
+    view = service.derive(fleet.BY_ID["astra"], later, first, 12)
+    assert round(view["rx"]) == 1_000_000 and round(view["tx"]) == 200_000 and view["net"]["eth0"]["rxp"] == 100
+    point = fleet.Fleet.point(view)
+    assert point["rx"] == 1_000_000 and 0 <= point["mem"] <= 100
