@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from ..config import SLUG
 from ..viewers import base_url
 from .errtext import pack_status
+from .stalker_match import detect_prefix, match_channels
 from .store import resolve_zone
 
 
@@ -377,6 +378,8 @@ def kit_router(services, require):
                 if p["last_run"]:
                     p["last_run"]["hidden_errors"] = max(p["last_run"]["hidden_errors"], 1)
             p["progress"] = kit.pack_progress(p["id"])
+            st = store.get_stalker_pack(p["id"])
+            p["stalker"] = {k: st[k] for k in ("prefix", "checked_at", "total", "found", "missing")} | {"extra": len(st["extra"])} if st else None
             srcs = store.list_sources(p["id"])
             p["errors_hidden"] = bool(srcs) and all(x.get("hide_errors") for x in srcs)
             p["new_channels"] = sum(
@@ -595,6 +598,41 @@ def kit_router(services, require):
     def delete_source(source_id: int):
         if not store.delete_source(source_id):
             raise HTTPException(404, "Источник не найден")
+
+    def stalker_snapshot(force: bool):
+        stalker = getattr(services, "stalker", None)
+        if stalker is None or not getattr(stalker, "configured", False):
+            raise HTTPException(503, "Портал Stalker не подключён к панели")
+        try:
+            return stalker.epg_channels(force=force)
+        except HTTPException:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(503, f"Stalker сейчас недоступен: {str(exc)[:200]}") from None
+
+    def stalker_refresh_pack(pack: dict, snap: dict, prefix: str | None = None) -> dict:
+        channels = store.list_channels(pack["id"])
+        prefix = (prefix or "").strip() or detect_prefix([c["name"] for c in channels], snap["channels"], snap["prefixes"])
+        found, extra = match_channels(channels, snap["channels"], prefix)
+        store.save_stalker_match(pack["id"], prefix, channels, found, extra)
+        info = store.get_stalker_pack(pack["id"])
+        return {"pack": pack["title"], "prefix": prefix, "total": info["total"], "found": info["found"],
+                "missing": info["missing"], "extra": len(info["extra"])}
+
+    @router.post("/packs/{pack_id}/stalker/refresh")
+    def stalker_refresh(pack_id: int, body: dict | None = Body(default=None)):
+        """Обновить ID ЭПГ из Stalker для набора: найти префикс и пары каналов по названию. На Stalker ничего не пишется."""
+        pack = store.get_pack(pack_id)
+        if not pack:
+            raise HTTPException(404, "Набор не найден")
+        return stalker_refresh_pack(pack, stalker_snapshot(True), (body or {}).get("prefix"))
+
+    @router.post("/stalker/refresh-all")
+    def stalker_refresh_all():
+        snap = stalker_snapshot(True)
+        results = [stalker_refresh_pack(p, snap) for p in store.list_packs()]
+        return {"packs": len(results), "found": sum(r["found"] for r in results), "missing": sum(r["missing"] for r in results),
+                "results": results}
 
     @router.post("/sources/{source_id}/run")
     def run_source(source_id: int, days: int | None = Query(default=None, ge=1, le=21)):

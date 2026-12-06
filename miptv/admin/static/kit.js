@@ -318,6 +318,9 @@ async function packsListView() {
         lr ? el('div', {className: lr.errors ? 'bad' : 'ok'},
           `Обновлено: ${lr.scope} · каналов ${num(lr.channels)}, передач ${num(lr.programmes)}` + (lr.errors ? `, ошибок ${lr.errors}` : lr.hidden_errors ? ', известные проблемы скрыты' : ', без ошибок')) : null,
         lr?.hidden_errors ? el('div', {className: 'warn'}, '⚠ Известные проблемы (скрыты из красного): ' + lr.hidden_errors) : null,
+        p.stalker ? el('div', {className: p.stalker.missing ? 'warn' : 'ok'},
+          `Stalker (${p.stalker.prefix || 'префикс не найден'}): найдено ${num(p.stalker.found)} из ${num(p.stalker.total)}` +
+          (p.stalker.missing ? `, не найдено ${num(p.stalker.missing)}` : '') + ' · ' + stamp(p.stalker.checked_at)) : el('div', {className: 'muted'}, 'Stalker: ещё не сверялось'),
         el('div', {className: 'bar'},
           p.new_channels ? el('span', {className: 'badge kit-chip new'}, 'NEW на сайтах: ' + p.new_channels) : null,
           !p.running && !p.errors_hidden && (p.last_build_ok === 0 || lr?.errors) ? action('Причина ошибки', () => showReason(p)) : null)),
@@ -338,6 +341,11 @@ async function packsListView() {
           await refresh();
         }),
         el('a', {href: '#epg/kit/' + p.id, className: 'button'}, 'Открыть'),
+        action('Сверить со Stalker', async () => {
+          const r = await api('/kit/packs/' + p.id + '/stalker/refresh', 'POST', {});
+          tell(`«${p.title}»: префикс ${r.prefix || 'не найден'}, найдено в Stalker ${r.found} из ${r.total}, не найдено ${r.missing}, лишних в Stalker ${r.extra}`, !r.prefix);
+          await refresh();
+        }),
         el('a', {href: '/kit/view/' + p.slug + '/', target: '_blank', rel: 'noopener', className: 'button', title: 'Публичная страница: каналы набора, что скачано и когда обновлено'}, 'Показать сайт'),
         action(p.errors_hidden ? 'Показать ошибки' : 'Скрыть ошибки', async () => {
           await api('/kit/packs/bulk', 'POST', {action: p.errors_hidden ? 'show_errors' : 'hide_errors', ids: [p.id]});
@@ -551,6 +559,11 @@ async function packsListView() {
       {title: 'Смотреть и обновить', note: 'Открывается без пароля, как и сами файлы', items: [
         link('Сайт просмотра', '/kit/view/', 'Публичный сайт: все наборы, каналы, что скачано, когда обновлено и сама программа канала.', '', true),
         link('Скрипты сайтов', '#epg/kit/scripts', 'Скрипты, по которым панель читает сайты телепрограмм. Править, если сайт сменил вёрстку.'),
+        btn('Сверить все со Stalker', 'Прочитать из портала Stalker ID ЭПГ каналов (только чтение) и найти пару каждому каналу наборов по названию. Результат виден на сайте просмотра. На Stalker ничего не меняется.', async () => {
+          const r = await api('/kit/stalker/refresh-all', 'POST', {});
+          tell(`Сверено наборов: ${r.packs}, найдено в Stalker каналов: ${num(r.found)}, не найдено: ${num(r.missing)}`);
+          data = await api('/kit/packs'); paint();
+        }, 'go'),
         btn('Обновить список', 'Заново загрузить карточки наборов, без запуска сбора.', async () => { data = await api('/kit/packs'); paint(); })]},
       {title: 'Опасная зона', note: 'Каналы и источники остаются; передачи потом собираются заново', tone: 'danger', items: [
         btn('Стереть у отмеченных', 'Стереть собранные передачи у наборов с галочкой. Потом нужно собрать заново.', async () => {

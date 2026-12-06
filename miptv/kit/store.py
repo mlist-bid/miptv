@@ -136,6 +136,27 @@ MIGRATIONS = (
     """ALTER TABLE catalog ADD COLUMN prev_name TEXT NOT NULL DEFAULT '';
     ALTER TABLE catalog ADD COLUMN is_renamed INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE catalog ADD COLUMN renamed_at REAL""",
+    # 7: 1.157 — сверка каналов набора с каналами Stalker (ID ЭПГ портала), только справочно
+    """CREATE TABLE stalker_pack(
+        pack_id INTEGER PRIMARY KEY REFERENCES packs(id) ON DELETE CASCADE,
+        prefix TEXT NOT NULL DEFAULT '',
+        checked_at REAL NOT NULL,
+        total INTEGER NOT NULL DEFAULT 0,
+        found INTEGER NOT NULL DEFAULT 0,
+        missing INTEGER NOT NULL DEFAULT 0,
+        extra_json TEXT NOT NULL DEFAULT '[]'
+    );
+    CREATE TABLE stalker_match(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+        itv_id INTEGER,
+        number INTEGER,
+        name TEXT NOT NULL DEFAULT '',
+        xmltv_id TEXT NOT NULL DEFAULT '',
+        status INTEGER,
+        match TEXT NOT NULL DEFAULT 'exact'
+    );
+    CREATE INDEX stalker_match_channel ON stalker_match(channel_id)""",
 )
 
 
@@ -948,6 +969,37 @@ class KitStore:
             (pack_id, win_start, win_end),
         )
         return channels, progs
+
+    # ---------- сверка со Stalker ----------
+    def save_stalker_match(self, pack_id: int, prefix: str, channels: list[dict], found: dict, extra: list[dict], now: float | None = None):
+        now = time() if now is None else now
+        ids = [c["id"] for c in channels]
+        with self.write() as db:
+            db.execute("DELETE FROM stalker_match WHERE channel_id IN (SELECT id FROM channels WHERE pack_id=?)", (pack_id,))
+            for cid, rows in found.items():
+                for r in rows:
+                    db.execute("INSERT INTO stalker_match(channel_id,itv_id,number,name,xmltv_id,status,match) VALUES(?,?,?,?,?,?,?)",
+                               (cid, r.get("id"), r.get("number"), r.get("name") or "", r.get("xmltv_id") or "", r.get("status"), r.get("match") or "exact"))
+            slim = [{"id": r.get("id"), "number": r.get("number"), "name": r.get("name") or "", "xmltv_id": r.get("xmltv_id") or "",
+                     "status": r.get("status")} for r in extra]
+            db.execute(
+                """INSERT INTO stalker_pack(pack_id,prefix,checked_at,total,found,missing,extra_json) VALUES(?,?,?,?,?,?,?)
+                   ON CONFLICT(pack_id) DO UPDATE SET prefix=excluded.prefix, checked_at=excluded.checked_at, total=excluded.total,
+                   found=excluded.found, missing=excluded.missing, extra_json=excluded.extra_json""",
+                (pack_id, prefix, now, len(ids), len([i for i in ids if i in found]), len([i for i in ids if i not in found]),
+                 json.dumps(slim, ensure_ascii=False)))
+
+    def get_stalker_pack(self, pack_id: int):
+        row = self.one("SELECT * FROM stalker_pack WHERE pack_id=?", (pack_id,))
+        if row:
+            row["extra"] = json.loads(row.pop("extra_json") or "[]")
+        return row
+
+    def stalker_matches(self, pack_id: int) -> dict[int, list[dict]]:
+        out: dict[int, list[dict]] = {}
+        for r in self.all("""SELECT m.* FROM stalker_match m JOIN channels c ON c.id=m.channel_id WHERE c.pack_id=? ORDER BY m.id""", (pack_id,)):
+            out.setdefault(r["channel_id"], []).append(r)
+        return out
 
     # ---------- история сборов (runs) ----------
     def start_run(self, pack_id: int, source_id: int | None = None, now: float | None = None) -> int:

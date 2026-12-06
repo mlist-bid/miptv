@@ -226,3 +226,7 @@
 
 ## 1.156 (06.12)
 - [x] Сайт просмотра KIT: колонки №, ID на выходе (prefix+slug), № на сайте, регион, категория; карточка данных на странице канала; поиск по ним.
+
+## 1.157 (06.12)
+- [x] Сверка набора со Stalker: stalker.epg_channels (read-only), kit/stalker_match.py (префикс по названиям, точное и «без HD» совпадение), таблицы stalker_pack/stalker_match (миграция 7), API /kit/packs/{id}/stalker/refresh и /kit/stalker/refresh-all, колонка «ID в Stalker» и кнопка на сайте просмотра /kit/view/. На Stalker ничего не пишется.
+- [ ] Позже (по просьбе оператора): заменить ID каналов в Stalker на ID на выходе из EPG KIT, чтобы оператор перешёл с localhost-файлов на панель.

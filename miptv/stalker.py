@@ -995,6 +995,18 @@ class Stalker:
                     "covered_now": int(covered or 0), "missing": missing}
         return self.cached("epg", 600, build)
 
+    def epg_channels(self, force=False):
+        """Каналы портала с ID ЭПГ и префиксы его источников — только чтение (для сверки с EPG KIT)."""
+        if force:
+            with self.cache_lock:
+                self.cache.pop("epg-ids", None)
+
+        def build():
+            prefixes = [(r["id_prefix"] or "") for r in self.db.all("SELECT id_prefix FROM epg_setting")]
+            rows = self.db.all("SELECT id, number, name, xmltv_id, status FROM itv WHERE xmltv_id<>''")
+            return {"prefixes": sorted({p for p in prefixes if p}), "channels": rows}
+        return self.cached("epg-ids", 300, build)
+
     # ---------- автосообщение о новых каналах (раз в день) ----------
     def news_settings(self):
         rows = {r["key"]: r["value"] for r in self.local.all("SELECT key, value FROM settings WHERE key LIKE 'STALKER_NEWS_%'")}

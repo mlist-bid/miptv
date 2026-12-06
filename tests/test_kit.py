@@ -1715,3 +1715,50 @@ def test_kit_view_shows_output_id_and_details(authorized, services):
     page = client.get(f"/kit/view/outid/{ch['id']}").text
     assert "UA_" + ch["slug"] in page and "ID на выходе" in page
     assert "UA_" + ch["slug"] in client.get("/kit/view/outid/?q=UA_").text
+
+
+def test_stalker_match_module():
+    from miptv.kit.stalker_match import detect_prefix, match_channels, norm
+    assert norm("RAI <span>Sport</span> HD [it]", True) == "rai sport"
+    assert norm("Rai Sport") == "rai sport" and norm("Rai Sport HD") != norm("Rai Sport")
+    rows = [
+        {"id": 1, "number": 5, "name": "RAI Sport [it]", "xmltv_id": "Ital_680", "status": 1},
+        {"id": 2, "number": 6, "name": "Canale 5 HD", "xmltv_id": "Ital_12", "status": 1},
+        {"id": 3, "number": 7, "name": "Other", "xmltv_id": "Ital_99", "status": 1},
+        {"id": 4, "number": 8, "name": "Canale 5", "xmltv_id": "de_1", "status": 1},
+    ]
+    chans = [{"id": 10, "name": "Rai Sport"}, {"id": 11, "name": "Canale 5"}, {"id": 12, "name": "Nonexistent"}]
+    assert detect_prefix([c["name"] for c in chans], rows, ["Ital_", "de_"]) == "Ital_"
+    found, extra = match_channels(chans, rows, "Ital_")
+    assert found[10][0]["xmltv_id"] == "Ital_680" and found[10][0]["match"] == "exact"
+    assert found[11][0]["xmltv_id"] == "Ital_12" and found[11][0]["match"] == "loose"
+    assert 12 not in found and [r["id"] for r in extra] == [3]
+
+
+def test_stalker_refresh_and_view(authorized, services):
+    client, csrf = authorized
+    store = services.kit.store
+    pack = store.create_pack("Италия-тест", slug="ital-test")
+    src = store.create_source(pack["id"], "s", "xmltv", config={"url": "https://x"})
+    a = store.upsert_channel(pack["id"], src["id"], "Rai Sport", source_number="1")
+    b = store.upsert_channel(pack["id"], src["id"], "Нет такого", source_number="2")
+    snap = {"prefixes": ["Ital_"], "channels": [
+        {"id": 1, "number": 5, "name": "RAI Sport [it]", "xmltv_id": "Ital_680", "status": 1},
+        {"id": 3, "number": 7, "name": "Лишний", "xmltv_id": "Ital_99", "status": 1}]}
+    services.stalker.epg_channels = lambda force=False: snap
+    services.stalker.__class__.configured = property(lambda self: True)
+    try:
+        r = client.post(f"/api/admin/kit/packs/{pack['id']}/stalker/refresh", headers=csrf, json={})
+        assert r.status_code == 200, r.text
+        assert r.json()["prefix"] == "Ital_" and r.json()["found"] == 1 and r.json()["missing"] == 1 and r.json()["extra"] == 1
+        page = client.get("/kit/view/ital-test/").text
+        assert "Ital_680" in page and "не найден на Stalker" in page and "Обновить ID Stalker" in page
+        assert "Ital_680" not in client.get("/kit/view/ital-test/?st=missing").text
+        assert "Ital_99" in client.get("/kit/view/ital-test/?st=extra").text
+        assert "Ital_680" in client.get(f"/kit/view/ital-test/{a['id']}").text
+        assert "1 из 2" in client.get("/kit/view/").text
+        assert client.get("/kit/view/app.js").status_code == 200
+        r = client.post("/api/admin/kit/stalker/refresh-all", headers=csrf, json={})
+        assert r.status_code == 200 and r.json()["found"] >= 1
+    finally:
+        del services.stalker.__class__.configured
