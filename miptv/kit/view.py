@@ -36,25 +36,99 @@ def _out_id(pack: dict, ch: dict) -> str:
     return prefix + slug if prefix and not slug.startswith(prefix) else slug
 
 
-VIEW_JS = """document.addEventListener('click', async event => {
-  const button = event.target.closest('[data-refresh]');
-  if (!button) return;
-  const note = document.getElementById('refresh-note');
-  const label = button.textContent;
-  button.disabled = true; button.textContent = 'Сверяю со Stalker…';
-  try {
-    const session = await fetch('/api/admin/session', {cache: 'no-store'});
-    if (!session.ok) throw new Error('Нужно войти в панель /admin/ в этом же браузере');
-    const {csrf} = await session.json();
-    const response = await fetch(button.dataset.refresh, {method: 'POST', headers: {'X-CSRF-Token': csrf, 'Content-Type': 'application/json'}, body: '{}'});
-    const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : 'Не удалось обновить');
-    location.reload();
-  } catch (error) {
-    button.disabled = false; button.textContent = label;
-    if (note) note.textContent = error.message;
+VIEW_JS = """(() => {
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  let token = null;
+  async function csrf() {
+    if (token) return token;
+    const r = await fetch('/api/admin/session', {cache: 'no-store'});
+    if (!r.ok) throw new Error('Нужно войти в панель /admin/ в этом же браузере');
+    token = (await r.json()).csrf;
+    return token;
   }
-});
+  async function post(url, body) {
+    const t = await csrf();
+    const r = await fetch(url, {method: 'POST', headers: {'X-CSRF-Token': t, 'Content-Type': 'application/json'}, body: JSON.stringify(body || {})});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : 'Не удалось выполнить');
+    return d;
+  }
+  async function get(url) {
+    const r = await fetch(url, {cache: 'no-store'});
+    if (!r.ok) throw new Error('нет ответа панели');
+    return r.json();
+  }
+  const note = text => { const n = document.getElementById('refresh-note'); if (n) n.textContent = text; };
+
+  async function watch(box) {
+    const go = box.querySelector('.go'), stop = box.querySelector('.stop'), bar = box.querySelector('progress'), st = box.querySelector('.st');
+    go.disabled = true; stop.hidden = false; bar.hidden = false;
+    let polls = 0, seen = false, state = {};
+    for (;;) {
+      try { state = await get(box.dataset.state); } catch (e) { st.textContent = ' ' + e.message; break; }
+      if (state.running) seen = true;
+      const pr = state.progress;
+      if (pr) {
+        bar.value = pr.percent;
+        st.textContent = ' ' + pr.percent + '% · ' + (pr.what || '') + (pr.channels_total ? ' · каналов ' + pr.channels_done + '/' + pr.channels_total : '') + (pr.stopping ? ' · останавливаю…' : '');
+      } else if (state.running) st.textContent = ' идёт…';
+      polls++;
+      if (!state.running && (seen || polls > 3)) break;
+      await sleep(1500);
+    }
+    stop.hidden = true; bar.hidden = true;
+    const r = state.result;
+    let text = ' готово';
+    if (r) text = r.ok ? ' обновлено, передач: ' + r.programmes : ' не получилось: ' + (r.error || 'ошибка');
+    else if (state.last_programmes != null) text = ' готово: каналов ' + (state.channels || 0) + ', передач ' + (state.last_programmes || 0) + (state.last_error ? ' (были ошибки)' : '');
+    st.textContent = text + ' — обновляю страницу…';
+    await sleep(2000);
+    location.reload();
+  }
+
+  document.addEventListener('click', async event => {
+    const refresh = event.target.closest('[data-refresh]');
+    if (refresh) {
+      const label = refresh.textContent;
+      refresh.disabled = true; refresh.textContent = 'Сверяю со Stalker…';
+      try { await post(refresh.dataset.refresh); location.reload(); }
+      catch (error) { refresh.disabled = false; refresh.textContent = label; note(error.message); }
+      return;
+    }
+    const go = event.target.closest('.runbox .go');
+    if (go) {
+      const box = go.closest('.runbox');
+      const st = box.querySelector('.st');
+      go.disabled = true; st.textContent = ' запускаю…';
+      try { await post(box.dataset.run); watch(box); }
+      catch (error) { go.disabled = false; st.textContent = ' ' + error.message; }
+      return;
+    }
+    const stop = event.target.closest('.runbox .stop');
+    if (stop) {
+      const box = stop.closest('.runbox');
+      stop.disabled = true;
+      try { await post(box.dataset.stop); box.querySelector('.st').textContent = ' останавливаю…'; } catch (error) { box.querySelector('.st').textContent = ' ' + error.message; }
+      return;
+    }
+    const ign = event.target.closest('[data-ignore]');
+    if (ign) {
+      ign.disabled = true;
+      try { await post(ign.dataset.ignore, {ignore: ign.dataset.flag !== '0', note: 'оператор: программа появится позже / канал отключён в источнике'}); location.reload(); }
+      catch (error) { ign.disabled = false; note(error.message); }
+    }
+  });
+
+  (async () => {
+    try { await csrf(); } catch (e) {
+      document.querySelectorAll('.adm').forEach(x => x.remove());  // посторонним кнопки управления не показываем
+      return;
+    }
+    document.querySelectorAll('.runbox[data-resume]').forEach(async box => {
+      try { const s = await get(box.dataset.state); if (s.running) watch(box); } catch (e) { /* ничего */ }
+    });
+  })();
+})();
 """
 
 
@@ -69,14 +143,26 @@ def _stalker_cell(info, matches) -> str:
         loose = " <span class=dim title='название отличается только HD/SD'>≈</span>" if m.get("match") == "loose" else ""
         off = " <span class=dim>(выключен в Stalker)</span>" if m.get("status") == 0 else ""
         name = re.sub(r"<[^>]+>", "", m.get("name") or "")
-        out.append(f"<code>{html.escape(m['xmltv_id'])}</code>{loose}{off}<div class=dim>№{m.get('number') or '—'} · {html.escape(name)}</div>")
+        out.append(f"<code>{html.escape(m['xmltv_id'])}</code>{loose}{off}<div class=dim>в Stalker: канал №{m.get('number') or '—'} «{html.escape(name)}»</div>")
     return "".join(out)
+
+
+def _runbox(run: str, state: str, stop: str, label: str = "⟳ Обновить", resume: bool = False, hint: str = "") -> str:
+    """Кнопка обновления с процентом и «Стоп»; работает через API панели (нужен вход в /admin/ в этом браузере)."""
+    return (f"<span class='runbox adm' data-run='{html.escape(run)}' data-state='{html.escape(state)}' data-stop='{html.escape(stop)}'"
+            f"{' data-resume=1' if resume else ''}><button class='go mini' title='{html.escape(hint, quote=True)}'>{label}</button> "
+            "<button class='stop mini' hidden title='Остановить сбор: уже собранное сохранится'>⏹ Стоп</button> "
+            "<progress max=100 value=0 hidden></progress><span class='st dim'></span></span>")
+
+
+EXTRA_CSS = ("<style>.mini{padding:3px 9px;font-size:12px}progress{width:110px;height:10px;vertical-align:middle}"
+             ".runbox{white-space:nowrap}.ign{font-size:12px}</style>")
 
 
 def _page(title: str, body: str, crumbs: str = "") -> HTMLResponse:
     text = ("<!doctype html><html lang=ru><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
             f"<title>{html.escape(title)}</title><link rel=stylesheet href='/epgx/view/style.css'>"
-            "<script src='/kit/view/app.js' defer></script></head><body><main>"
+            f"{EXTRA_CSS}<script src='/kit/view/app.js' defer></script></head><body><main>"
             f"<div class=dim><a href='/kit/view/'>Все наборы EPG KIT</a>{crumbs}</div><h1>{html.escape(title)}</h1>{body}</main></body></html>")
     return HTMLResponse(text, headers={"Cache-Control": "no-cache"})
 
@@ -114,10 +200,11 @@ def view_routes(services) -> APIRouter:
                 f"<tr><td><a href='/kit/view/{html.escape(p['slug'])}/'>{html.escape(p['title'])}</a>"
                 f"<div class=dim><code>{html.escape(p['slug'])}</code></div></td>"
                 f"<td class=t>{_stamp(mtime or p.get('last_build_at'), tz)}</td><td>{p['channels_count']}</td>"
-                f"<td>{p['programmes_count']}</td><td class=t>{_size(size) if size else '—'}</td><td>{stalker}</td></tr>")
-        body = ("<p class=bar><button data-refresh='/api/admin/kit/stalker/refresh-all'>Обновить ID Stalker у всех наборов</button> "
+                f"<td>{p['programmes_count']}</td><td class=t>{_size(size) if size else '—'}</td><td>{stalker}</td>"
+                f"<td>{_runbox(f'/api/admin/kit/packs/{p['id']}/build', f'/api/admin/kit/packs/{p['id']}/state', f'/api/admin/kit/packs/{p['id']}/stop', '⟳ Обновить набор', False, 'Собрать телепрограмму всего набора заново')}</td></tr>")
+        body = ("<p class=bar><button class=adm data-refresh='/api/admin/kit/stalker/refresh-all'>Обновить ID Stalker у всех наборов</button> "
                 "<span id=refresh-note class=dim></span></p>"
-                "<table><tr><th>Набор</th><th>Обновлён</th><th>Каналов</th><th>Передач</th><th>Размер файла</th><th>Найдено в Stalker</th></tr>"
+                "<table><tr><th>Набор</th><th>Обновлён</th><th>Каналов</th><th>Передач</th><th>Размер файла</th><th>Найдено в Stalker</th><th class=adm>Обновить</th></tr>"
                 + "".join(rows) + "</table>") if rows else "<p class=dim>Наборов пока нет.</p>"
         return _page("EPG KIT: наборы", body)
 
@@ -152,26 +239,38 @@ def view_routes(services) -> APIRouter:
         pages = max(1, -(-len(items) // PAGE))
         p = min(max(p, 1), pages)
         rows = []
-        for c in items[(p - 1) * PAGE:p * PAGE]:
+        for n, c in enumerate(items[(p - 1) * PAGE:p * PAGE], (p - 1) * PAGE + 1):
             icon = (f"<img class=ico loading=lazy src='{html.escape(c['icon_url'], quote=True)}' alt=''>"
                     if (c.get("icon_url") or "").startswith(("http://", "https://")) else "")
             mark = ""
+            ignored = bool(c.get("ignore_error"))
             if not c["enabled"]:
                 mark = " <span class=dim>(выключен)</span>"
-            elif c["no_programmes"]:
-                mark = " <span style='color:#ff8a8a'>· нет программы</span>"
-            elif c["short_programmes"]:
-                mark = " <span style='color:#f0c36b'>· программа заканчивается</span>"
+            elif c["no_programmes"] or c["short_programmes"]:
+                what = "нет программы" if c["no_programmes"] else "программа заканчивается"
+                if ignored:
+                    mark = f" <span class=dim>· {what} (ошибка игнорируется)</span>"
+                else:
+                    mark = f" <span style='color:{'#ff8a8a' if c['no_programmes'] else '#f0c36b'}'>· {what}</span>"
+            if c.get("last_error") and not ignored and not c["no_programmes"]:
+                mark += f" <span style='color:#ff8a8a' title='{html.escape(c['last_error'], quote=True)}'>· ошибка при обновлении</span>"
+            acts = _runbox(f"/api/admin/kit/channels/{c['id']}/run", f"/api/admin/kit/channels/{c['id']}/state",
+                           f"/api/admin/kit/channels/{c['id']}/stop", "⟳", False, "Обновить телепрограмму только этого канала и пересобрать XML")
+            if ignored:
+                acts += f" <button class='adm ign mini' data-flag=0 data-ignore='/api/admin/kit/channels/{c['id']}/ignore-error' title='Снова считать отсутствие программы ошибкой'>вернуть ошибку</button>"
+            elif c["enabled"] and (c["no_programmes"] or c["short_programmes"] or c.get("last_error")):
+                acts += f" <button class='adm ign mini' data-ignore='/api/admin/kit/channels/{c['id']}/ignore-error' title='Знаю про это: программа появится позже. Ошибка больше не будет считаться'>игнорировать ошибку</button>"
             oid = html.escape(_out_id(pack, c))
             rows.append(
-                f"<tr><td class=t>{c['position']}</td><td>{icon}</td>"
+                f"<tr><td class=t>{n}</td><td>{icon}</td>"
                 f"<td><a href='/kit/view/{html.escape(slug)}/{c['id']}'>{html.escape(c['name'])}</a>{mark}"
                 f"<div class=dim><a href='?src={c['source_id']}'>{html.escape(c['source_name'] or '')}</a></div></td>"
                 f"<td><code>{oid}</code></td><td>{_stalker_cell(sinfo, smatch.get(c['id']))}</td>"
                 f"<td class=dim>{html.escape(str(c.get('source_number') or '—'))}</td>"
                 f"<td class=dim>{html.escape(str(c.get('region') or '—'))}</td><td class=dim>{html.escape(c.get('category') or '—')}</td>"
                 f"<td>{c['programmes_count'] or 0}</td>"
-                f"<td class=t>{_stamp(c['first_programme_at'], tz)}</td><td class=t>{_stamp(c['last_programme_at'], tz)}</td></tr>")
+                f"<td class=t>{_stamp(c['first_programme_at'], tz)}</td><td class=t>{_stamp(c['last_programme_at'], tz)}</td>"
+                f"<td class=t>{_stamp(c.get('checked_at'), tz)}</td><td class=adm>{acts}</td></tr>")
         qq = html.escape(quote(q))
         keep = (f"&src={src}" if src else "") + (f"&st={html.escape(st)}" if st else "")
         nav = []
@@ -187,7 +286,8 @@ def view_routes(services) -> APIRouter:
             name = html.escape(x["name"])
             label = f"<b>{name}</b> ←" if x["id"] == src else f"<a href='?src={x['id']}'>{name}</a>"
             return (f"<tr><td>{label}</td><td class=t>{_stamp(x.get('last_run_at'), tz)}</td>"
-                    f"<td>{x.get('last_channels') or 0}</td><td>{x.get('last_programmes') or 0}</td><td class=dim>{state}</td></tr>")
+                    f"<td>{x.get('last_channels') or 0}</td><td>{x.get('last_programmes') or 0}</td><td class=dim>{state}</td>"
+                    f"<td class=adm>{_runbox(f'/api/admin/kit/sources/{x['id']}/run', f'/api/admin/kit/sources/{x['id']}/state', f'/api/admin/kit/sources/{x['id']}/stop', '⟳ Обновить источник', True, 'Собрать все каналы этого источника и пересобрать XML набора')}</td></tr>")
         srcs = "".join(src_row(x) for x in sources)
         head = (f"<p class=dim>Обновлён {_stamp(mtime or pack.get('last_build_at'), tz)} ({html.escape(pack.get('tz') or '')}) · "
                 f"каналов {len(channels)} · передач {total}"
@@ -209,7 +309,9 @@ def view_routes(services) -> APIRouter:
         else:
             sline = "<p class=dim>Сверка со Stalker ещё не делалась — нажмите «Обновить ID Stalker».</p>"
             filters = ""
-        refresh = (f"<p class=bar><button data-refresh='/api/admin/kit/packs/{pack['id']}/stalker/refresh'>Обновить ID Stalker</button> "
+        packrun = _runbox(f"/api/admin/kit/packs/{pack['id']}/build", f"/api/admin/kit/packs/{pack['id']}/state",
+                          f"/api/admin/kit/packs/{pack['id']}/stop", "⟳ Обновить весь набор", True, "Собрать телепрограмму всех источников набора заново")
+        refresh = (f"<p class=bar>{packrun} <button class=adm data-refresh='/api/admin/kit/packs/{pack['id']}/stalker/refresh'>Обновить ID Stalker</button> "
                    "<span id=refresh-note class=dim></span></p>")
         if st == "extra" and sinfo:
             extra_rows = "".join(
@@ -219,10 +321,10 @@ def view_routes(services) -> APIRouter:
             return _page(pack["title"], head + refresh + sline + filters + "<h2>Есть в Stalker, но нет в наборе</h2>"
                          + ("<table><tr><th>ID в Stalker</th><th>№</th><th>Название в Stalker</th><th>Статус</th></tr>" + extra_rows + "</table>"
                             if extra_rows else "<p class=dim>Таких нет.</p>"))
-        body = (head + refresh + sline + filters + "<h2>Источники</h2><p class=dim>Нажмите на название источника, чтобы увидеть только его каналы и программы.</p><table><tr><th>Источник</th><th>Последний сбор</th><th>Каналов</th><th>Передач</th><th>Статус</th></tr>"
+        body = (head + refresh + sline + filters + "<h2>Источники</h2><p class=dim>Нажмите на название источника, чтобы увидеть только его каналы и программы.</p><table><tr><th>Источник</th><th>Последний сбор</th><th>Каналов</th><th>Передач</th><th>Статус</th><th class=adm>Обновить</th></tr>"
                 + srcs + "</table><h2>Каналы" + (f" источника «{html.escape(chosen['name'])}» · <a href='?'>показать все источники</a>" if chosen is not None else "") + "</h2>" + form
                 + "<div style='overflow-x:auto'><table><tr><th>№</th><th></th><th>Канал и источник</th><th>ID на выходе (в XML)</th><th>ID в Stalker</th>"
-                + "<th>№ на сайте</th><th>Регион</th><th>Категория</th><th>Передач</th><th>Программа с</th><th>Программа до</th></tr>"
+                + "<th>№ на сайте</th><th>Регион</th><th>Категория</th><th>Передач</th><th>Программа с</th><th>Программа до</th><th>Обновлён</th><th class=adm>Действия</th></tr>"
                 + "".join(rows) + "</table></div><p class=bar>" + " · ".join(nav) + "</p>")
         return _page(pack["title"], body)
 
@@ -262,6 +364,9 @@ def view_routes(services) -> APIRouter:
                 + kv("Место в наборе", str(ch["position"]))
                 + kv("В файле XML", "да" if ch["enabled"] else "нет (канал выключен)")
                 + kv("Передач", str(len(progs)))
+                + kv("Обновлён", _stamp(ch.get("checked_at"), tz) + (f" <span style='color:#ff8a8a'>· {html.escape(ch['last_error'])}</span>" if ch.get("last_error") else ""))
+                + kv("Обновить", _runbox(f"/api/admin/kit/channels/{ch['id']}/run", f"/api/admin/kit/channels/{ch['id']}/state",
+                                         f"/api/admin/kit/channels/{ch['id']}/stop", "⟳ Обновить этот канал", True, "Обновить телепрограмму только этого канала и пересобрать XML"))
                 + kv("Программа с / до", f"{_stamp(first, tz)} — {_stamp(last, tz)}")
                 + kv("Часовой пояс набора", html.escape(pack.get("tz") or "")) + "</table>")
         body = (info + "<h2>Программа</h2>"

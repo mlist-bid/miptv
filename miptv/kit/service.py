@@ -88,6 +88,8 @@ class KitService:
         self._pack_progress: dict[int, dict] = {}
         self._controls: dict[int, BuildControl] = {}       # идущие сборы наборов (кнопка «Стоп», прогресс)
         self._src_controls: dict[int, BuildControl] = {}   # идущие сборы отдельных источников
+        self._chan_runs: dict[int, int] = {}               # источник -> канал, если сейчас идёт обновление одного канала
+        self._chan_result: dict[int, dict] = {}            # канал -> итог последнего обновления (до перезапуска панели)
         try:  # разовая чистка данных после обновления (кракозябры, \\u-коды, одновременные передачи)
             marker = self.root / "data/kit_repair.done"
             if not marker.exists():
@@ -215,6 +217,62 @@ class KitService:
         t = threading.Thread(target=run, daemon=True, name=f"kit-src-{source_id}")
         t.start()
         return True
+
+    def start_channel_run(self, channel_id: int, days: int | None = None, background: bool = True) -> bool:
+        """Обновить телепрограмму одного канала и пересобрать XML набора (остальные каналы не трогаем)."""
+        ch = self.store.get_channel(channel_id)
+        if not ch:
+            raise KeyError("Канал не найден")
+        source = self.store.get_source(ch["source_id"])
+        pack = self.store.get_pack(ch["pack_id"])
+        if not source or not pack:
+            raise KeyError("Источник не найден")
+        if source["kind"] == "xmltv":
+            return bool(self.start_source_run(source["id"], days=days, background=background, rebuild=True))
+        days = days or int(self.options["days_ahead"])
+        sid = source["id"]
+        with self._lock:
+            if source["pack_id"] in self._active_packs or sid in self._active_sources:
+                return False
+            self._active_sources.add(sid)
+            self._chan_runs[sid] = channel_id
+        control = BuildControl(pack.get("title", ""))
+        control.begin_source(0, 1, sid, ch["name"])
+        with self._lock:
+            self._src_controls[sid] = control
+
+        def run():
+            try:
+                res = collect_source(
+                    self.store, pack, source, fetcher=self.fetcher, days=days, min_interval=self.min_interval,
+                    control=control, workers=1, only_channel_id=channel_id,
+                )
+                try:
+                    write_pack_xmltv(self.store, self.store.get_pack(pack["id"]), self.out_dir)
+                except Exception:  # noqa: BLE001
+                    pass
+                err = "; ".join(str(e.get("error") or "") for e in res["errors"])[:300]
+                self._chan_result[channel_id] = {"ok": bool(res["ok"] and not res["errors"]), "programmes": res["programmes"], "error": err, "at": time()}
+                return res
+            finally:
+                with self._lock:
+                    self._active_sources.discard(sid)
+                    self._src_controls.pop(sid, None)
+                    self._chan_runs.pop(sid, None)
+
+        if not background:
+            return run()
+        threading.Thread(target=run, daemon=True, name=f"kit-chan-{channel_id}").start()
+        return True
+
+    def channel_state(self, channel_id: int) -> dict:
+        """Идёт ли обновление этого канала (процент) и чем кончилось последнее."""
+        ch = self.store.get_channel(channel_id)
+        sid = ch["source_id"] if ch else 0
+        with self._lock:
+            mine = self._chan_runs.get(sid) == channel_id
+        prog = self.source_progress(sid) if mine else None
+        return {"running": mine, "progress": prog, "result": self._chan_result.get(channel_id)}
 
     # ---------- сбор пачками: несколько наборов, по N одновременно ----------
     # ---------- «Пересканировать все»: новые и переименованные каналы по всем наборам ----------

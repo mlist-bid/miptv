@@ -462,6 +462,20 @@ def kit_router(services, require):
         """Журнал ошибок: какие наборы и источники плохо собираются + удалённые источники (их можно вернуть)."""
         return {"packs": store.error_journal(), "removed": store.list_removed()}
 
+    @router.post("/errors/ignore")
+    def ignore_error_by_name(body: dict = Body(...)):
+        n = store.ignore_errors_by_name(int(body.get("pack_id") or 0), str(body.get("source") or ""), str(body.get("channel") or ""), str(body.get("note") or ""))
+        if not n:
+            raise HTTPException(404, "Канал для этой ошибки не найден")
+        return {"ignored": n}
+
+    @router.get("/packs/{pack_id}/state")
+    def pack_state(pack_id: int):
+        pack = store.get_pack(pack_id)
+        if not pack:
+            raise HTTPException(404, "Набор не найден")
+        return {"running": kit.is_pack_running(pack_id), "progress": kit.pack_progress(pack_id), "last_build_at": pack.get("last_build_at"), "last_build_ok": pack.get("last_build_ok")}
+
     @router.post("/sources/bulk")
     def bulk_sources_any(body: BulkAnySources):
         """Один раз для источников из любых наборов: отключить / включить / скрыть ошибки навсегда / удалить насовсем."""
@@ -643,6 +657,47 @@ def kit_router(services, require):
         if not started:
             raise HTTPException(409, "Сбор этого источника или набора уже идёт")
         return {"started": True, "source_id": source_id}
+
+    @router.get("/sources/{source_id}/state")
+    def source_state(source_id: int):
+        src = store.get_source(source_id)
+        if not src:
+            raise HTTPException(404, "Источник не найден")
+        return {"running": kit.is_source_busy(source_id), "progress": kit.source_progress(source_id),
+                "last_run_at": src.get("last_run_at"), "last_ok": src.get("last_ok"), "last_error": src.get("last_error"),
+                "channels": src.get("last_channels"), "last_programmes": src.get("last_programmes")}
+
+    @router.post("/channels/{channel_id}/run")
+    def run_channel(channel_id: int):
+        try:
+            started = kit.start_channel_run(channel_id, background=True)
+        except KeyError as exc:
+            raise HTTPException(404, str(exc.args[0] if exc.args else "Канал не найден")) from None
+        if not started:
+            raise HTTPException(409, "Сбор этого источника или набора уже идёт — дождитесь или нажмите «Стоп»")
+        return {"started": True, "channel_id": channel_id}
+
+    @router.get("/channels/{channel_id}/state")
+    def channel_state(channel_id: int):
+        ch = store.get_channel(channel_id)
+        if not ch:
+            raise HTTPException(404, "Канал не найден")
+        return {**kit.channel_state(channel_id), "checked_at": ch.get("checked_at"), "last_error": ch.get("last_error"),
+                "ignore_error": bool(ch.get("ignore_error"))}
+
+    @router.post("/channels/{channel_id}/stop")
+    def stop_channel(channel_id: int):
+        ch = store.get_channel(channel_id)
+        if not ch:
+            raise HTTPException(404, "Канал не найден")
+        return {"stopped": kit.stop_source(ch["source_id"])}
+
+    @router.post("/channels/{channel_id}/ignore-error")
+    def ignore_channel_error(channel_id: int, body: dict = Body(default={})):
+        ch = store.set_channel_ignore(channel_id, bool(body.get("ignore", True)), str(body.get("note") or ""))
+        if not ch:
+            raise HTTPException(404, "Канал не найден")
+        return {"channel_id": channel_id, "ignore_error": bool(ch.get("ignore_error")), "note": ch.get("ignore_note") or ""}
 
     @router.post("/sources/{source_id}/diagnose")
     def diagnose_source(source_id: int):

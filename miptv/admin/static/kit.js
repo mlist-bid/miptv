@@ -21,7 +21,7 @@ function liveLine(pr) {
     el('div', {className: 'muted'}, bits.join(' · ')),
     pr.last_url ? el('div', {className: 'muted kit-liveurl'}, 'сейчас: ' + pr.last_url) : null);
 }
-const heading = (title, ...actions) => el('div', {className: 'bar spread'}, el('h1', {}, title), bar(...actions));
+const heading = (title, ...actions) => el('div', {className: 'bar spread'}, el('h1', {}, title), bar(...actions.filter(Boolean)));
 const muted = text => el('p', {className: 'muted'}, text);
 const bytes = v => {
   if (v == null) return '—';
@@ -286,7 +286,28 @@ async function packsListView() {
   }
 
   const selected = new Set();
+  const CARD_TIPS = {
+    '⏹ Стоп': 'Остановить сбор этого набора. Уже собранное сохранится.',
+    'Собрать': 'Скачать телепрограмму всех источников набора и пересобрать XML-файл.',
+    'Стереть передачи': 'Удалить собранные передачи набора (каналы и настройки остаются). Потом нажмите «Собрать».',
+    'Открыть': 'Открыть набор: источники, каналы, программа, сборы.',
+    'Сверить со Stalker': 'Прочитать из Stalker ID каналов (только чтение, на портале ничего не меняется) и найти пару каждому каналу набора по названию.',
+    'Показать ошибки': 'Снова показывать ошибки набора красным.',
+    'Скрыть ошибки': 'Ошибки набора станут жёлтыми «известные проблемы», набор продолжит собираться.',
+    'Новые каналы': 'Проверить сайты-источники: появились ли новые или переименованные каналы.',
+    'Расписание': 'Когда набор собирается сам: дни недели и час.',
+    'Выключить': 'Выключенный набор не собирается сам и не проверяется.',
+    'Включить': 'Включить набор: автосбор и проверка снова идут.',
+    'Переименовать': 'Изменить название набора (адрес файла не меняется).',
+    'Причина ошибки': 'Показать, какие каналы не скачались и почему.',
+    'Копировать': 'Скопировать адрес XML-файла набора.',
+  };
   function packCard(p, groups) {
+    const node = packCardRaw(p, groups);
+    node.querySelectorAll('button, a.button').forEach(b => { if (!b.title && CARD_TIPS[b.textContent.trim()]) b.title = CARD_TIPS[b.textContent.trim()]; });
+    return node;
+  }
+  function packCardRaw(p, groups) {
     const groupSel = el('select', {className: 'kit-groupsel', title: 'Переместить набор в группу'},
       el('option', {value: ''}, 'Без группы'),
       groups.map(g => el('option', {value: g}, g)),
@@ -1175,8 +1196,52 @@ async function packDetailView(packId, initialTab = 'guide') {
       channelBox.replaceChildren(...list.map(c => el('div', {
         className: 'kit-ch' + (c.id === channelId ? ' sel' : ''),
         onclick: () => { channelId = c.id; selected = -1; paintChannels(); loadDay(); },
-      }, chip(c), el('span', {}, c.name))));
+      }, chip(c), el('span', {}, c.name),
+        el('button', {type: 'button', className: 'kit-chmini', title: 'Обновить только этот канал и пересобрать XML набора',
+          onclick: e => { e.stopPropagation(); channelId = c.id; selected = -1; paintChannels(); loadDay(); runFor('channel'); }}, '⟳'))));
       if (!list.length) channelBox.replaceChildren(el('p', {className: 'empty kit-pad'}, 'Нет каналов по фильтру.'));
+    }
+
+    const runBox = el('div', {className: 'kit-chrun'});
+    let runTimer = null;
+    const stopRunTimer = () => { clearInterval(runTimer); runTimer = null; };
+    async function reloadChannels() {
+      const fresh = await api('/kit/packs/' + packId + '/channels');
+      allChannels.splice(0, allChannels.length, ...(fresh.channels || []));
+      paintChannels();
+      await loadDay();
+    }
+    // Обновить один канал или весь источник канала: процент, «Стоп», в конце — дата обновления и новая программа
+    async function runFor(kind) {
+      const c = allChannels.find(x => x.id === channelId);
+      if (!c) return;
+      const base = kind === 'channel' ? '/kit/channels/' + c.id : '/kit/sources/' + c.source_id;
+      const label = kind === 'channel' ? 'Канал «' + c.name + '»' : 'Источник «' + (c.source_name || '') + '»';
+      try { await api(base + '/run', 'POST'); } catch (e) { tell(e.message, true); return; }
+      stopRunTimer();
+      const progress = el('progress', {value: 0, max: 100});
+      const text = el('span', {className: 'muted'}, label + ': запускаю…');
+      const stopBtn = el('button', {type: 'button', title: 'Остановить: уже собранное сохранится', onclick: async () => { stopBtn.disabled = true; try { await api(base + '/stop', 'POST'); } catch (e) { tell(e.message, true); } }}, '⏹ Стоп');
+      runBox.replaceChildren(progress, text, stopBtn);
+      let seen = false, polls = 0;
+      runTimer = setInterval(async () => {
+        let s;
+        try { s = await api(base + '/state'); } catch { return; }
+        polls++;
+        if (s.running) seen = true;
+        const pr = s.progress;
+        if (pr) { progress.value = pr.percent; text.textContent = `${label}: ${pr.percent}%` + (pr.channels_total ? ` · каналов ${pr.channels_done}/${pr.channels_total}` : '') + (pr.stopping ? ' · останавливаю…' : ''); }
+        if (!s.running && (seen || polls > 3)) {
+          stopRunTimer();
+          const r = s.result;
+          const bad = r ? !r.ok : (s.last_ok === 0 || !!s.last_error);
+          text.textContent = label + (r ? (r.ok ? ': обновлён, передач ' + num(r.programmes) : ': не получилось — ' + (r.error || 'ошибка'))
+            : ': готово, каналов ' + num(s.channels) + ', передач ' + num(s.last_programmes) + (bad ? ' (были ошибки)' : '')) + ' · ' + stamp(Date.now() / 1000);
+          text.className = bad ? 'bad' : 'ok';
+          runBox.replaceChildren(text);
+          try { await reloadChannels(); } catch { /* список обновится при следующем открытии */ }
+        }
+      }, 1500);
     }
 
     function paintDesc() {
@@ -1207,7 +1272,7 @@ async function packDetailView(packId, initialTab = 'guide') {
 
     async function loadDay() {
       const c = allChannels.find(x => x.id === channelId);
-      infoLine.textContent = c ? `${c.name} · передач в наборе: ${num(c.programmes_count)}` + (c.last_programme_at ? ' · программа есть до ' + new Date(c.last_programme_at * 1000).toLocaleString('ru-RU', {timeZone: tz, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'}) : ' · программы нет') : '';
+      infoLine.textContent = c ? `${c.name} · передач в наборе: ${num(c.programmes_count)}` + (c.last_programme_at ? ' · программа есть до ' + new Date(c.last_programme_at * 1000).toLocaleString('ru-RU', {timeZone: tz, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'}) : ' · программы нет') + (c.checked_at ? ' · обновлён ' + stamp(c.checked_at) : ' · ещё не обновлялся отдельно') + (c.ignore_error ? ' · ошибка игнорируется' : '') : '';
       progBox.replaceChildren(el('p', {className: 'empty kit-pad'}, 'Загрузка…'));
       const g = await api(`/kit/channels/${channelId}/guide?day=${encodeURIComponent(day)}`);
       programmes = g.programmes || [];
@@ -1230,7 +1295,17 @@ async function packDetailView(packId, initialTab = 'guide') {
         el('div', {className: 'stack'}, sourceSel, filterInput, channelBox),
         el('div', {className: 'stack'},
           bar(action('◀', () => shift(-1)), daySel, action('▶', () => shift(1)), catSel),
-          infoLine, progBox, descBox)),
+          bar(
+            action('⟳ Обновить канал', () => runFor('channel'), true, 'Скачать программу только выбранного канала и пересобрать XML набора. Остальные каналы не трогаются.'),
+            action('⟳ Обновить источник', () => runFor('source'), false, 'Скачать все каналы источника выбранного канала и пересобрать XML набора.'),
+            action('Игнорировать ошибку', async () => {
+              const c = allChannels.find(x => x.id === channelId); if (!c) return;
+              const flag = !c.ignore_error;
+              await api('/kit/channels/' + c.id + '/ignore-error', 'POST', {ignore: flag, note: 'оператор: программа появится позже / канал отключён в источнике'});
+              tell(flag ? 'Ошибка канала «' + c.name + '» игнорируется: набор из-за него больше не краснеет' : 'Ошибка канала «' + c.name + '» снова учитывается');
+              await reloadChannels();
+            }, false, 'Вы знаете, что программа на этом канале появится позже (или канал отключён на сайте): ошибка больше не считается. Повторное нажатие возвращает её.')),
+          runBox, infoLine, progBox, descBox)),
       legend(),
     ));
     paintChannels();
@@ -1447,7 +1522,17 @@ async function errorsView() {
               if (!confirm('Удалить источник «' + s.name + '» вместе с его каналами в этом наборе? Новый импорт KIT его не вернёт.')) return;
               await api('/kit/sources/' + s.id, 'DELETE'); tell('Источник удалён и больше не вернётся при импорте'); await reload();
             }))])) : muted('Источники в порядке.'),
-        p.run_errors.length ? el('div', {}, el('strong', {}, 'Ошибки последнего сбора по каналам:'), el('ul', {}, p.run_errors.map(r => el('li', {}, r.source + ': ' + r.count + ' — например, ' + r.sample)))) : null);
+        p.run_errors.length ? el('div', {}, el('strong', {}, 'Ошибки последнего сбора по каналам:'),
+          el('p', {className: 'muted'}, 'Если вы знаете, что программа на канале появится позже или канал отключён на сайте, нажмите «Игнорировать ошибку»: она больше не краснит набор.'),
+          ...p.run_errors.map(r => el('div', {}, el('strong', {}, r.source + ' — ' + r.count),
+            el('ul', {}, (r.items || []).map(it => el('li', {}, (it.channel ? it.channel + ' · ' : '') + it.error + ' ',
+              !it.channel ? null : action('Игнорировать ошибку', async () => {
+                await api('/kit/errors/ignore', 'POST', {pack_id: p.pack_id, source: r.source === '—' ? '' : r.source, channel: it.channel, note: 'оператор: программа появится позже / канал отключён в источнике'});
+                tell('Ошибка канала «' + it.channel + '» игнорируется'); await reload();
+              }, false, 'Не считать эту ошибку: программа появится позже или канал отключён в источнике.'))))))) : null,
+        p.ignored && p.ignored.length ? el('details', {}, el('summary', {className: 'muted'}, 'Игнорируемые ошибки: ' + p.ignored.length),
+          el('ul', {}, p.ignored.map(it => el('li', {}, it.source + ' · ' + it.channel + ' ',
+            action('Вернуть ошибку', async () => { await api('/kit/channels/' + it.channel_id + '/ignore-error', 'POST', {ignore: false}); tell('Ошибка снова учитывается'); await reload(); }, false, 'Снова считать отсутствие программы ошибкой.'))))) : null);
     }).filter(Boolean);
     const removed = d.removed.length ? card(el('h2', {}, 'Удалённые источники (не возвращаются при импорте)'), table(['Набор', 'Источник', 'Удалён', ''], d.removed.map(r => [
       r.pack_title, r.name, stamp(r.removed_at),

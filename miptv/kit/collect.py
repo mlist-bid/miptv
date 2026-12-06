@@ -330,6 +330,8 @@ def _collect_xmltv_source(store: KitStore, pack: dict, source: dict, fetcher: Po
         return 0, 0, [{"url": "", "error": "Не указан URL XMLTV"}]
     tz_name = (cfg.get("tz") or "").strip()
     fill_existing = bool(cfg.get("fill_existing"))
+    if fill_existing and not store.one("SELECT id FROM channels WHERE pack_id=? LIMIT 1", (pack["id"],)):
+        fill_existing = False  # наполнять нечего (в наборе нет каналов) — создаём каналы из файла
     only = cfg.get("only") if isinstance(cfg.get("only"), dict) else None  # {id канала в XMLTV: название у нас}: берём только их
     raw = fetcher.fetch_bytes(url, timeout=max(DEFAULT_TIMEOUT, 180))
     stream = io.BytesIO(raw)
@@ -427,7 +429,8 @@ def _clean_programme(p) -> dict:
 
 def collect_source(store: KitStore, pack: dict, source: dict, fetcher=None,
                    days: int = 7, min_interval: float = DEFAULT_MIN_INTERVAL,
-                   now: float | None = None, control: "BuildControl | None" = None, workers: int = 1) -> dict:
+                   now: float | None = None, control: "BuildControl | None" = None, workers: int = 1,
+                   only_channel_id: int | None = None) -> dict:
     """Собирает один источник (kit или xmltv), обновляет статус источника и возвращает сводку.
 
     workers — сколько каналов источника качается одновременно (у каждого своя пауза между запросами)."""
@@ -436,6 +439,7 @@ def collect_source(store: KitStore, pack: dict, source: dict, fetcher=None,
     errors: list[dict] = []
     channels_done = 0
     empty_channels = 0
+    ignored_n = 0
     progs_done = 0
     ok = True
     cancelled = False
@@ -463,6 +467,8 @@ def collect_source(store: KitStore, pack: dict, source: dict, fetcher=None,
                     "SELECT * FROM channels WHERE source_id=? AND enabled=1 ORDER BY position, id",
                     (source["id"],),
                 )
+                if only_channel_id is not None:
+                    channels = [c for c in channels if c["id"] == only_channel_id]
                 if control is not None:
                     with control.lock:
                         control.channels_total = len(channels)
@@ -496,6 +502,7 @@ def collect_source(store: KitStore, pack: dict, source: dict, fetcher=None,
                         saved = store.replace_channel_programmes(ch["id"], dicts, now=now)
                         with state_lock:
                             progs_done += saved
+                        store.mark_channel_check(ch["id"], "", now=time())
                         return "ok", None, False
                     except UnsupportedProviderError as exc:
                         return "stop", {"channel": ch["name"], "url": pf.last_url, "error": str(exc)}, False
@@ -520,10 +527,17 @@ def collect_source(store: KitStore, pack: dict, source: dict, fetcher=None,
                         return ch, run_channel(ch)
 
                     def absorb(ch, res):
-                        nonlocal channels_done, empty_channels, ok, stop_flag
+                        nonlocal channels_done, empty_channels, ok, stop_flag, ignored_n
                         kind, err, transient = res
                         if kind == "skip":
                             return
+                        if kind in ("empty", "error") and not (transient and not final):
+                            store.mark_channel_check(ch["id"], (err or {}).get("error", ""), now=time())
+                            if ch.get("ignore_error"):
+                                ignored_n += 1  # оператор знает про эту ошибку — не считаем её
+                                if control is not None:
+                                    control.channel_finished(True)
+                                return
                         if kind == "ok":
                             channels_done += 1
                         elif kind == "empty":
@@ -588,7 +602,7 @@ def collect_source(store: KitStore, pack: dict, source: dict, fetcher=None,
                             pass
                     for _runner, pf in made[1:]:
                         pf.close()
-                if channels and channels_done == 0 and not cancelled:
+                if channels and channels_done == 0 and not cancelled and not ignored_n:
                     ok = False  # ни один канал источника не дал программы — источник битый
     except BuildCancelled:
         cancelled = True
@@ -599,6 +613,14 @@ def collect_source(store: KitStore, pack: dict, source: dict, fetcher=None,
     if cancelled:
         errors.append({"url": "", "error": "остановлено вручную (кнопка «Стоп») — собранное до остановки сохранено"})
     last_err = summarize_errors(errors)
+    if only_channel_id is not None:
+        # обновление одного канала не должно подменять итоги источника (каналов 1, передач N)
+        if not errors and not cancelled and channels_done:
+            try:
+                store.resolve_channel_errors(only_channel_id)
+            except Exception:  # noqa: BLE001
+                pass
+        return {"ok": ok, "channels": channels_done, "programmes": progs_done, "errors": errors, "cancelled": cancelled}
     store.update_source(
         source["id"],
         last_run_at=time(),

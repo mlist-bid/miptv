@@ -1760,3 +1760,54 @@ def test_stalker_refresh_and_view(authorized, services, monkeypatch):
         assert client.get("/kit/view/app.js").status_code == 200
         r = client.post("/api/admin/kit/stalker/refresh-all", headers=csrf, json={})
         assert r.status_code == 200 and r.json()["found"] >= 1
+
+
+def test_ignore_error_and_channel_state(authorized, services, monkeypatch):
+    client, csrf = authorized
+    store = services.kit.store
+    pack = store.create_pack("Игнор", slug="ign")
+    src = store.create_source(pack["id"], "site", "xmltv", config={"url": "https://x"})
+    ch = store.upsert_channel(pack["id"], src["id"], "СКАТ", source_number="1")
+    run_id = store.start_run(pack["id"])
+    store.finish_run(run_id, ok=False, channels=0, programmes=0, errors=[{"source": "site", "channel": "СКАТ", "error": "передач на странице не нашлось"}])
+    store.update_source(src["id"], last_ok=0, last_error="передач на странице не нашлось")
+    assert any(g["items"] for p in store.error_journal() for g in p["run_errors"])
+    r = client.post("/api/admin/kit/errors/ignore", headers=csrf, json={"pack_id": pack["id"], "source": "site", "channel": "СКАТ"})
+    assert r.status_code == 200 and r.json()["ignored"] == 1
+    assert store.get_channel(ch["id"])["ignore_error"] == 1
+    assert store.get_source(src["id"])["last_error"] is None
+    assert not any(g["items"] for p in store.error_journal() for g in p["run_errors"])
+    assert store.error_journal()[0]["ignored"][0]["channel"] == "СКАТ"
+    st = client.get(f"/api/admin/kit/channels/{ch['id']}/state").json()
+    assert st["running"] is False and st["ignore_error"] is True
+    r = client.post(f"/api/admin/kit/channels/{ch['id']}/ignore-error", headers=csrf, json={"ignore": False})
+    assert r.json()["ignore_error"] is False
+    assert client.get(f"/api/admin/kit/sources/{src['id']}/state").json()["running"] is False
+    assert client.get(f"/api/admin/kit/packs/{pack['id']}/state").json()["running"] is False
+    page = client.get("/kit/view/ign/").text
+    assert "Обновить источник" in page and "Обновить весь набор" in page
+
+
+def test_xmltv_fill_existing_without_channels_creates_them(services):
+    from miptv.kit.collect import collect_source
+    store = services.kit.store
+    pack = store.create_pack("Пустой", slug="empty-fill")
+    xml = (b'<tv><channel id="a"><display-name>A</display-name></channel>'
+           b'<programme start="20990101000000 +0000" stop="20990101010000 +0000" channel="a"><title>T</title></programme></tv>')
+
+    class F:
+        def fetch_bytes(self, url, timeout=0):
+            return xml
+    src = store.create_source(pack["id"], "file", "xmltv", config={"url": "https://x/a.xml", "fill_existing": True})
+    import miptv.kit.collect as c
+
+    class Fake(c.PoliteFetcher):
+        def fetch_bytes(self, url, timeout=0):
+            return xml
+    orig = c.PoliteFetcher
+    c.PoliteFetcher = Fake
+    try:
+        res = collect_source(store, pack, store.get_source(src["id"]), fetcher=None, days=7, min_interval=0, now=0)
+    finally:
+        c.PoliteFetcher = orig
+    assert res["channels"] == 1 and len(store.list_channels(pack["id"])) == 1

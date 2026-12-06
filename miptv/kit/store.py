@@ -157,6 +157,11 @@ MIGRATIONS = (
         match TEXT NOT NULL DEFAULT 'exact'
     );
     CREATE INDEX stalker_match_channel ON stalker_match(channel_id)""",
+    # 8: 1.158 — когда канал проверялся, чем кончилась проверка, и «игнорировать ошибку» (оператор знает, что программа появится позже)
+    """ALTER TABLE channels ADD COLUMN checked_at REAL;
+    ALTER TABLE channels ADD COLUMN last_error TEXT NOT NULL DEFAULT '';
+    ALTER TABLE channels ADD COLUMN ignore_error INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE channels ADD COLUMN ignore_note TEXT NOT NULL DEFAULT ''""",
 )
 
 
@@ -634,12 +639,18 @@ class KitStore:
                 for e in errs:
                     if e.get("muted"):
                         continue
-                    g = groups.setdefault(e.get("source") or "—", {"source": e.get("source") or "—", "count": 0, "sample": ""})
+                    g = groups.setdefault(e.get("source") or "—", {"source": e.get("source") or "—", "count": 0, "sample": "", "items": []})
                     g["count"] += 1
+                    if len(g["items"]) < 200:
+                        g["items"].append({"channel": e.get("channel") or "", "error": e.get("error") or "", "url": e.get("url") or ""})
                     g["sample"] = g["sample"] or " · ".join(x for x in (e.get("channel"), e.get("error")) if x)[:200]
-            if bad or groups:
+            ignored = self.all(
+                """SELECT c.id, c.name, c.ignore_note, s.name AS source FROM channels c JOIN sources s ON s.id=c.source_id
+                   WHERE c.pack_id=? AND c.ignore_error=1 ORDER BY s.name, c.name""", (pack["id"],))
+            if bad or groups or ignored:
                 out.append({"pack_id": pack["id"], "pack": pack["title"], "enabled": bool(pack["enabled"]),
-                            "last_build_at": pack.get("last_build_at"), "sources": bad, "run_errors": list(groups.values())})
+                            "last_build_at": pack.get("last_build_at"), "sources": bad, "run_errors": list(groups.values()),
+                            "ignored": [{"channel_id": r["id"], "channel": r["name"], "source": r["source"], "note": r["ignore_note"]} for r in ignored]})
         return out
 
     # ---------- каналы (channels) ----------
@@ -757,6 +768,69 @@ class KitStore:
             with self.write() as db:
                 db.execute(f"UPDATE channels SET {cols} WHERE id=?", (*updates.values(), channel_id))
         return self.get_channel(channel_id)
+
+    def mark_channel_check(self, channel_id: int, error: str = "", now: float | None = None):
+        """Запомнить, когда канал последний раз обновлялся и чем это кончилось (error пустой — всё хорошо)."""
+        now = time() if now is None else now
+        with self.write() as db:
+            db.execute("UPDATE channels SET checked_at=?, last_error=? WHERE id=?", (now, (error or "")[:500], channel_id))
+
+    def set_channel_ignore(self, channel_id: int, flag: bool, note: str = "") -> dict | None:
+        """«Игнорировать ошибку»: канал больше не краснит набор. Уже записанные ошибки канала гасим сразу."""
+        ch = self.get_channel(channel_id)
+        if not ch:
+            return None
+        with self.write() as db:
+            db.execute("UPDATE channels SET ignore_error=?, ignore_note=? WHERE id=?", (int(bool(flag)), (note or "")[:200] if flag else "", channel_id))
+        if flag:
+            self.resolve_channel_errors(channel_id)
+        return self.get_channel(channel_id)
+
+    def ignore_errors_by_name(self, pack_id: int, source_name: str, channel_name: str, note: str = "") -> int:
+        """«Игнорировать ошибку» из журнала: канал ищем по набору, имени источника и имени канала."""
+        rows = self.all(
+            """SELECT c.id FROM channels c JOIN sources s ON s.id=c.source_id
+               WHERE c.pack_id=? AND c.name=? AND (?='' OR s.name=?)""", (pack_id, channel_name, source_name, source_name))
+        for r in rows:
+            self.set_channel_ignore(r["id"], True, note)
+        return len(rows)
+
+    def resolve_channel_errors(self, channel_id: int) -> int:
+        """Гасит (muted) ошибки канала в последних сборах и, если у источника больше нет живых ошибок, снимает его красный статус."""
+        ch = self.get_channel(channel_id)
+        if not ch:
+            return 0
+        src = self.get_source(ch["source_id"])
+        if not src:
+            return 0
+        runs = self.all("SELECT id, source_id, errors_json FROM runs WHERE pack_id=? AND finished_at IS NOT NULL ORDER BY started_at DESC, id DESC LIMIT 8", (ch["pack_id"],))
+        muted_n = 0
+        alive = 0
+        seen_latest = False
+        for r in runs:
+            try:
+                errs = json.loads(r["errors_json"] or "[]")
+            except Exception:  # noqa: BLE001
+                continue
+            if r["source_id"] and r["source_id"] != src["id"]:
+                continue
+            changed = False
+            for e in errs:
+                if (e.get("source") or src["name"]) != src["name"]:
+                    continue
+                if e.get("channel") == ch["name"] and not e.get("muted"):
+                    e["muted"] = True
+                    changed = True
+                    muted_n += 1
+            if changed:
+                with self.write() as db:
+                    db.execute("UPDATE runs SET errors_json=? WHERE id=?", (json.dumps(errs, ensure_ascii=False), r["id"]))
+            if not seen_latest:
+                seen_latest = True
+                alive = sum(1 for e in errs if not e.get("muted") and (e.get("source") or src["name"]) == src["name"])
+        if seen_latest and alive == 0 and (src.get("last_error") or src.get("last_ok") == 0):
+            self.update_source(src["id"], last_ok=1, last_error=None)
+        return muted_n
 
     def delete_channel(self, channel_id: int) -> bool:
         with self.write() as db:

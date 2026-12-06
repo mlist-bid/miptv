@@ -54,8 +54,8 @@ export function tell(message, error = false) {
   if (message) noticeTimer = setTimeout(() => { notice.hidden = true; }, 6500);
 }
 
-export function action(text, handler, primary = false) {
-  return el('button', { type: 'button', className: primary ? 'primary' : '', onclick: async event => {
+export function action(text, handler, primary = false, title = '') {
+  return el('button', { type: 'button', className: primary ? 'primary' : '', title, onclick: async event => {
     const button = event.currentTarget;
     button.disabled = true;
     try { await handler(); }
