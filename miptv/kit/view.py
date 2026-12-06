@@ -67,7 +67,7 @@ def view_routes(services) -> APIRouter:
 
     @router.get("/kit/view/{slug}")
     @router.get("/kit/view/{slug}/")
-    def pack_page(slug: str, q: str = "", p: int = 1):
+    def pack_page(slug: str, q: str = "", p: int = 1, src: int = 0):
         pack = store.get_pack_by_slug(slug)
         if not pack:
             return HTMLResponse("Набор не найден", status_code=404)
@@ -75,6 +75,14 @@ def view_routes(services) -> APIRouter:
         now = time()
         channels = store.list_channels(pack["id"], now=now)
         total = sum(c["programmes_count"] or 0 for c in channels)
+        sources = store.list_sources(pack["id"])
+        chosen = next((x for x in sources if x["id"] == src), None)
+        if chosen is None:
+            src = 0
+        total_all = total
+        if chosen is not None:
+            channels = [c for c in channels if c["source_id"] == chosen["id"]]
+            total = sum(c["programmes_count"] or 0 for c in channels)
         needle = q.strip().lower()
         items = [c for c in channels if not needle or needle in c["name"].lower() or needle in (c["source_name"] or "").lower()
                  or needle in (c["slug"] or "").lower()]
@@ -93,27 +101,32 @@ def view_routes(services) -> APIRouter:
                 mark = " <span style='color:#f0c36b'>· программа заканчивается</span>"
             rows.append(
                 f"<tr><td>{icon}</td><td><a href='/kit/view/{html.escape(slug)}/{c['id']}'>{html.escape(c['name'])}</a>{mark}"
-                f"<div class=dim>{html.escape(c['source_name'] or '')}</div></td><td>{c['programmes_count'] or 0}</td>"
+                f"<div class=dim><a href='?src={c['source_id']}'>{html.escape(c['source_name'] or '')}</a></div></td><td>{c['programmes_count'] or 0}</td>"
                 f"<td class=t>{_stamp(c['first_programme_at'], tz)}</td><td class=t>{_stamp(c['last_programme_at'], tz)}</td></tr>")
         qq = html.escape(quote(q))
+        keep = f"&src={src}" if src else ""
         nav = []
         if p > 1:
-            nav.append(f"<a href='?q={qq}&p={p - 1}'>← назад</a>")
+            nav.append(f"<a href='?q={qq}&p={p - 1}{keep}'>← назад</a>")
         nav.append(f"страница {p} из {pages}")
         if p < pages:
-            nav.append(f"<a href='?q={qq}&p={p + 1}'>вперёд →</a>")
+            nav.append(f"<a href='?q={qq}&p={p + 1}{keep}'>вперёд →</a>")
         size, mtime = file_size(slug)
-        srcs = "".join(
-            f"<tr><td>{html.escape(s['name'])}</td><td class=t>{_stamp(s.get('last_run_at'), tz)}</td>"
-            f"<td>{s.get('last_channels') or 0}</td><td>{s.get('last_programmes') or 0}</td>"
-            f"<td class=dim>{'выключен' if not s['enabled'] else ('известная проблема' if s.get('hide_errors') and s.get('last_error') else ('ошибка' if s.get('last_error') else 'ок'))}</td></tr>"
-            for s in store.list_sources(pack["id"]))
+        def src_row(x):
+            state = "выключен" if not x["enabled"] else ("известная проблема" if x.get("hide_errors") and x.get("last_error")
+                                                         else ("ошибка" if x.get("last_error") else "ок"))
+            name = html.escape(x["name"])
+            label = f"<b>{name}</b> ←" if x["id"] == src else f"<a href='?src={x['id']}'>{name}</a>"
+            return (f"<tr><td>{label}</td><td class=t>{_stamp(x.get('last_run_at'), tz)}</td>"
+                    f"<td>{x.get('last_channels') or 0}</td><td>{x.get('last_programmes') or 0}</td><td class=dim>{state}</td></tr>")
+        srcs = "".join(src_row(x) for x in sources)
         head = (f"<p class=dim>Обновлён {_stamp(mtime or pack.get('last_build_at'), tz)} ({html.escape(pack.get('tz') or '')}) · "
-                f"каналов {len(channels)} · передач {total} · файл {_size(size) if size else '—'} · "
+                f"каналов {len(channels)} · передач {total}"
+                + (f" (в наборе всего {total_all})" if chosen is not None else "") + f" · файл {_size(size) if size else '—'} · "
                 f"<a href='/kit/{html.escape(slug)}.xml.gz'>{html.escape(slug)}.xml.gz</a></p>")
-        form = f"<form class=bar><input name=q value='{html.escape(q, quote=True)}' placeholder='Поиск по названию или источнику'> <button>Найти</button></form>"
-        body = (head + "<h2>Источники</h2><table><tr><th>Источник</th><th>Последний сбор</th><th>Каналов</th><th>Передач</th><th>Статус</th></tr>"
-                + srcs + "</table><h2>Каналы</h2>" + form
+        form = f"<form class=bar>{f'<input type=hidden name=src value={src}>' if src else ''}<input name=q value='{html.escape(q, quote=True)}' placeholder='Поиск по названию или источнику'> <button>Найти</button></form>"
+        body = (head + "<h2>Источники</h2><p class=dim>Нажмите на название источника, чтобы увидеть только его каналы и программы.</p><table><tr><th>Источник</th><th>Последний сбор</th><th>Каналов</th><th>Передач</th><th>Статус</th></tr>"
+                + srcs + "</table><h2>Каналы" + (f" источника «{html.escape(chosen['name'])}» · <a href='?'>показать все источники</a>" if chosen is not None else "") + "</h2>" + form
                 + "<table><tr><th></th><th>Канал</th><th>Передач</th><th>Программа с</th><th>Программа до</th></tr>"
                 + "".join(rows) + "</table><p class=bar>" + " · ".join(nav) + "</p>")
         return _page(pack["title"], body)
@@ -137,9 +150,11 @@ def view_routes(services) -> APIRouter:
             title = html.escape(item["title"]) + (f" <span class=dim>{html.escape(item['subtitle'])}</span>" if item.get("subtitle") else "")
             rows.append(f"<tr><td class=t>{_stamp(item['start_utc'], tz, '%H:%M')}</td><td class=t>{minutes} мин</td>"
                         f"<td>{title}</td><td class=dim>{html.escape(item.get('description') or '')}</td></tr>")
+        src_row = store.get_source(ch["source_id"])
+        src_name = (src_row or {}).get("name") or "—"
         crumbs = f" · <a href='/kit/view/{html.escape(slug)}/'>{html.escape(pack['title'])}</a>"
         body = (f"<p class=dim>Набор: <a href='/kit/view/{html.escape(slug)}/'>{html.escape(pack['title'])}</a> · "
-                f"источник-канал: <code>{html.escape(ch['slug'])}</code> · передач {len(progs)} · часовой пояс {html.escape(pack.get('tz') or '')}</p>"
+                f"источник: <a href='/kit/view/{html.escape(slug)}/?src={ch['source_id']}'>{html.escape(src_name)}</a> · id <code>{html.escape(ch['slug'])}</code> · передач {len(progs)} · часовой пояс {html.escape(pack.get('tz') or '')}</p>"
                 + ("<table><tr><th>Время</th><th>Длит.</th><th>Название</th><th>Описание</th></tr>" + "".join(rows) + "</table>"
                    if rows else "<p class=dim>Программы нет.</p>"))
         return _page(ch["name"], body, crumbs)

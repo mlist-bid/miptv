@@ -1686,3 +1686,19 @@ def test_kit_view_site_pages(authorized, services):
     assert r.status_code == 200 and "Новости &lt;b&gt;" in r.text
     assert client.get("/kit/view/nope/").status_code == 404
     assert client.get("/kit/view/viewpack/999999").status_code == 404
+
+
+def test_kit_view_filter_by_source(authorized, services):
+    client, csrf = authorized
+    store = services.kit.store
+    pack = store.create_pack("Фильтр", slug="srcfilter")
+    s1 = store.create_source(pack["id"], "Первый", "xmltv", config={"url": "https://a"})
+    s2 = store.create_source(pack["id"], "Второй", "xmltv", config={"url": "https://b"})
+    store.upsert_channel(pack["id"], s1["id"], "Канал-Один", source_number="1")
+    store.upsert_channel(pack["id"], s2["id"], "Канал-Два", source_number="2")
+    r = client.get("/kit/view/srcfilter/")
+    assert "Канал-Один" in r.text and "Канал-Два" in r.text and f"?src={s1['id']}" in r.text
+    r = client.get(f"/kit/view/srcfilter/?src={s2['id']}")
+    assert "Канал-Два" in r.text and "Канал-Один" not in r.text and "показать все источники" in r.text
+    r = client.get("/kit/view/srcfilter/?src=999999")
+    assert "Канал-Один" in r.text and "Канал-Два" in r.text
