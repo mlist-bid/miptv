@@ -628,9 +628,15 @@ def kit_router(services, require):
         channels = store.list_channels(pack["id"])
         prefix = (prefix or "").strip() or detect_prefix([c["name"] for c in channels], snap["channels"], snap["prefixes"])
         found, extra = match_channels(channels, snap["channels"], prefix)
+        pc = pc_refresh_pack(pack, channels, snap, (prefix or "").strip())
+        # название не совпало, но ID из файла ПК в Stalker есть — тоже считаем найденным (Армения: «Общественное ТВ» = H1)
+        for r in pc.pop("rows", []):
+            if r.get("stalker") and r["channel_id"] not in found:
+                found.setdefault(r["channel_id"], []).append({**r["stalker"], "match": "pc"})
+        used = {x["id"] for rs in found.values() for x in rs}
+        extra = [x for x in extra if x["id"] not in used]
         store.save_stalker_match(pack["id"], prefix, channels, found, extra)
         info = store.get_stalker_pack(pack["id"])
-        pc = pc_refresh_pack(pack, channels, snap, (prefix or "").strip())
         return {"pack": pack["title"], "prefix": prefix, "total": info["total"], "found": info["found"],
                 "missing": info["missing"], "extra": len(info["extra"]), "pc": pc}
 
@@ -650,7 +656,7 @@ def kit_router(services, require):
         rows = match_pc(channels, pc_channels, snap["channels"], by_pc, key, guide, cache["fp"])
         store.save_pc_match(pack["id"], key, by_pc, channels, rows, len(pc_channels))
         info = store.get_pc_pack(pack["id"])
-        return {"file": f"mip_{key}.xml", "prefix": by_pc, "in_pc": info["in_pc"], "in_stalker": info["in_stalker"], "total": info["total"]}
+        return {"file": f"mip_{key}.xml", "prefix": by_pc, "in_pc": info["in_pc"], "in_stalker": info["in_stalker"], "total": info["total"], "rows": rows}
 
     def pc_snapshot() -> dict:
         try:
@@ -665,7 +671,9 @@ def kit_router(services, require):
         if not pack:
             raise HTTPException(404, "Набор не найден")
         snap = pc_snapshot()
-        return pc_refresh_pack(pack, store.list_channels(pack_id), snap, (store.get_stalker_pack(pack_id) or {}).get("prefix") or "")
+        res = pc_refresh_pack(pack, store.list_channels(pack_id), snap, (store.get_stalker_pack(pack_id) or {}).get("prefix") or "")
+        res.pop("rows", None)
+        return res
 
     @router.post("/pc/refresh-all")
     def pc_refresh_all():
@@ -673,6 +681,7 @@ def kit_router(services, require):
         out = []
         for p in store.list_packs():
             r = pc_refresh_pack(p, store.list_channels(p["id"]), snap, (store.get_stalker_pack(p["id"]) or {}).get("prefix") or "")
+            r.pop("rows", None)
             out.append({"pack": p["title"], **r})
         return {"packs": len(out), "in_pc": sum(r.get("in_pc", 0) for r in out), "in_stalker": sum(r.get("in_stalker", 0) for r in out), "results": out}
 

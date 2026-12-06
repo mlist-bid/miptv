@@ -1869,3 +1869,14 @@ def test_mixed_pack_global_fallback():
     out = match_pc(chans, guide["iptvx_one"], rows, "", "iptvx_one", guide, fp)
     assert out[0]["pc_key"] == "EVERYDAY4" and out[0]["xmltv_id"] == "EVERYDAY4_1295" and out[0]["stalker"]["id"] == 1
     assert out[1]["pc_id"] == ""
+
+
+def test_homoglyph_and_shared_epg_id():
+    from miptv.kit.stalker_match import match_channels, match_pc, norm
+    assert norm("2х2") == norm("2x2")  # русская «х» и латинская «x»
+    rows = [{"id": 1, "number": 434, "name": "2x2", "xmltv_id": "E4_1295", "status": 1},
+            {"id": 2, "number": 435, "name": "2x2 HD", "xmltv_id": "E4_1295", "status": 1}]
+    found, _ = match_channels([{"id": 9, "name": "2х2"}], rows, "E4_")
+    assert found[9][0]["number"] == 434 and found[9][0]["match"] == "exact"
+    out = match_pc([{"id": 9, "name": "2х2"}], [["1295", "2x2"]], rows, "E4_", "e4")
+    assert [r["stalker"]["number"] for r in out] == [434, 435]

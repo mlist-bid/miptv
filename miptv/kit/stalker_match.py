@@ -13,9 +13,14 @@ _BRACKETS = re.compile(r"\[[^\]]*\]")
 _QUALITY = {"hd", "fhd", "uhd", "sd", "4k", "hq"}
 
 
+# Кириллица, похожая на латиницу («2х2» с русской х и «2x2» с латинской — один и тот же канал): сравниваем как латиницу
+_LOOK = str.maketrans("авекмнорстух", "abekmhopctyx")
+
+
 def norm(name: str, loose: bool = False) -> str:
     """Название для сравнения: без HTML, без [it], в нижнем регистре, без знаков. loose — ещё и без HD/SD/4K."""
     text = _BRACKETS.sub(" ", _TAG.sub(" ", name or "")).lower().replace("&", " and ").replace("+", " plus ")
+    text = text.translate(_LOOK)
     words = re.sub(r"[^\w]+", " ", text).replace("_", " ").split()
     if loose:
         words = [w for w in words if w not in _QUALITY]
@@ -169,7 +174,9 @@ def match_pc(channels: list[dict], pc_channels: list[list[str]], rows: list[dict
             continue
         for c in chans:
             other_ex.setdefault(norm(c[1]), []).append((key, c))
-    by_xml = {(r.get("xmltv_id") or ""): r for r in rows}
+    by_xml: dict[str, list[dict]] = {}
+    for r in rows:
+        by_xml.setdefault(r.get("xmltv_id") or "", []).append(r)  # на один ID ЭПГ в Stalker бывает несколько каналов (2x2 и 2x2 HD)
     out: list[dict] = []
     for ch in channels:
         key, lkey = norm(ch["name"]), norm(ch["name"], True)
@@ -177,13 +184,15 @@ def match_pc(channels: list[dict], pc_channels: list[list[str]], rows: list[dict
         if hits:
             for pc_id, pc_name in ((h[0], h[1]) for h in hits):
                 xid = f"{prefix}{pc_id}" if prefix else ""
-                out.append({"channel_id": ch["id"], "pc_key": own_key, "pc_id": pc_id, "pc_name": pc_name, "xmltv_id": xid, "stalker": by_xml.get(xid)})
+                for st in by_xml.get(xid) or [None]:
+                    out.append({"channel_id": ch["id"], "pc_key": own_key, "pc_id": pc_id, "pc_name": pc_name, "xmltv_id": xid, "stalker": st})
             continue
         found = False
         for fkey, c in (other_ex.get(key) or []) if key else []:
             xid = f"{prefixes_by_file[fkey]}{c[0]}"
             if xid in by_xml:  # чужой файл берём, только если такой ID правда есть в Stalker
-                out.append({"channel_id": ch["id"], "pc_key": fkey, "pc_id": c[0], "pc_name": c[1], "xmltv_id": xid, "stalker": by_xml[xid]})
+                for st in by_xml[xid]:
+                    out.append({"channel_id": ch["id"], "pc_key": fkey, "pc_id": c[0], "pc_name": c[1], "xmltv_id": xid, "stalker": st})
                 found = True
         if not found:
             out.append({"channel_id": ch["id"], "pc_key": "", "pc_id": "", "pc_name": "", "xmltv_id": "", "stalker": None})

@@ -140,7 +140,7 @@ def _stalker_cell(info, matches) -> str:
         return "<span style='color:#ff8a8a'>не найден на Stalker</span>"
     out = []
     for m in matches:
-        loose = " <span class=dim title='название отличается только HD/SD'>≈</span>" if m.get("match") == "loose" else (" <span class=dim title='найден по названию в другой стране портала: проверьте'>?</span>" if m.get("match") == "other" else "")
+        loose = " <span class=dim title='название отличается только HD/SD'>≈</span>" if m.get("match") == "loose" else (" <span class=dim title='найден по названию в другой стране портала: проверьте'>?</span>" if m.get("match") == "other" else (" <span class=dim title='название другое, но совпал ID из TV Guide ПК'>ПК</span>" if m.get("match") == "pc" else ""))
         off = " <span class=dim>(выключен в Stalker)</span>" if m.get("status") == 0 else ""
         name = re.sub(r"<[^>]+>", "", m.get("name") or "")
         out.append(f"<code>{html.escape(m['xmltv_id'])}</code>{loose}{off}<div class=dim>в Stalker: канал №{m.get('number') or '—'} «{html.escape(name)}»</div>")
