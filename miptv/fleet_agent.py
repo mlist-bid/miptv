@@ -2,7 +2,8 @@
 
 Запускается так: на «Операторе» — прямо из панели; на «Астре» и «Флюсе» — через ssh с принудительной командой
 (в authorized_keys ключа панели, файлов на тех серверах не создаётся). Только стандартная библиотека Python 3.8+.
-Режимы (переменная SSH_ORIGINAL_COMMAND): пусто/"stats" — снимок, "speed" — замер скорости канала.
+Режимы (переменная SSH_ORIGINAL_COMMAND): пусто/"stats" — снимок, "speed" — замер скорости канала,
+"fetch <url>" — скачать файл EPG (только epg.one и iptvx) и отдать байты на stdout (на диск ничего не пишется).
 """
 import json, os, re, shutil, subprocess, sys, threading, time
 
@@ -277,8 +278,34 @@ def speed():
     return result
 
 
+FETCH_HOSTS = ("epg.one", "iptvx.one", "epgx.net", "doas.top")
+
+
+def fetch(url):
+    """Скачивает файл по адресу и отдаёт его на stdout (прокси-скачивание для панели). Разрешены только хосты EPG."""
+    import urllib.request
+    from urllib.parse import urlsplit
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if parts.scheme not in ("http", "https") or not any(host == h or host.endswith("." + h) for h in FETCH_HOSTS):
+        sys.stderr.write("host not allowed\n")
+        sys.exit(3)
+    request = urllib.request.Request(url, headers={"User-Agent": "miptv-panel/1.163", "Accept-Encoding": "identity"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        out = sys.stdout.buffer
+        while True:
+            chunk = response.read(65536)
+            if not chunk:
+                break
+            out.write(chunk)
+        out.flush()
+
+
 def main():
     mode = (os.environ.get("SSH_ORIGINAL_COMMAND") or (sys.argv[1] if len(sys.argv) > 1 else "stats")).strip() or "stats"
+    if mode.startswith("fetch "):
+        fetch(mode[6:].strip())
+        return
     print(json.dumps(speed() if mode == "speed" else snapshot(), ensure_ascii=False))
 
 

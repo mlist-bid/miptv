@@ -125,6 +125,7 @@ def test_without_key_nothing_is_requested(ext, services):
 
 
 def test_scheduled_tick_runs_once_per_slot_and_retries_after_failure(ext, services):
+    ext.save_sched("epgone", auto=False)  # этот тест про основное расписание; у EPG.one свой слот
     now = datetime.fromisoformat("2026-11-30T09:05:00+01:00").timestamp()
     ext.opener = Net({**{"epg.one/" + n: gzip.compress(XML) for n in ("epg2.xml.gz", "epg.xml.gz", "pp.xml.gz", "ru2.xml.gz", "ru.xml.gz", "rupp.xml.gz")},
                       "epg.xml.gz": gzip.compress(XML), "epg_lite": gzip.compress(XML), "epg_noarch": gzip.compress(XML),

@@ -8,6 +8,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from .epg import next_weekly_slot
+from .fleet import SERVERS as fleet_servers
 from .extepg import GROUPS, MEDIA
 from .naming import epg_name
 from .viewers import base_url
@@ -19,6 +20,18 @@ class SettingsInput(BaseModel):
     key: str | None = Field(default=None, max_length=64)
     host: str | None = Field(default=None, max_length=32)
     fallback: str | None = Field(default=None, max_length=32)
+
+
+class ViaInput(BaseModel):
+    via: Literal["operator", "astra", "flyus"]
+
+
+class ScheduleInput(BaseModel):
+    group: Literal["epgone"] = "epgone"
+    auto: bool | None = None
+    serve: bool | None = None
+    hours: list[int] | None = Field(default=None, max_length=6)
+    days: list[int] | None = Field(default=None, max_length=7)
 
 
 class RefreshInput(BaseModel):
@@ -79,6 +92,22 @@ def extepg_router(services, require):
             raise HTTPException(422, str(error)) from None
         return ext.summary(base_url(cfg, request))
 
+    @router.put("/via")
+    def via(body: ViaInput, request: Request):
+        """С какого сервера скачивать внешние EPG. «Оператор» — прямо с панели (как раньше)."""
+        if body.via != "operator" and not services.fleet.ssh_ready({"host": next(x["host"] for x in fleet_servers if x["id"] == body.via)}):
+            raise HTTPException(422, "Доступ к этому серверу ещё не настроен (run-fleet-install.bat на ПК)")
+        cfg.update({"EXTEPG_VIA": body.via})
+        return ext.summary(base_url(cfg, request))
+
+    @router.put("/schedule")
+    def schedule(body: ScheduleInput, request: Request):
+        try:
+            ext.save_sched(body.group, body.auto, body.serve, body.hours, body.days)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        return ext.summary(base_url(cfg, request))
+
     @router.post("/refresh")
     def refresh(body: RefreshInput, request: Request):
         group = None if body.group == "all" else body.group
@@ -114,6 +143,8 @@ def public_routes(services):
 
     @router.get("/epgone/{name}")
     def epgone(name: str):
+        if not ext.sched("epgone")["serve"]:
+            raise HTTPException(404, "Раздача EPG.one выключена")
         return send("epgone", name)
 
     @router.get("/iptvx/free/{name}")

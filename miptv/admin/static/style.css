@@ -538,3 +538,7 @@ details.kit-group[open] > summary::before { content: '▾'; }
 .pulse-row { display: grid; gap: .15rem; padding: .4rem 0; border-top: 1px solid var(--line); }
 .pulse-row progress { inline-size: 100%; }
 @media (prefers-reduced-motion: reduce) { .pulse-chip.busy { animation: none; } }
+.swap-table td, .swap-table th { vertical-align: middle; }
+.swap-table tr.swap-same { opacity: .6; }
+.swap-table select { max-inline-size: 28rem; }
+.sched-chip { display: inline-flex; align-items: center; gap: .35rem; padding: .25rem .6rem; border: 1px solid var(--line); border-radius: 999px; cursor: pointer; }

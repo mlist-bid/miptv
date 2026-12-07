@@ -23,6 +23,7 @@ import zlib
 
 HOSTS = ("epgx.net", "iptvx.one", "doas.top")
 KEY = re.compile(r"[A-Za-z0-9_-]{4,64}")
+MAIN_GROUPS = ("iptvx", "free")
 SLOT_HOURS = (9, 18)  # по часовому поясу EPG_TIMEZONE панели
 RETRY_AFTER = 1800  # если за слот что-то не скачалось — повтор через 30 минут
 MAX_ATTEMPTS = 6
@@ -76,21 +77,24 @@ def zone(name):
         return ZoneInfo("Europe/Berlin")
 
 
-def last_slot(now, tzname="Europe/Berlin", hours=SLOT_HOURS):
-    """Последний уже наступивший слот обновления (сегодня или вчера в 9:00/18:00 по часовому поясу панели), секунды Unix."""
+def last_slot(now, tzname="Europe/Berlin", hours=SLOT_HOURS, days=None):
+    """Последний уже наступивший слот обновления (по умолчанию 9:00/18:00 каждый день, часовой пояс панели), секунды Unix.
+    days — номера дней недели 1..7 (пн..вс), в которые разрешено обновление."""
     tz = zone(tzname)
     local = datetime.fromtimestamp(now, tz)
     slots = [datetime.combine(local.date() + timedelta(days=day), datetime.min.time(), tz).replace(hour=hour)
-             for day in (-1, 0) for hour in hours]
-    return max(slot for slot in slots if slot <= local).timestamp()
+             for day in range(-8, 1) for hour in hours]
+    slots = [slot for slot in slots if slot <= local and (not days or slot.isoweekday() in days)]
+    return max(slots).timestamp() if slots else 0
 
 
-def next_slot(now, tzname="Europe/Berlin", hours=SLOT_HOURS):
+def next_slot(now, tzname="Europe/Berlin", hours=SLOT_HOURS, days=None):
     tz = zone(tzname)
     local = datetime.fromtimestamp(now, tz)
     slots = [datetime.combine(local.date() + timedelta(days=day), datetime.min.time(), tz).replace(hour=hour)
-             for day in (0, 1) for hour in hours]
-    return min(slot for slot in slots if slot > local).timestamp()
+             for day in range(0, 9) for hour in hours]
+    slots = [slot for slot in slots if slot > local and (not days or slot.isoweekday() in days)]
+    return min(slots).timestamp() if slots else 0
 
 
 def verify(path, name):
@@ -126,6 +130,7 @@ def verify(path, name):
 class ExtEpg:
     def __init__(self, config, directory, opener=urlopen):
         self.config, self.directory, self.opener = config, Path(directory), opener
+        self.fleet = None  # заполняет server.py: нужен для скачивания через другой сервер
         self.directory.mkdir(parents=True, exist_ok=True)
         self.lock, self.run_lock = threading.RLock(), threading.Lock()
         self.running, self.progress = False, ""
@@ -187,10 +192,24 @@ class ExtEpg:
         target.parent.mkdir(parents=True, exist_ok=True)
         part = target.with_suffix(target.suffix + ".part")
         started = time()
+        via, note = self.via(url), ""
         try:
+            if via:
+                try:
+                    from .kit.throttle import pace
+                    size = self.fleet.ssh_stream(via, "fetch " + url, part, MAX_BYTES, started + MAX_SECONDS, pace)
+                    meta = {"modified": None, "via": via["title"]}
+                    meta.update(verify(part, name), size=size)
+                    part.replace(target)
+                    return meta
+                except Exception as error:  # noqa: BLE001 — сервер недоступен: качаем напрямую с панели
+                    note = f"через сервер «{via['title']}» не вышло ({self.redact(str(error))[:100]}), скачано напрямую"
+                    part.unlink(missing_ok=True)
+                    started = time()
             with self.opener(request, timeout=30) as response:
-                meta = {"modified": response.headers.get("Last-Modified")}
+                meta = {"modified": response.headers.get("Last-Modified"), "via_note": note}
                 size = 0
+                from .kit.throttle import pace
                 with part.open("wb") as out:
                     while True:
                         chunk = response.read(65536)
@@ -202,6 +221,7 @@ class ExtEpg:
                         if time() - started > MAX_SECONDS:
                             raise ExtEpgError("загрузка идёт дольше 10 минут")
                         out.write(chunk)
+                        pace(len(chunk))  # общий ограничитель скорости (панель → Сервер → Скорость канала)
             if not size:
                 raise ExtEpgError("пустой ответ")
             meta.update(verify(part, name), size=size)
@@ -209,6 +229,14 @@ class ExtEpg:
             return meta
         finally:
             part.unlink(missing_ok=True)
+
+    def via(self, url):
+        """Сервер, через который качаем (настройка EXTEPG_VIA: operator / astra / flyus); None — напрямую с панели."""
+        from .fleet import BY_ID
+        spec = BY_ID.get(self.config.get("EXTEPG_VIA", "operator"))
+        if not spec or spec["kind"] != "ssh" or self.fleet is None or (self.key and self.key in url):
+            return None  # ссылки с ключом подписки не отправляем на чужие серверы
+        return spec
 
     def explain(self, error):
         if isinstance(error, HTTPError):
@@ -247,9 +275,11 @@ class ExtEpg:
             entry = self.state["files"].setdefault(key, {})
             if result:
                 entry.update(at=time(), host=result["host"], size=result["size"], modified=result.get("modified"),
-                             channels=result.get("channels"), programmes=result.get("programmes"), error=None, fallback=bool(attempts))
+                             channels=result.get("channels"), programmes=result.get("programmes"), error=None, fallback=bool(attempts), via=result.get("via") or "")
                 if attempts:
                     entry["note"] = "основной сервер не ответил: " + "; ".join(attempts)
+                elif result.get("via_note"):
+                    entry["note"] = result["via_note"]
                 else:
                     entry.pop("note", None)
             else:
@@ -257,16 +287,16 @@ class ExtEpg:
         self.save_state()
         return result is not None
 
-    def run(self, group=None, name=None, scheduled=False):
+    def run(self, group=None, name=None, scheduled=False, only_groups=None):
         """Запускает обновление в фоне. group=None — всё (подписка, если задан ключ, и Free). False — уже идёт."""
         if not self.run_lock.acquire(blocking=False):
             return False
         self.running = True
-        thread = threading.Thread(target=self.work, args=(group, name, scheduled), daemon=True, name="extepg")
+        thread = threading.Thread(target=self.work, args=(group, name, scheduled, only_groups), daemon=True, name="extepg")
         thread.start()
         return True
 
-    def work(self, group, name, scheduled):
+    def work(self, group, name, scheduled, only_groups=None):
         try:
             try:
                 os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 15)
@@ -274,7 +304,7 @@ class ExtEpg:
                 pass
             jobs = []
             for g, info in GROUPS.items():
-                if group not in (None, g) or (g == "iptvx" and group is None and not self.key):
+                if group not in (None, g) or (g == "iptvx" and group is None and not self.key) or (only_groups and g not in only_groups):
                     continue
                 for n in info["files"]:
                     if name in (None, n):
@@ -288,7 +318,7 @@ class ExtEpg:
             with self.lock:
                 self.state["last_run"] = {"at": time(), "ok": ok, "scheduled": scheduled, "files": len(jobs)}
                 if scheduled:
-                    self.state.setdefault("slot", {})["done"] = ok
+                    self.state.setdefault("slot_" + only_groups[0] if only_groups and only_groups != MAIN_GROUPS else "slot", {})["done"] = ok
             self.save_state()
         except Exception as error:  # noqa: BLE001
             with self.lock:
@@ -303,9 +333,20 @@ class ExtEpg:
         now = time() if now is None else now
         if self.running:
             return False
-        slot = last_slot(now, self.config.get("EPG_TIMEZONE", "Europe/Berlin"))
+        started = self.tick_group(now, "slot", MAIN_GROUPS, self.sched("main"))
+        if not started and not self.running:
+            started = self.tick_group(now, "slot_epgone", ("epgone",), self.sched("epgone"))
+        return started
+
+    def tick_group(self, now, slot_key, groups, plan):
+        """Слот расписания для набора групп: у каждого свои часы и дни, своя пауза."""
+        if not plan["auto"]:
+            return False
+        slot = last_slot(now, self.config.get("EPG_TIMEZONE", "Europe/Berlin"), tuple(plan["hours"]), plan["days"])
+        if not slot:
+            return False
         with self.lock:
-            info = self.state.setdefault("slot", {})
+            info = self.state.setdefault(slot_key, {})
             if info.get("at") != slot:
                 info.clear()
                 info.update(at=slot, attempts=0, done=False, last=0)
@@ -314,7 +355,40 @@ class ExtEpg:
             info["attempts"] += 1
             info["last"] = now
         self.save_state()
-        return self.run(scheduled=True)
+        return self.run(scheduled=True, only_groups=groups)
+
+    # ---------- расписание и включение (по группам) ----------
+    def sched(self, group):
+        """Настройки группы: auto — скачивать по расписанию (пауза = False), serve — раздавать файлы, hours — часы, days — дни (1=пн … 7=вс)."""
+        saved = (self.state.get("sched") or {}).get(group) or {}
+        hours = [h for h in saved.get("hours", SLOT_HOURS) if isinstance(h, int) and 0 <= h <= 23] or list(SLOT_HOURS)
+        days = [d for d in saved.get("days", range(1, 8)) if isinstance(d, int) and 1 <= d <= 7] or list(range(1, 8))
+        return {"auto": bool(saved.get("auto", True)), "serve": bool(saved.get("serve", True)),
+                "hours": sorted(set(hours)), "days": sorted(set(days))}
+
+    def save_sched(self, group, auto=None, serve=None, hours=None, days=None):
+        if group not in ("main", "epgone"):
+            raise ValueError("Неизвестная группа")
+        current = self.sched(group)
+        if auto is not None:
+            current["auto"] = bool(auto)
+        if serve is not None:
+            current["serve"] = bool(serve)
+        if hours is not None:
+            clean = sorted({int(h) for h in hours if str(h).lstrip("-").isdigit() and 0 <= int(h) <= 23})
+            if not clean:
+                raise ValueError("Выберите хотя бы один час")
+            current["hours"] = clean[:6]
+        if days is not None:
+            clean = sorted({int(d) for d in days if str(d).isdigit() and 1 <= int(d) <= 7})
+            if not clean:
+                raise ValueError("Выберите хотя бы один день недели")
+            current["days"] = clean
+        with self.lock:
+            self.state.setdefault("sched", {})[group] = current
+            self.state.pop("slot_epgone" if group == "epgone" else "slot", None)
+        self.save_state()
+        return current
 
     # ---------- сведения для панели ----------
     def files(self, base):
@@ -326,7 +400,7 @@ class ExtEpg:
                 target = self.path(group, name)
                 rows.append({"name": name, "text": text, "url": f"{base}/{'epgone' if group == 'epgone' else 'iptvx'}/{'free/' if group == 'free' else ''}{name}",
                              "exists": target.is_file(), **{k: entry.get(k) for k in
-                             ("at", "host", "size", "modified", "channels", "programmes", "error", "error_at", "note", "fallback")}})
+                             ("at", "host", "size", "modified", "channels", "programmes", "error", "error_at", "note", "fallback", "via")}})
             out[group] = {"title": info["title"], "files": rows}
         return out
 
@@ -342,9 +416,11 @@ class ExtEpg:
         key = self.key
         return {"key_set": bool(key), "key_hint": (key[:2] + "•••" + key[-1:]) if len(key) > 4 else ("•" * len(key)),
                 "host": self.config.get("IPTVX_HOST", "epgx.net"), "fallback": self.config.get("IPTVX_FALLBACK", "iptvx.one"),
-                "hosts": list(HOSTS), "running": self.running, "progress": self.progress,
+                "hosts": list(HOSTS), "via": self.config.get("EXTEPG_VIA", "operator"), "running": self.running, "progress": self.progress,
                 "groups": self.files(base), "status": self.status_json(), "last_run": self.state.get("last_run"),
                 "slot": self.state.get("slot"), "next_at": next_slot(time(), zone_name), "timezone": zone_name,
+                "epgone": {**self.sched("epgone"), "next_at": next_slot(time(), zone_name, tuple(self.sched("epgone")["hours"]), self.sched("epgone")["days"]),
+                          "slot": self.state.get("slot_epgone")},
                 "schedule": "каждый день в %s (часовой пояс %s)" % (" и ".join(f"{h}:00" for h in SLOT_HOURS), zone_name)}
 
     # ---------- проверки ----------

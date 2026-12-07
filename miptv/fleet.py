@@ -129,6 +129,39 @@ class Fleet:
             raise RuntimeError((done.stderr.strip().splitlines() or ["ssh: нет ответа"])[-1][:160])
         return done.stdout
 
+    def ssh_stream(self, spec, command, out_path, max_bytes, deadline, pace=None):
+        """Команда на сервере → файл на панели (потоком). Нужна для скачивания EPG через другой сервер."""
+        base, key, hosts = paths(self.config.root)
+        if not self.ssh_ready(spec):
+            raise RuntimeError("доступ к серверу не настроен: запустите run-fleet-install.bat на ПК")
+        cmd = ["ssh", "-T", "-i", str(key), "-p", spec["port"], "-o", "BatchMode=yes", "-o", "UserKnownHostsFile=%s" % hosts,
+               "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=8", "-o", "LogLevel=ERROR", "-o", "ServerAliveInterval=10",
+               "-o", "ServerAliveCountMax=3", "root@" + spec["host"], command]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        size = 0
+        try:
+            with open(out_path, "wb") as out:
+                while True:
+                    chunk = proc.stdout.read(65536)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise RuntimeError("файл больше разрешённого размера")
+                    if time() > deadline:
+                        raise RuntimeError("загрузка идёт слишком долго")
+                    out.write(chunk)
+                    if pace:
+                        pace(len(chunk))
+            code = proc.wait(timeout=20)
+            if code != 0 or not size:
+                err = (proc.stderr.read().decode("utf-8", "replace").strip().splitlines() or ["ssh: нет ответа"])[-1][:160]
+                raise RuntimeError(err)
+            return size
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
     # ---------- расчёт ----------
     def derive(self, spec, raw, prev, took):
         if spec["kind"] == "stats":

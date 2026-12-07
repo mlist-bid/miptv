@@ -327,7 +327,8 @@ class Epgx:
             except (AttributeError, OSError):
                 pass
             now = time()
-            jobs = [s for s in self.sources() if (only is None and self.enabled(s["id"]) or s["id"] == only)
+            only = None if only is None else ({only} if isinstance(only, str) else set(only))
+            jobs = [s for s in self.sources() if (only is None and self.enabled(s["id"]) or (only is not None and s["id"] in only))
                     and Path(s["path"]).is_file()]
             if not force:
                 jobs = [s for s in jobs if self.due(s, now)]
@@ -346,8 +347,8 @@ class Epgx:
                 self.save_state()
                 sleep(2)
             for source in self.sources():  # разбивка по буквам: после нарезки или если файл источника сменился
-                if (only is None or source["id"] == only) and self.abc_wanted(source) and Path(source["path"]).is_file() and \
-                        (self.abc_due(source, time()) or (force and only == source["id"])):
+                if (only is None or source["id"] in only) and self.abc_wanted(source) and Path(source["path"]).is_file() and \
+                        (self.abc_due(source, time()) or (force and only is not None)):
                     self.progress = "по буквам: " + source["id"]
                     self.build_abc(source)
                     sleep(2)

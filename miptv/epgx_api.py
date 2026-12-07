@@ -40,10 +40,12 @@ class SourceInput(BaseModel):
 
 class BulkInput(BaseModel):
     enabled: bool
+    prefix: str | None = Field(default=None, max_length=32)
 
 
 class RunInput(BaseModel):
     id: str | None = Field(default=None, max_length=64)
+    prefix: str | None = Field(default=None, max_length=32)
 
 
 def make_etag(path_stat):
@@ -96,14 +98,20 @@ def epgx_router(services, require):
     @router.post("/sources/bulk")
     def bulk(body: BulkInput, request: Request):
         """Включить или выключить сразу все источники (включаются только те, у кого есть исходный файл)."""
-        changed = epgx.set_enabled_many(body.enabled)
+        ids = {x["id"] for x in epgx.sources() if x["id"].startswith(tuple(body.prefix.split(",")))} if body.prefix else None
+        changed = epgx.set_enabled_many(body.enabled, ids)
         return {**epgx.summary(base_url(cfg, request)), "changed": changed}
 
     @router.post("/run")
     def run(body: RunInput, request: Request):
         if body.id is not None and body.id not in {s["id"] for s in epgx.sources()}:
             raise HTTPException(422, "Неизвестный источник")
-        if not epgx.run(only=body.id, force=True):
+        only = body.id
+        if body.prefix:
+            only = {x["id"] for x in epgx.sources() if x["id"].startswith(tuple(body.prefix.split(","))) and epgx.enabled(x["id"])}
+            if not only:
+                raise HTTPException(422, "В группе нет включённых источников")
+        if not epgx.run(only=only, force=True):
             raise HTTPException(409, "Нарезка уже идёт, подождите")
         return epgx.summary(base_url(cfg, request))
 
@@ -201,7 +209,7 @@ def public_routes(services):
     def page(title, body):
         text = ("<!doctype html><html lang=ru><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
                 f"<title>{html.escape(title)}</title><link rel=stylesheet href='/epgx/view/style.css'></head><body><main>"
-                f"<div class=dim><a href='/epgx/view/'>Все источники</a></div><h1>{html.escape(title)}</h1>{body}</main></body></html>")
+                f"<div class=dim><a href='/epgx/view/'>EPG-центр</a></div><h1>{html.escape(title)}</h1>{body}</main></body></html>")
         return HTMLResponse(text, headers={"Cache-Control": "no-cache"})
 
     def stamp(value, tz, fmt="%d.%m.%Y %H:%M"):
@@ -218,22 +226,65 @@ def public_routes(services):
     def style():
         return Response(STYLE, media_type="text/css; charset=utf-8", headers={"Cache-Control": "public, max-age=3600"})
 
+    HUBS = (("iptvx", "IPTVX", "/iptvx/"), ("free", "IPTVX Free", "/iptvx/free/"), ("epgone", "EPG.one", "/epgone/"))
+
+    def hub_table(rows, tz):
+        out = ["<table><tr><th>Источник</th><th>Обновлён</th><th>Каналов</th><th>Весь файл</th></tr>"]
+        for r in rows:
+            name = html.escape(r["name"])
+            title = (f"<a href='/epgx/view/{html.escape(r['id'])}/'>{name}</a>" if r["live"]
+                     else f"{name} <span class=dim>· не подключён: включите в панели → EPG для плеера</span>")
+            files = (f"<a href='{r['url']}'>{html.escape(r['file'])}</a>" if r["file"] else "—")
+            out.append(f"<tr><td>{title}<div class=dim><code>{html.escape(r['id'])}</code></div></td><td class=t>{stamp(r['updated'], tz)}</td>"
+                       f"<td>{r['channels'] if r['live'] else '—'}</td><td>{files}</td></tr>")
+        return "".join(out) + "</table>"
+
     @router.get("/epgx/view")
     @router.get("/epgx/view/")
     def view_sources():
+        """Общий сайт EPG: IPTVX, IPTVX Free, EPG.one, EPG KIT и остальные источники."""
         tz = zone(cfg.get("EPG_TIMEZONE", "Europe/Berlin"))
-        rows = "".join(
-            f"<tr><td><a href='/epgx/view/{html.escape(r['id'])}/'>{html.escape(r['name'])}</a><div class=dim><code>{html.escape(r['id'])}</code></div></td>"
-            f"<td class=t>{stamp(r['updated'], tz)}</td><td>{r['channels']}</td><td class=t>{size(r['size'])}</td></tr>" for r in epgx.index())
-        body = ("<table><tr><th>Источник</th><th>Обновлён</th><th>Каналов</th><th>Размер файла</th></tr>" + rows + "</table>"
-                if rows else "<p class=dim>Пока нет подключённых источников.</p>")
-        return page("EPG для плеера", body + "<p class=dim>Машинный список: <a href='/epgx/index.json'>/epgx/index.json</a></p>")
+        sources = epgx.sources()
+        rows = {"iptvx": [], "free": [], "epgone": [], "rest": []}
+        for src in sources:
+            meta = epgx.meta(src["id"]) if epgx.enabled(src["id"]) else None
+            name = Path(src["path"]).name
+            group = next((k for k, _, _ in HUBS if src["id"].startswith(k)), "rest")
+            prefix = next((u for k, _, u in HUBS if k == group), "")
+            rows[group].append({"id": src["id"], "name": src["name"], "live": bool(meta), "updated": (meta or {}).get("updated"),
+                                "channels": (meta or {}).get("channels", 0), "file": name if prefix else "", "url": prefix + name})
+        body = ["<p class=dim>Все списки телепрограммы панели в одном месте. Зайдите в нужный раздел: у каждого источника есть список каналов, "
+                "программа и файлы XML/GZ, а у IPTVX и EPG.one ещё и разбивка по первой цифре/букве ID.</p>"]
+        for key, title, _ in HUBS:
+            if rows[key]:
+                body.append(f"<h2 id='{key}'>{title}</h2>" + hub_table(rows[key], tz))
+        packs = []
+        try:
+            packs = services.kit.store.list_packs()
+        except Exception:  # noqa: BLE001
+            pass
+        if packs:
+            kit_rows = "".join(
+                f"<tr><td><a href='/kit/view/{html.escape(p['slug'])}/'>{html.escape(p['title'])}</a>"
+                f"<div class=dim>{html.escape(p.get('group_name') or '')}</div></td><td class=t>{stamp(p.get('last_build_at'), tz)}</td>"
+                f"<td>{p.get('channels_count', 0)}</td><td><a href='/kit/{html.escape(p['slug'])}.xml.gz'>{html.escape(p['slug'])}.xml.gz</a></td></tr>"
+                for p in packs if p.get("enabled"))
+            body.append("<h2 id='kit'>EPG KIT</h2><p><a href='/kit/view/'>Открыть сайт EPG KIT целиком</a></p>"
+                        "<table><tr><th>Набор</th><th>Обновлён</th><th>Каналов</th><th>Файл</th></tr>" + kit_rows + "</table>")
+        if rows["rest"]:
+            body.append("<h2 id='other'>Остальные источники</h2>" + hub_table(rows["rest"], tz))
+        body.append("<p class=dim>Машинный список: <a href='/epgx/index.json'>/epgx/index.json</a></p>")
+        return page("EPG-центр", "".join(body))
 
     @router.get("/epgx/view/{source}")
     @router.get("/epgx/view/{source}/")
     def view_source(source: str, q: str = "", p: int = 1, g: str = ""):
         path = epgx.public_path(source, "channels.json.gz")
         if path is None or not path.is_file():
+            known = next((x for x in epgx.sources() if x["id"] == source), None)
+            if known:
+                return page(known["name"], "<p>Этот источник пока не подключён: список каналов ещё не нарезан. Включите его в панели "
+                            "(EPG для плеера или раздел IPTVX / EPG.one → «Включить и разбить») и подождите несколько минут.</p>")
             return HTMLResponse("Источник не найден", status_code=404)
         data = epgx.read_json(path)
         tz = zone(cfg.get("EPG_TIMEZONE", "Europe/Berlin"))

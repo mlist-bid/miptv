@@ -211,7 +211,7 @@ def _page(title: str, body: str, crumbs: str = "") -> HTMLResponse:
     text = ("<!doctype html><html lang=ru><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
             f"<title>{html.escape(title)}</title><link rel=stylesheet href='/epgx/view/style.css'>"
             f"{EXTRA_CSS}<script src='/kit/view/app.js' defer></script></head><body><main>"
-            f"<div class=dim><a href='/kit/view/'>Все наборы EPG KIT</a>{crumbs}</div><h1>{html.escape(title)}</h1>{body}</main></body></html>")
+            f"<div class=dim><a href='/epgx/view/'>EPG-центр</a> · <a href='/kit/view/'>Все наборы EPG KIT</a>{crumbs}</div><h1>{html.escape(title)}</h1>{body}</main></body></html>")
     return HTMLResponse(text, headers={"Cache-Control": "no-cache"})
 
 

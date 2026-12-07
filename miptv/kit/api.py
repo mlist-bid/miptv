@@ -794,6 +794,43 @@ def kit_router(services, require):
             raise HTTPException(404, "Такого варианта у канала нет: сначала нажмите «Проверить ID в Stalker»")
         return {"channel_id": channel_id, "xmltv_id": xid}
 
+    def out_id(pack: dict, ch: dict) -> str:
+        prefix = (pack.get("stalker_prefix") or "").strip()
+        slug = ch["slug"]
+        return prefix + slug if prefix and not slug.startswith(prefix) else slug
+
+    @router.get("/stalker-swap")
+    def stalker_swap(pack: int | None = None, q: str = "", state: str = "all", limit: int = 300, offset: int = 0):
+        """Черновик замены ЭПГ в Stalker: каналы портала (по последней сверке) и какой ID набора EPG KIT им подойдёт.
+        Только просмотр: в Stalker ничего не пишется."""
+        packs = [p for p in store.list_packs() if p.get("enabled")]
+        info = [{"id": p["id"], "title": p["title"], "group": p.get("group_name") or "", "prefix": p.get("stalker_prefix") or "",
+                 "channels": p["channels_count"]} for p in packs]
+        chosen = next((p for p in packs if p["id"] == pack), None)
+        if not chosen:
+            return {"packs": info, "rows": [], "total": 0, "candidates": []}
+        channels = {c["id"]: c for c in store.list_channels(chosen["id"])}
+        needle = q.strip().lower()
+        rows = []
+        for cid, hits in store.stalker_matches(chosen["id"]).items():
+            ch = channels.get(cid)
+            if not ch:
+                continue
+            proposal = out_id(chosen, ch)
+            for h in hits:
+                row = {"itv_id": h["itv_id"], "number": h["number"], "name": h["name"], "current": h["xmltv_id"], "status": h["status"],
+                       "channel_id": cid, "channel_name": ch["name"], "proposal": proposal, "match": h["match"], "same": h["xmltv_id"] == proposal}
+                if needle and needle not in (h["name"] or "").lower() and needle not in (h["xmltv_id"] or "").lower() and needle not in proposal.lower():
+                    continue
+                if state == "diff" and row["same"] or state == "same" and not row["same"]:
+                    continue
+                rows.append(row)
+        rows.sort(key=lambda r: (r["number"] or 0, r["itv_id"] or 0))
+        limit = max(1, min(limit, 1000))
+        candidates = [{"channel_id": c["id"], "name": c["name"], "id": out_id(chosen, c)} for c in sorted(channels.values(), key=lambda c: c["name"].lower())]
+        return {"packs": info, "rows": rows[offset:offset + limit], "total": len(rows), "candidates": candidates,
+                "different": sum(1 for r in rows if not r["same"])}
+
     @router.post("/sources/{source_id}/diagnose")
     def diagnose_source(source_id: int):
         try:

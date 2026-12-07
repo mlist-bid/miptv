@@ -17,7 +17,7 @@ SETTINGS = PRIVATE_SETTINGS | {
     "EPG_URL", "CATEGORIES", "MAC_LIMIT", "LIVE_IPS", "LIVE_CORS",
     "PAYMENT_MESSAGE", "UPDATE_VERSION", "UPDATE_URL", "SESSION_HOURS", "APP_REPO", "SCAN_DEVICE", "EPG_TIMEZONE", "PUBLIC_URL", "MLIST_READONLY",
     "MLIST_PUBLIC_URL", "APP_DEFAULT_TARIFF", "APP_PLAYLIST_CONNECTIONS", "IPTVX_HOST", "IPTVX_FALLBACK",
-    "NET_DOWN_MBIT", "NET_UP_MBIT", "NET_TEST_AT", "EPG_BW_PCT", "EPG_PROXY_HOSTS", "EPG_PROXY_UA_HOSTS",
+    "NET_DOWN_MBIT", "NET_UP_MBIT", "NET_TEST_AT", "EPG_BW_PCT", "EPG_PROXY_HOSTS", "EPG_PROXY_UA_HOSTS", "EXTEPG_VIA",
 }
 DEFAULTS = {
     "CATEGORIES": '["Мировое кино"]', "MAC_LIMIT": "1", "SESSION_HOURS": "24",
@@ -25,7 +25,7 @@ DEFAULTS = {
     "PAYMENT_MESSAGE": "Срок подписки заканчивается. Обратитесь к оператору.",
     # адреса, которые получает приложение miptv (меняются тут — у всех абонентов меняются при следующем входе/запуске)
     "PORTAL_URL": "http://miptv.in.ua/stalker_portal/c/", "MLIST_PUBLIC_URL": "https://mlist.bid",
-    "APP_PLAYLIST_CONNECTIONS": "3", "IPTVX_HOST": "epgx.net", "IPTVX_FALLBACK": "iptvx.one",
+    "APP_PLAYLIST_CONNECTIONS": "3", "EXTEPG_VIA": "operator", "IPTVX_HOST": "epgx.net", "IPTVX_FALLBACK": "iptvx.one",
 }
 
 

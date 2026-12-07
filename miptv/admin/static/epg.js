@@ -2,6 +2,7 @@
 import {action, api, bar, card, copy, el, field, select, table, tell} from './common.js';
 import {kitView} from './kit.js';
 import {stalkerEpgBlock} from './stalker.js';
+import {swapView} from './swap.js';
 
 const num = value => value == null ? '—' : Number(value).toLocaleString('ru-RU');
 const muted = text => el('p', {className: 'muted'}, text);
@@ -143,13 +144,51 @@ async function iptvxView(kind = 'iptvx') {
       bar(...(one ? [run('epgone')] : [run('all'), run('iptvx')])));
   }
 
+  function viaBox() {
+    const choices = [['operator', 'Оператор (сама панель, как сейчас)'], ['astra', 'Астра (Украина)'], ['flyus', 'Флюс (Украина)']];
+    const sel = el('select', {'aria-label': 'Сервер для скачивания'}, ...choices.map(([v, t]) => el('option', {value: v, selected: data.via === v}, t)),
+      el('option', {value: 'stalker', disabled: true}, 'Сталкер — недоступно (портал только для чтения)'));
+    sel.value = data.via || 'operator';
+    return card(el('h2', {}, 'С какого сервера скачивать'),
+      muted('Файлы EPG можно качать не самой панелью, а через другой сервер: он скачивает и передаёт файл панели. Тогда панель не занята загрузкой. '
+        + 'Если выбранный сервер не ответил, панель скачает напрямую и напишет об этом в строке файла. Ссылки с вашим ключом IPTVX на чужие серверы не отправляются — подписка всегда качается прямо с панели.'),
+      bar(sel, action('Сохранить', async () => {
+        try { data = await api('/extepg/via', 'PUT', {via: sel.value}); tell('Сохранено: ' + sel.selectedOptions[0].textContent); } catch (error) { tell(error.message, true); }
+        paint();
+      }, true)),
+      muted('Скорость скачивания ограничивается общим лимитом (панель → Сервер → Скорость канала EPG). Сейчас выбрано: ' + (choices.find(c => c[0] === data.via)?.[1] || choices[0][1]) + '.'));
+  }
+
+  function scheduleBox() {
+    const c = data.epgone;
+    if (!c) return null;
+    const hours = new Set(c.hours), days = new Set(c.days);
+    const save = async patch => { data = await api('/extepg/schedule', 'PUT', {group: 'epgone', ...patch}); paint(); };
+    const chip = (label, set, value, title) => {
+      const box = el('input', {type: 'checkbox', checked: set.has(value), 'aria-label': title,
+        onchange: e => { e.target.checked ? set.add(value) : set.delete(value); }});
+      return el('label', {className: 'sched-chip'}, box, label);
+    };
+    const names = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+    return card(el('h2', {}, 'Управление EPG.one'),
+      el('p', {}, c.auto ? ok('✓ Автообновление включено · следующее: ' + stamp(c.next_at)) : bad('⏸ Автообновление на паузе (вручную кнопками можно)')),
+      el('p', {}, c.serve ? ok('✓ Файлы раздаются по адресам панели') : bad('✗ Раздача выключена: адреса /epgone/… отвечают «не найдено»')),
+      bar(action(c.auto ? '⏸ Поставить на паузу' : '▶ Включить автообновление', () => save({auto: !c.auto})),
+        action(c.serve ? 'Выключить раздачу' : 'Включить раздачу', () => save({serve: !c.serve}))),
+      el('h3', {}, 'Дни недели'), el('div', {className: 'bar'}, names.map((n, i) => chip(n, days, i + 1, n))),
+      el('h3', {}, 'Время обновления (часы, ' + data.timezone + ')'),
+      el('div', {className: 'bar'}, Array.from({length: 24}, (_, h) => chip(String(h).padStart(2, '0') + ':00', hours, h, 'Час ' + h))),
+      muted('Отметьте дни и до 6 часов. Скачивается в начале выбранного часа.'),
+      bar(action('Сохранить расписание', () => save({days: [...days], hours: [...hours]}), true)));
+  }
+
   function filesBox(group) {
     const block = data.groups[group];
     const rows = block.files.map(f => [
       el('div', {className: 'stack'}, el('strong', {}, f.name), el('div', {className: 'muted'}, f.text), run(group, f.name)),
       urlCell(f.url),
       f.error ? el('div', {}, bad('✗ ' + f.error), f.at ? el('div', {className: 'muted'}, 'прежний файл от ' + stamp(f.at)) : null)
-        : f.at ? el('div', {}, ok('✓ ' + stamp(f.at)), el('div', {className: 'muted'}, ago(f.at) + (f.host ? ' · ' + f.host : '') + (f.fallback ? ' · запасной сервер' : '')),
+        : f.at ? el('div', {}, ok('✓ ' + stamp(f.at)), el('div', {className: 'muted'}, ago(f.at) + (f.host ? ' · ' + f.host : '') + (f.via ? ' · через ' + f.via : '') + (f.fallback ? ' · запасной сервер' : '')),
           f.note ? el('div', {className: 'muted'}, f.note) : null) : 'ещё не скачивался',
       f.modified ? stamp(f.modified) : '—',
       bytes(f.size) + (f.programmes ? ' · ' + num(f.channels) + ' кан. · ' + num(f.programmes) + ' передач' : '')]);
@@ -176,7 +215,26 @@ async function iptvxView(kind = 'iptvx') {
     }, true)), siteOut);
 
   // ---------- разбивка по первой цифре/букве ID: у каждой группы свой XML и XML.GZ ----------
-  const wanted = id => one ? id.startsWith('epgone') : id.startsWith('iptvx') || id === 'free';
+  const wanted = id => one ? id.startsWith('epgone') : id.startsWith('iptvx') || id.startsWith('free');
+  function viewCard() {
+    const rows = epgx.sources.filter(r => wanted(r.id));
+    const off = rows.filter(r => !r.enabled || !r.abc?.meta);
+    const prefixes = one ? ['epgone'] : ['iptvx', 'free'];
+    return card(el('h2', {}, 'Сайт просмотра'),
+      muted('Откройте сайт — там списки каналов, программа и файлы XML/GZ по цифрам и буквам. Ссылки на сайт публичные, ключ не нужен. Общий «EPG-центр» объединяет все разделы: IPTVX, Free, EPG.one, EPG KIT.'),
+      bar(el('a', {href: '/epgx/view/#' + (one ? 'epgone' : 'iptvx'), target: '_blank', rel: 'noopener', className: 'button primary'}, 'Открыть сайт просмотра'),
+        el('a', {href: '/epgx/view/', target: '_blank', rel: 'noopener', className: 'button'}, 'Общий EPG-центр'),
+        off.length ? action('Включить всё и разбить (' + off.length + ')', async () => {
+          const prefix = prefixes.join(',');
+          await api('/epgx/sources/bulk', 'POST', {enabled: true, prefix});
+          let started = false;
+          try { epgx = await api('/epgx/run', 'POST', {prefix}); started = true; } catch { /* нет скачанных файлов или уже идёт */ }
+          tell(started ? 'Нарезаю и разбиваю в фоне с низким приоритетом. Через несколько минут сайт заработает' : 'Сначала скачайте файлы (кнопка «Обновить…» выше): нарезать пока нечего', !started);
+          paint();
+        }, true) : null),
+      off.length ? el('p', {className: 'warn'}, 'Не подключено к сайту: ' + off.map(r => r.name).join(', ') + '. Пока источник не нарезан, ссылки на него не работают.') : ok('✓ Все источники подключены к сайту'));
+  }
+
   function abcBox() {
     const rows = epgx.sources.filter(r => wanted(r.id) && r.abc);
     const busy = epgx.running && epgx.progress_info && epgx.progress_info.name.includes('по буквам');
@@ -191,9 +249,10 @@ async function iptvxView(kind = 'iptvx') {
             epgx = await api('/epgx/run', 'POST', {id: r.id});
             tell('Разбиваю в фоне с низким приоритетом: сначала нарезка, затем файлы по буквам');
             paint();
-          }, !m), el('a', {href: a.view, target: '_blank', rel: 'noopener', className: 'button'}, 'Открыть сайт просмотра'),
-          el('a', {href: a.all_gz, target: '_blank', rel: 'noopener', className: 'button'}, 'Весь XML.GZ'),
-          el('a', {href: a.all_xml, target: '_blank', rel: 'noopener', className: 'button'}, 'Весь XML')),
+          }, !m),
+          ...(r.enabled && m ? [el('a', {href: a.view, target: '_blank', rel: 'noopener', className: 'button'}, 'Открыть сайт просмотра'),
+            el('a', {href: a.all_gz, target: '_blank', rel: 'noopener', className: 'button'}, 'Весь XML.GZ'),
+            el('a', {href: a.all_xml, target: '_blank', rel: 'noopener', className: 'button'}, 'Весь XML')] : [])),
           m ? el('div', {className: 'abc-grid'}, a.groups.map(g => el('div', {className: 'abc-chip'},
             el('strong', {}, g.key === 'other' ? 'др.' : g.key.toUpperCase()), el('small', {className: 'muted'}, num(g.channels) + ' кан. · ' + bytes(g.size_gz)),
             el('span', {}, el('a', {href: g.xml, target: '_blank', rel: 'noopener'}, 'XML'), ' · ', el('a', {href: g.gz, target: '_blank', rel: 'noopener'}, 'GZ'))))) : null));
@@ -205,7 +264,7 @@ async function iptvxView(kind = 'iptvx') {
   }
 
   function paint() {
-    holder.replaceChildren(...(one ? [runBox(), filesBox('epgone'), abcBox()] : [keyBox(), runBox(), filesBox('iptvx'), statusBox(), filesBox('free'), siteBox(), abcBox()]).filter(Boolean));
+    holder.replaceChildren(...(one ? [viewCard(), runBox(), scheduleBox(), viaBox(), filesBox('epgone'), abcBox()] : [viewCard(), keyBox(), runBox(), viaBox(), filesBox('iptvx'), statusBox(), filesBox('free'), siteBox(), abcBox()]).filter(Boolean));
     clearInterval(timer);
     if (data.running || epgx.running) {
       timer = setInterval(async () => {
@@ -308,5 +367,6 @@ export function epgView(page) {
   if (sub === 'kit') return kitView(page);
   if (sub === 'epgx') return epgxView();
   if (sub === 'stalker') return stalkerView();
+  if (sub === 'swap') return swapView();
   return ownView();
 }

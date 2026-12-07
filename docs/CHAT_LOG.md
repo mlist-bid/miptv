@@ -285,3 +285,9 @@
 - [x] epgabc.py: разбивка источника по первому символу ID (XML.GZ на группу), /epgabc/..., чипы на сайте просмотра, блок в IPTVX/Free.
 - [x] EPG.one: extepg group epgone (8 файлов), 4 источника epgx (epgone-*), раздел в меню.
 - [x] kit/dsl.py: fix_mojibake, clean_text (HTML-обрывки), smart_decode верит UTF-8; kit.js: «null» вместо пояса.
+
+## 1.164 (07.12)
+- [x] /epgx/view/ → общий «EPG-центр»; страница выключенного источника вместо 404; viewCard вверху IPTVX/EPG.one; bulk/run по prefix.
+- [x] kit/api.py GET /stalker-swap + admin/static/swap.js (#epg/swap), только просмотр.
+- [x] extepg: sched(group)/save_sched, PUT /extepg/schedule (пауза, раздача, дни, часы для EPG.one), last_slot/next_slot с днями.
+- [x] extepg: via() + fleet.ssh_stream + fleet_agent `fetch <url>` (только epg.one/iptvx); PUT /extepg/via; pace() в download. Для Астры/Флюса нужно повторно run-fleet-install.bat (агент обновился).
