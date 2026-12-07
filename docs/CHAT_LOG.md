@@ -291,3 +291,6 @@
 - [x] kit/api.py GET /stalker-swap + admin/static/swap.js (#epg/swap), только просмотр.
 - [x] extepg: sched(group)/save_sched, PUT /extepg/schedule (пауза, раздача, дни, часы для EPG.one), last_slot/next_slot с днями.
 - [x] extepg: via() + fleet.ssh_stream + fleet_agent `fetch <url>` (только epg.one/iptvx); PUT /extepg/via; pace() в download. Для Астры/Флюса нужно повторно run-fleet-install.bat (агент обновился).
+
+## 1.164.1 (07.12)
+- [x] kit.js: кнопка «Удалить» на карточке набора и «Удалить отмеченные» в опасной зоне (DELETE /kit/packs/{id}, бэкенд уже был).

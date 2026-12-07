@@ -288,6 +288,7 @@ async function packsListView() {
 
   const selected = new Set();
   const CARD_TIPS = {
+    'Удалить': 'Удалить набор целиком: каналы, источники, программу и файл XML. Перед удалением спросит подтверждение.',
     '⏹ Стоп': 'Остановить сбор этого набора. Уже собранное сохранится.',
     'Собрать': 'Скачать телепрограмму всех источников набора и пересобрать XML-файл.',
     'Стереть передачи': 'Удалить собранные передачи набора (каналы и настройки остаются). Потом нажмите «Собрать».',
@@ -395,6 +396,18 @@ async function packsListView() {
           await api('/kit/packs/' + p.id, 'PATCH', {title: next.trim()});
           await refresh();
         }),
+        (() => {
+          const del = action('Удалить', async () => {
+            if (p.running) { tell('Набор сейчас собирается — сначала нажмите «Стоп» в самом наборе', true); return; }
+            if (!confirm('Удалить набор «' + p.title + '» вместе со всеми его каналами, источниками и собранной программой?\n\nОтменить нельзя. Файл ' + (p.slug || '') + '.xml.gz тоже пропадёт.')) return;
+            await api('/kit/packs/' + p.id, 'DELETE');
+            selected.delete(p.id);
+            tell('Набор «' + p.title + '» удалён');
+            await refresh();
+          });
+          del.classList.add('danger');
+          return del;
+        })(),
         el('label', {className: 'kit-grouplabel'}, 'Группа', groupSel)));
   }
 
@@ -593,6 +606,17 @@ async function packsListView() {
           if (!confirm('Стереть собранные передачи у отмеченных наборов (' + selected.size + ')? Каналы и источники останутся, потом соберите заново.')) return;
           const r = await api('/kit/packs/erase', 'POST', {ids: [...selected]});
           tell('Стёрто передач: ' + num(r.programmes_removed) + (r.skipped_running.length ? '. Идут сборы (сначала «Стоп»): ' + r.skipped_running.length : ''), !!r.skipped_running.length);
+          data = await api('/kit/packs'); paint();
+        }, 'danger'),
+        btn('Удалить отмеченные', 'Удалить наборы с галочкой целиком: каналы, источники, программа и файлы XML. Отменить нельзя.', async () => {
+          if (!selected.size) { tell('Сначала отметьте наборы галочками «отметить»', true); return; }
+          const names = data.packs.filter(x => selected.has(x.id)).map(x => x.title);
+          if (!confirm('Удалить НАВСЕГДА наборов: ' + names.length + '?\n\n' + names.slice(0, 15).join('\n') + (names.length > 15 ? '\n…' : '') + '\n\nКаналы, источники и программа будут стёрты, отменить нельзя.')) return;
+          let done = 0, skipped = 0;
+          for (const id of [...selected]) {
+            try { await api('/kit/packs/' + id, 'DELETE'); selected.delete(id); done++; } catch { skipped++; }
+          }
+          tell('Удалено наборов: ' + done + (skipped ? '. Не удалены (идёт сбор): ' + skipped : ''), !!skipped);
           data = await api('/kit/packs'); paint();
         }, 'danger'),
         btn('Стереть у ВСЕХ', 'Стереть передачи у ВСЕХ наборов: файлы XMLTV опустеют, пока не соберёте заново. Спросит два раза.', async () => {
