@@ -3,14 +3,16 @@ import gzip
 import hashlib
 import html
 import json
+from pathlib import Path
 from datetime import datetime
 from email.utils import formatdate, parsedate_to_datetime
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from .epgabc import KEY as ABC_KEY, bucket, order as abc_order
 from .extepg import zone
 from .viewers import base_url
 
@@ -25,7 +27,10 @@ h1{font-size:22px;margin:6px 0 14px}h2{font-size:17px;margin:22px 0 8px;color:#9
 table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:7px 8px;border-bottom:1px solid #243040;vertical-align:top}
 th{color:#9fb0c4;font-weight:600;font-size:13px}.dim{color:#8697ab}.ico{width:34px;height:34px;object-fit:contain;background:#1b2430;border-radius:6px}
 code{background:#1b2430;padding:1px 6px;border-radius:5px;font-size:13px}.bar{margin:10px 0}input{background:#1b2430;border:1px solid #2c3a4d;color:#e6ebf2;border-radius:8px;padding:7px 10px}
-button{background:#2b7de9;border:0;color:#fff;border-radius:8px;padding:7px 14px;cursor:pointer}.t{white-space:nowrap;color:#9fb0c4}"""
+button{background:#2b7de9;border:0;color:#fff;border-radius:8px;padding:7px 14px;cursor:pointer}.t{white-space:nowrap;color:#9fb0c4}
+.chips{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:8px;margin:8px 0 18px}
+.chip{background:#16202c;border:1px solid #243040;border-radius:12px;padding:8px 10px;display:grid;gap:2px;justify-items:start}
+.chip.on{border-color:#2b7de9;background:#1a2a40}.chip .big{font-size:22px;font-weight:700}.chip .files{font-size:12px}"""
 
 
 class SourceInput(BaseModel):
@@ -144,6 +149,54 @@ def public_routes(services):
             return Response(status_code=404, headers=CORS)
         return serve_file(request, epgx.channel_file(source, channel_id[:-5]))
 
+    # ---------- файлы по первой цифре/букве ID: /epgabc/<источник>/<группа>.xml.gz и .xml, а также all.* — весь файл источника ----------
+    def abc_target(source, key):
+        if source not in {s["id"] for s in epgx.sources()} or not epgx.enabled(source):
+            return None
+        if key == "all":
+            return next((Path(s["path"]) for s in epgx.sources() if s["id"] == source and Path(s["path"]).is_file()), None)
+        return epgx.abc.file(source, key)
+
+    def gunzip_stream(path):
+        with gzip.open(path, "rb") as handle:
+            while True:
+                chunk = handle.read(1 << 20)
+                if not chunk:
+                    break
+                yield chunk
+
+    @router.api_route("/epgabc/{source}/{name}", methods=["GET", "HEAD"])
+    def abc_file(source: str, name: str, request: Request):
+        packed = name.endswith(".xml.gz")
+        if not (packed or name.endswith(".xml")):
+            return Response(status_code=404, headers=CORS)
+        key = name[:-7] if packed else name[:-4]
+        if key != "all" and not ABC_KEY.fullmatch(key):
+            return Response(status_code=404, headers=CORS)
+        path = abc_target(source, key)
+        if path is None:
+            return Response(status_code=404, headers=CORS)
+        info = path.stat()
+        gzipped_source = str(path).endswith(".gz")
+        base_headers = {**CORS, "Cache-Control": "no-cache, must-revalidate", "Last-Modified": formatdate(info.st_mtime, usegmt=True),
+                        "ETag": make_etag(info)[:-1] + ('-g"' if packed else '-x"')}
+        if conditional(request, base_headers["ETag"], info.st_mtime):
+            return Response(status_code=304, headers=base_headers)
+        if packed and gzipped_source:
+            return FileResponse(path, media_type="application/gzip", headers=base_headers, filename=f"{source}-{key}.xml.gz", content_disposition_type="inline")
+        if packed:  # источник — несжатый XML: пакуем на лету
+            def compress():
+                import zlib
+                packer = zlib.compressobj(6, zlib.DEFLATED, 31)
+                with open(path, "rb") as handle:
+                    while chunk := handle.read(1 << 20):
+                        yield packer.compress(chunk)
+                yield packer.flush()
+            return StreamingResponse(compress(), media_type="application/gzip", headers=base_headers)
+        if not gzipped_source:
+            return FileResponse(path, media_type="application/xml", headers=base_headers)
+        return StreamingResponse(gunzip_stream(path), media_type="application/xml; charset=utf-8", headers=base_headers)
+
     # ---------- сайт просмотра ----------
     def page(title, body):
         text = ("<!doctype html><html lang=ru><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
@@ -178,14 +231,19 @@ def public_routes(services):
 
     @router.get("/epgx/view/{source}")
     @router.get("/epgx/view/{source}/")
-    def view_source(source: str, q: str = "", p: int = 1):
+    def view_source(source: str, q: str = "", p: int = 1, g: str = ""):
         path = epgx.public_path(source, "channels.json.gz")
         if path is None or not path.is_file():
             return HTMLResponse("Источник не найден", status_code=404)
         data = epgx.read_json(path)
         tz = zone(cfg.get("EPG_TIMEZONE", "Europe/Berlin"))
         needle = q.strip().lower()
-        items = [c for c in data["channels"] if not needle or needle in c["id"].lower() or any(needle in n.lower() for n in c["names"])]
+        counts = {}
+        for c in data["channels"]:
+            counts[bucket(c["id"])] = counts.get(bucket(c["id"]), 0) + 1
+        g = g if g in counts else ""
+        items = [c for c in data["channels"] if (not g or bucket(c["id"]) == g)
+                 and (not needle or needle in c["id"].lower() or any(needle in n.lower() for n in c["names"]))]
         pages = max(1, -(-len(items) // PAGE))
         p = min(max(p, 1), pages)
         rows = []
@@ -195,15 +253,33 @@ def public_routes(services):
             rows.append(f"<tr><td>{icon}</td><td>{html.escape(', '.join(c['names']))}</td><td><code>{html.escape(c['id'])}</code></td>"
                         f"<td class=t>{stamp(c['last'], tz)}</td><td><a href='{link}'>программа</a></td></tr>")
         nav = []
+        keep = f"q={html.escape(quote(q))}&g={html.escape(g)}"
         if p > 1:
-            nav.append(f"<a href='?q={html.escape(quote(q))}&p={p - 1}'>← назад</a>")
+            nav.append(f"<a href='?{keep}&p={p - 1}'>← назад</a>")
         nav.append(f"страница {p} из {pages}")
         if p < pages:
-            nav.append(f"<a href='?q={html.escape(quote(q))}&p={p + 1}'>вперёд →</a>")
-        form = f"<form class=bar><input name=q value='{html.escape(q, quote=True)}' placeholder='Поиск по названию или id'> <button>Найти</button></form>"
+            nav.append(f"<a href='?{keep}&p={p + 1}'>вперёд →</a>")
+        meta = epgx.abc.meta(source)
+        groups_meta = (meta or {}).get("groups", {})
+        sid = html.escape(source)
+        chips = []
+        for key in abc_order(counts):
+            label = "др." if key == "other" else key.upper()
+            files = (f"<a href='/epgabc/{sid}/{key}.xml' title='XML группы {label}'>XML</a> · <a href='/epgabc/{sid}/{key}.xml.gz' title='Сжатый файл группы {label}'>GZ</a>"
+                     if key in groups_meta else "<span class=dim>файлов ещё нет</span>")
+            chips.append(f"<div class='chip{' on' if key == g else ''}'><a class=big href='?g={key}' title='Показать каналы группы {label}'>{label}</a>"
+                         f"<span class=dim>{counts[key]} кан.</span><span class=files>{files}</span></div>")
+        whole = ""
+        if epgx.abc_wanted({"id": source}):
+            whole = (f"<h2>Весь файл</h2><p><a href='/epgabc/{sid}/all.xml.gz'><b>XML.GZ</b> — весь список</a> · <a href='/epgabc/{sid}/all.xml'><b>XML</b> — весь список</a>"
+                     f" <span class=dim>(обновлён {stamp(data['updated'], tz)})</span></p>"
+                     f"<h2>По первому символу ID канала</h2><p class=dim>Нажмите на букву или цифру — покажутся только её каналы; у каждой группы свой XML и GZ"
+                     + (f" (собраны {stamp(meta['updated'], tz)})" if meta else " (появятся после ближайшей разбивки)")
+                     + "." + (" <a href='?'>Показать все группы</a>" if g else "") + "</p><div class=chips>" + "".join(chips) + "</div>")
+        form = f"<form class=bar><input type=hidden name=g value='{html.escape(g)}'><input name=q value='{html.escape(q, quote=True)}' placeholder='Поиск по названию или id'> <button>Найти</button></form>"
         head = (f"<p class=dim>Обновлён {stamp(data['updated'], tz)} · каналов {len(items)} · "
                 f"<a href='/epgx/{html.escape(source)}/channels.json'>channels.json</a></p>")
-        return page(epgx_name(source), head + form + "<table><tr><th></th><th>Названия</th><th>id</th><th>Программа до</th><th></th></tr>"
+        return page(epgx_name(source) + (f" — группа {'др.' if g == 'other' else g.upper()}" if g else ""), head + whole + form + "<table><tr><th></th><th>Названия</th><th>id</th><th>Программа до</th><th></th></tr>"
                     + "".join(rows) + "</table><p class=bar>" + " · ".join(nav) + "</p>")
 
     @router.get("/epgx/view/{source}/{channel_id:path}")

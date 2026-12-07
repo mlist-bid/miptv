@@ -521,3 +521,20 @@ details.kit-group[open] > summary::before { content: '▾'; }
 .speedbox .gauges { grid-template-columns: repeat(auto-fit, minmax(10.5rem, 14rem)); }
 .op-fold { opacity: .95; }
 @media (prefers-reduced-motion: reduce) { .gauge .g-needle, .core i, .srv .dot.ok { transition: none; animation: none; } }
+
+/* 1.163: разбивка EPG по буквам, статус синхронизации и «кто онлайн» в шапке */
+.abc-source { border: 1px solid var(--line); border-radius: 12px; padding: .5rem .8rem; margin-bottom: .6rem; background: var(--surface); }
+.abc-source > summary { cursor: pointer; padding: .2rem 0; }
+.abc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: .5rem; margin-top: .5rem; }
+.abc-chip { display: grid; gap: .1rem; border: 1px solid var(--line); border-radius: 10px; padding: .45rem .6rem; background: var(--panel); }
+.abc-chip strong { font-size: 1.35rem; }
+.pulse-chip { border: 1px solid var(--line); border-radius: 999px; padding: .15rem .65rem; font-size: .8rem; background: var(--surface); color: var(--text); cursor: pointer; }
+.pulse-chip.busy { border-color: #34d39988; color: #34d399; background: #34d3991a; animation: pulse-busy 1.8s ease-in-out infinite; max-inline-size: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pulse-chip.online { color: #34d399; }
+.pulse-chip.online.many { color: #fbbf24; border-color: #fbbf2488; }
+@keyframes pulse-busy { 50% { box-shadow: 0 0 0 4px #34d39922; } }
+.pulse-pop { position: fixed; top: 3.6rem; right: .8rem; z-index: 60; inline-size: min(24rem, calc(100vw - 1.6rem)); max-block-size: 70vh; overflow: auto; display: grid; gap: .5rem;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: .8rem; box-shadow: var(--shadow); }
+.pulse-row { display: grid; gap: .15rem; padding: .4rem 0; border-top: 1px solid var(--line); }
+.pulse-row progress { inline-size: 100%; }
+@media (prefers-reduced-motion: reduce) { .pulse-chip.busy { animation: none; } }

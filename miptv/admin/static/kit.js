@@ -91,10 +91,11 @@ function tzOptions(current) {
   return list;
 }
 function utcOffsetLabel(tz) {
+  if (!tz) return 'пояс не задан';
   try {
     const part = new Intl.DateTimeFormat('en', {timeZone: tz, timeZoneName: 'shortOffset'}).formatToParts(new Date()).find(x => x.type === 'timeZoneName');
     return String(part?.value || tz).replace('GMT', 'UTC');
-  } catch { return tz; }
+  } catch { return tz || 'пояс не задан'; }
 }
 
 const DAY_NAMES = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];

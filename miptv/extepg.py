@@ -46,7 +46,21 @@ GROUPS = {
         },
     },
     "free": {"title": "IPTVX Free", "files": {"epg.xml.gz": "Бесплатный общий EPG IPTVX"}},
+    "epgone": {
+        "title": "EPG.one (бесплатно, ключ не нужен)",
+        "files": {
+            "epg2.xml.gz": "Максимальный набор каналов, прямоугольные значки с прозрачным фоном",
+            "epg.xml.gz": "Максимальный набор каналов, квадратные значки с тёмным фоном",
+            "pp.xml.gz": "Специальная сборка для Perfect Player и ProgTV",
+            "epg2.xml": "Упрощённый: только сегодня, без описаний, прямоугольные значки",
+            "epg.xml": "Упрощённый: только сегодня, без описаний, квадратные значки",
+            "ru2.xml.gz": "Только русскоязычные каналы, прямоугольные значки",
+            "ru.xml.gz": "Только русскоязычные каналы, квадратные значки",
+            "rupp.xml.gz": "Только русскоязычные каналы, сборка для Perfect Player и ProgTV",
+        },
+    },
 }
+EPGONE_URL = "http://epg.one/"
 MEDIA = {".gz": "application/gzip", ".xml": "application/xml", ".json": "application/json"}
 
 
@@ -216,6 +230,8 @@ class ExtEpg:
                 attempts.append("ключ не задан")
             hosts = [h for h in self.hosts() if h not in dead] if self.key else []
             urls = [(h, f"https://{h}/x/{self.key}/{name}") for h in hosts]
+        elif group == "epgone":
+            urls = [("epg.one", EPGONE_URL + name)]
         else:
             urls = [("epgx.net", FREE_URL)]
         result = None
@@ -308,7 +324,7 @@ class ExtEpg:
             for name, text in info["files"].items():
                 entry = self.state["files"].get(f"{group}/{name}", {})
                 target = self.path(group, name)
-                rows.append({"name": name, "text": text, "url": f"{base}/iptvx/{'free/' if group == 'free' else ''}{name}",
+                rows.append({"name": name, "text": text, "url": f"{base}/{'epgone' if group == 'epgone' else 'iptvx'}/{'free/' if group == 'free' else ''}{name}",
                              "exists": target.is_file(), **{k: entry.get(k) for k in
                              ("at", "host", "size", "modified", "channels", "programmes", "error", "error_at", "note", "fallback")}})
             out[group] = {"title": info["title"], "files": rows}

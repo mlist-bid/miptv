@@ -30,6 +30,7 @@ from ..naming import epg_name, public, resolve
 from ..viewers import base_url, playlist as build_playlist
 from ..schedule import QueueError, Schedule, reflow
 from .. import applogs, feedback, logos, notices
+from ..activity import busy, clean
 from ..fleet import SERVERS as fleet_servers
 from ..system import app_release, record_app_versions, server_info, speed_test
 from ..subscribers import MAC, SubscriberInput, derive_identity, mac_for_login
@@ -50,6 +51,13 @@ def serve(name, request):
                         else "text/javascript; charset=utf-8")
     return FileResponse(path)
 ADMIN_SECONDS = 90 * 86400  # вход запоминается на 90 дней (просьба оператора: не выкидывать из панели)
+
+
+class PulseInput(BaseModel):
+    client: str = Field(max_length=40)
+    page: str = Field(default="", max_length=120)
+    title: str = Field(default="", max_length=120)
+    hidden: bool = False
 
 
 class RenameInput(BaseModel):
@@ -1478,6 +1486,15 @@ def admin_routes(services):
             raise HTTPException(422, "Допустимо от 5 до 100 процентов")
         cfg.update({"EPG_BW_PCT": str(pct)})
         return speed_info()
+
+    @api.post("/pulse")
+    def pulse(body: PulseInput, request: Request):
+        """Пульс открытой панели: кто онлайн (IP, раздел) и что сейчас обновляется — для значков в шапке."""
+        client = clean(body.client, 40)
+        if not client:
+            raise HTTPException(422, "Нет идентификатора вкладки")
+        online = services.presence.beat(client, peer(request), clean(body.page, 80), clean(body.title, 80), body.hidden)
+        return {"online": online, "busy": busy(services), "at": int(time())}
 
     @api.get("/system/fleet")
     def fleet_info():

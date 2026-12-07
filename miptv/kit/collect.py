@@ -11,7 +11,7 @@ from time import monotonic, sleep, time
 from urllib.parse import urlparse
 from xml.etree import ElementTree as ET
 
-from .dsl import DslError, HttpxFetcher, KitScriptRunner, UnsupportedProviderError, fix_unicode_escapes, is_chromium_provider
+from .dsl import DslError, HttpxFetcher, KitScriptRunner, UnsupportedProviderError, clean_text, fix_unicode_escapes, is_chromium_provider
 from .store import KitStore, resolve_zone
 from .xmltv import write_pack_xmltv
 
@@ -415,11 +415,11 @@ def _clean_programme(p) -> dict:
     return {
         "start_utc": p.start_utc,
         "stop_utc": p.stop_utc,
-        "title": fix_unicode_escapes(p.title or ""),
-        "subtitle": fix_unicode_escapes(p.subtitle or ""),
+        "title": clean_text(p.title or ""),
+        "subtitle": clean_text(p.subtitle or ""),
         "series": p.series,
         "category": p.category,
-        "description": fix_unicode_escapes(p.description or ""),
+        "description": clean_text(p.description or ""),
         "country": p.country,
         "year": p.year,
         "rating": p.rating,

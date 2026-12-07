@@ -13,6 +13,7 @@ import {viewersCard} from './viewers.js';
 import {auditView, dialog, overview, playlistPicker, playlistView} from './playlists.js';
 import {stalkerView} from './stalker.js';
 import {fleetSection} from './fleet.js';
+import {startPulse} from './pulse.js';
 import {epgView} from './epg.js';
 import {auditTabs, brokenView, collectView, healthView, incidentsView} from './health.js';
 
@@ -1055,3 +1056,5 @@ api('/session').then(session => {
   });
   return render();
 }).catch(error => tell(error.message, true));
+
+startPulse();

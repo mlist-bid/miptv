@@ -9,6 +9,7 @@ from .extepg import ExtEpg
 from .epgx import FIXED as EPGX_FIXED, Epgx
 from .epgx_api import epgx_router, public_routes as epgx_public
 from .extepg_api import extepg_router, public_routes as extepg_public
+from .activity import Presence
 from .fleet import Fleet
 from .health import Health
 from .health_api import health_router
@@ -81,6 +82,7 @@ class Services:
         self.sessions, self.subscribers = Sessions(self.db), Subscribers(self.db, cfg, self.playlists)
         self.stalker = Stalker(cfg, self.db)
         self.fleet = Fleet(cfg, self.db, self.stalker)
+        self.presence = Presence()
         self.linking = Linking(self.db, cfg, self.subscribers, self.stalker, self.playlists)
 
     def epgx_sources(self):
@@ -328,7 +330,7 @@ def create_app(root="/opt/miptv", services=None):
     @app.get("/admin/static/{asset}")
     def static(asset: str, request: Request):
         if asset not in {"logo.jpg", "app.js", "common.js", "login.js", "style.css", "hls.min.js", "hls.LICENSE", "player.js",
-                         "playlists.js", "countries.js", "channels.js", "viewers.js", "tvsettings.js", "series.js", "epgimport.js", "newfilms.js", "journal.js", "changelog.js", "stalker.js", "fleet.js", "epg.js", "kit.js", "health.js", "shell.js", "icons.svg", "i18n.js", "uk.json"}:
+                         "playlists.js", "countries.js", "channels.js", "viewers.js", "tvsettings.js", "series.js", "epgimport.js", "newfilms.js", "journal.js", "changelog.js", "stalker.js", "fleet.js", "pulse.js", "epg.js", "kit.js", "health.js", "shell.js", "icons.svg", "i18n.js", "uk.json"}:
             return Response(status_code=404)
         return serve(asset, request)
 

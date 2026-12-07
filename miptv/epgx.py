@@ -24,6 +24,8 @@ from pathlib import Path
 from time import sleep, time
 from urllib.parse import quote
 
+from .epgabc import Abc, order
+
 SOURCE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 MIN_INTERVAL = 3600  # один источник не чаще раза в час (общий EPG панели меняется очень часто)
 RETRY_AFTER = 1800
@@ -37,7 +39,12 @@ FIXED = (  # id источника, название, (группа extepg, фа
     ("iptvx-noarch", "IPTVX без архива", ("iptvx", "epg_noarch.xml.gz")),
     ("iptvx-3d", "IPTVX вчера + 2 дня (epg3)", ("iptvx", "epg3.xml.gz")),
     ("free", "IPTVX Free", ("free", "epg.xml.gz")),
+    ("epgone-epg2", "EPG.one полный, прямоугольные значки (epg2)", ("epgone", "epg2.xml.gz")),
+    ("epgone-epg", "EPG.one полный, квадратные значки (epg)", ("epgone", "epg.xml.gz")),
+    ("epgone-ru2", "EPG.one только русские, прямоугольные (ru2)", ("epgone", "ru2.xml.gz")),
+    ("epgone-ru", "EPG.one только русские, квадратные (ru)", ("epgone", "ru.xml.gz")),
 )
+ABC_PREFIXES = ("iptvx", "free", "epgone")  # для этих источников дополнительно делается разбивка по первой цифре/букве ID
 
 
 class EpgxError(Exception):
@@ -176,6 +183,7 @@ class Epgx:
         """sources() → список {"id","name","path"} с доступными исходными XMLTV-файлами."""
         self.config, self.directory, self.sources = config, Path(directory), sources
         self.directory.mkdir(parents=True, exist_ok=True)
+        self.abc = Abc(self.directory.parent / "epgabc")
         self.lock, self.run_lock, self.swap_lock = threading.RLock(), threading.Lock(), threading.Lock()
         self.running, self.progress, self.progress_info = False, "", None
         self.state_path = self.directory / "state.json"
@@ -249,6 +257,33 @@ class Epgx:
         self.cache.clear()
         return meta
 
+    def abc_wanted(self, source):
+        return source["id"].startswith(ABC_PREFIXES)
+
+    def abc_due(self, source, now):
+        """Разбивка по буквам нужна: источник включён, файл есть, а разбивка устарела (и недавно не падала)."""
+        entry = self.entry(source["id"])
+        return (self.abc_wanted(source) and self.enabled(source["id"]) and Path(source["path"]).is_file()
+                and not (entry.get("abc_error") and now - entry.get("abc_error_at", 0) < RETRY_AFTER) and self.abc.stale(source))
+
+    def build_abc(self, source, share=(0.0, 1.0)):
+        started = time()
+
+        def progress(done, phase):
+            fraction = share[0] + (share[1] - share[0]) * done
+            self.progress_info = {"id": source["id"], "name": source["name"] + " — по буквам", "percent": round(fraction * 100, 1),
+                                  "phase": phase, "started": started, "eta_at": None}
+
+        try:
+            meta = self.abc.build(source, progress)
+            with self.lock:
+                self.entry(source["id"]).update(abc_error=None)
+            LOGGER_INFO(source["id"] + " (по буквам)", {"channels": meta["channels"], "programmes": meta["programmes"], "seconds": meta["seconds"]})
+        except Exception as error:  # noqa: BLE001
+            with self.lock:
+                self.entry(source["id"]).update(abc_error=(str(error) or type(error).__name__)[:300], abc_error_at=time())
+        self.save_state()
+
     def set_enabled_many(self, value, ids=None):
         count = 0
         for source in self.sources():
@@ -310,6 +345,12 @@ class Epgx:
                         self.entry(source["id"]).update(error=(str(error) or type(error).__name__)[:300], error_at=time())
                 self.save_state()
                 sleep(2)
+            for source in self.sources():  # разбивка по буквам: после нарезки или если файл источника сменился
+                if (only is None or source["id"] == only) and self.abc_wanted(source) and Path(source["path"]).is_file() and \
+                        (self.abc_due(source, time()) or (force and only == source["id"])):
+                    self.progress = "по буквам: " + source["id"]
+                    self.build_abc(source)
+                    sleep(2)
         finally:
             self.running, self.progress, self.progress_info = False, "", None
             self.run_lock.release()
@@ -319,7 +360,7 @@ class Epgx:
         if self.running:
             return False
         now = time() if now is None else now
-        if not any(self.due(s, now) for s in self.sources() if self.enabled(s["id"])):
+        if not any(self.due(s, now) or self.abc_due(s, now) for s in self.sources() if self.enabled(s["id"])):
             return False
         return self.run(scheduled=True)
 
@@ -333,6 +374,7 @@ class Epgx:
                          "source_exists": path.is_file(), "source_size": path.stat().st_size if path.is_file() else None,
                          "source_at": path.stat().st_mtime if path.is_file() else None, "meta": meta,
                          "error": entry.get("error"), "error_at": entry.get("error_at"),
+                         "abc": self.abc_summary(source, base, entry),
                          "urls": {"channels": f"{base}/epgx/{source['id']}/channels.json",
                                   "view": f"{base}/epgx/view/{source['id']}/"} if meta else None})
         from .extepg import next_slot
@@ -343,6 +385,17 @@ class Epgx:
                 "rules": ["каждый день сама: у каждого ВКЛЮЧЁННОГО источника нарезка запускается после того, как обновился его файл (IPTVX панель скачивает в 9:00 и 18:00 по времени панели), не чаще раза в час",
                           "наборы EPG KIT — после их сбора по расписанию набора; «own» — после пересборки EPG панели",
                           "вручную кнопкой «Нарезать сейчас»", "нарезка идёт с низким приоритетом и не трогает исходные файлы"]}
+
+    def abc_summary(self, source, base, entry):
+        if not self.abc_wanted(source):
+            return None
+        meta = self.abc.meta(source["id"])
+        groups = (meta or {}).get("groups", {})
+        return {"error": entry.get("abc_error"), "meta": meta,
+                "view": f"{base}/epgx/view/{source['id']}/", "all_gz": f"{base}/epgabc/{source['id']}/all.xml.gz",
+                "all_xml": f"{base}/epgabc/{source['id']}/all.xml",
+                "groups": [{"key": k, **groups[k], "gz": f"{base}/epgabc/{source['id']}/{k}.xml.gz",
+                            "xml": f"{base}/epgabc/{source['id']}/{k}.xml"} for k in order(groups)]}
 
     def index(self):
         """Содержимое /epgx/index.json: только включённые источники с готовой нарезкой."""

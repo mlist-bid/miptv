@@ -22,7 +22,7 @@ class SettingsInput(BaseModel):
 
 
 class RefreshInput(BaseModel):
-    group: Literal["all", "iptvx", "free"] = "all"
+    group: Literal["all", "iptvx", "free", "epgone"] = "all"
     name: str | None = Field(default=None, max_length=64)
 
 
@@ -111,6 +111,10 @@ def public_routes(services):
         if target is None or not target.is_file():
             return Response(status_code=404)
         return FileResponse(target, media_type=MEDIA[target.suffix], headers={"Cache-Control": "no-cache, must-revalidate"})
+
+    @router.get("/epgone/{name}")
+    def epgone(name: str):
+        return send("epgone", name)
 
     @router.get("/iptvx/free/{name}")
     def free(name: str):

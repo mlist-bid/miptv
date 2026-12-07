@@ -30,6 +30,12 @@ def smart_decode(raw: bytes, declared: str = "", header_charset: str = "") -> st
     declared = (declared or "").strip().lower()
     if declared and declared not in ("utf-8", "utf8"):
         try:
+            strict = raw.decode("utf-8")  # скрипт заявил старую кодировку, а сайт на деле отдаёт UTF-8 — верим самим байтам
+            if any(ord(c) > 127 for c in strict):
+                return strict.removeprefix("\ufeff")
+        except UnicodeDecodeError:
+            pass
+        try:
             return raw.decode(declared, errors="replace")
         except LookupError:
             pass
@@ -265,6 +271,30 @@ def fix_unicode_escapes(s: str) -> str:
 
     s = re.sub(r"\\u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})", pair, s)
     return _UESC.sub(lambda m: chr(int(m.group(1), 16)) if not 0xD800 <= int(m.group(1), 16) <= 0xDFFF else "", s)
+
+
+_MOJIBAKE = re.compile(r"[ÐÑÃÂ][\x80-\xbf\u0080-\u00bf€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]")
+_HTML_HEAD = re.compile(r"""^\s*(?:<a\s+)?href\s*=\s*['"][^'"]*['"][^>]*>""", re.I)
+_HTML_TAG = re.compile(r"</?[A-Za-z][^<>]{0,200}>")
+
+
+def fix_mojibake(s: str) -> str:
+    """Текст в UTF-8, прочитанный как cp1252/latin-1 («ÐÑÐ¾Ð…»), возвращает в нормальный вид. Здоровый текст не трогает."""
+    if not s or not _MOJIBAKE.search(s):
+        return s
+    try:
+        fixed = bytes(ord(c) if ord(c) < 256 else c.encode("cp1252")[0] for c in s).decode("utf-8")
+    except (UnicodeError, ValueError):
+        return s
+    return fixed if len(_MOJIBAKE.findall(fixed)) < len(_MOJIBAKE.findall(s)) else s
+
+
+def clean_text(s: str) -> str:
+    """Название/описание передачи: \\uXXXX → буквы, исправление кодировки, обрезки HTML-ссылок вроде «href='…'>Название»."""
+    s = fix_mojibake(fix_unicode_escapes(s or ""))
+    if "<" in s or "href" in s:
+        s = _HTML_TAG.sub("", _HTML_HEAD.sub("", s))
+    return s.strip()
 
 
 def _decode_escape(s: str) -> str:

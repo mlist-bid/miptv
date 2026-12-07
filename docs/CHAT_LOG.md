@@ -279,3 +279,9 @@
 
 ## 1.162.1 (07.12)
 - [x] Новости → «В планах» обновлены; главная цель: EPG KIT вместо localhost на Stalker (шаги 1–3).
+
+## 1.163 (07.12)
+- [x] activity.py + POST /api/admin/pulse + pulse.js: значки в шапке «что обновляется» и «кто онлайн (IP, раздел)».
+- [x] epgabc.py: разбивка источника по первому символу ID (XML.GZ на группу), /epgabc/..., чипы на сайте просмотра, блок в IPTVX/Free.
+- [x] EPG.one: extepg group epgone (8 файлов), 4 источника epgx (epgone-*), раздел в меню.
+- [x] kit/dsl.py: fix_mojibake, clean_text (HTML-обрывки), smart_decode верит UTF-8; kit.js: «null» вместо пояса.

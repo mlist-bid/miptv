@@ -1026,9 +1026,18 @@ class KitStore:
     def repair_data(self) -> dict:
         """Разовая «чистка»: буквальные \\uXXXX → буквы; битые строки (U+FFFD после неверной кодировки) и
         одновременные передачи одного канала удаляются — свежий сбор вернёт их правильными."""
-        from .dsl import fix_unicode_escapes
+        from .dsl import clean_text, fix_unicode_escapes
         fixed = 0
         with self.write() as db:
+            # кракозябры вида «ÐÑÐ¾…» и обрывки «href='…'>Название» в уже собранных передачах (1.163)
+            for r in db.execute(
+                "SELECT id,title,subtitle,description FROM programmes WHERE title LIKE '%href=%' OR description LIKE '%href=%' OR title LIKE '%Ð%' "
+                "OR title LIKE '%Ñ%' OR title LIKE '%Ã%' OR description LIKE '%Ð%' OR description LIKE '%Ñ%'"
+            ).fetchall():
+                new = (clean_text(r["title"] or ""), clean_text(r["subtitle"] or ""), clean_text(r["description"] or ""))
+                if new != (r["title"] or "", r["subtitle"] or "", r["description"] or ""):
+                    db.execute("UPDATE programmes SET title=?,subtitle=?,description=? WHERE id=?", (*new, r["id"]))
+                    fixed += 1
             rows = db.execute(
                 "SELECT id,title,subtitle,description FROM programmes WHERE title LIKE '%\\u0%' OR subtitle LIKE '%\\u0%' OR description LIKE '%\\u0%'"
             ).fetchall()

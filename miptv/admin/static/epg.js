@@ -93,12 +93,14 @@ async function mlistView() {
 }
 
 // ---------- IPTVX и IPTVX Free ----------
-async function iptvxView() {
+async function iptvxView(kind = 'iptvx') {
+  const one = kind === 'epgone';
   let data = await api('/extepg/state');
+  let epgx = await api('/epgx/state');
   const holder = el('div', {className: 'stack'});
   let timer = null;
 
-  const run = (group, name) => action(name ? 'Обновить файл' : group === 'all' ? 'Обновить всё (подписка и Free)' : 'Обновить только подписку', async () => {
+  const run = (group, name) => action(name ? 'Обновить файл' : group === 'all' ? 'Обновить всё (подписка и Free)' : group === 'epgone' ? 'Обновить все файлы EPG.one' : 'Обновить только подписку', async () => {
     data = await api('/extepg/refresh', 'POST', {group, ...(name ? {name} : {})});
     tell('Скачиваю в фоне, по одному файлу — эфир не нагружается');
     paint();
@@ -138,7 +140,7 @@ async function iptvxView() {
     return card(el('h2', {}, 'Расписание'), state,
       el('p', {}, 'Панель скачивает файлы ' + data.schedule + '. Следующее обновление: ' + stamp(data.next_at) + '.'),
       muted('Качает по одному файлу, с паузой и низким приоритетом — трансляция каналов не страдает. Если файл битый или обрезан, прежний остаётся на месте.'),
-      bar(run('all'), run('iptvx')));
+      bar(...(one ? [run('epgone')] : [run('all'), run('iptvx')])));
   }
 
   function filesBox(group) {
@@ -173,20 +175,49 @@ async function iptvxView() {
       ]) : bad('✗ ' + r.error));
     }, true)), siteOut);
 
+  // ---------- разбивка по первой цифре/букве ID: у каждой группы свой XML и XML.GZ ----------
+  const wanted = id => one ? id.startsWith('epgone') : id.startsWith('iptvx') || id === 'free';
+  function abcBox() {
+    const rows = epgx.sources.filter(r => wanted(r.id) && r.abc);
+    const busy = epgx.running && epgx.progress_info && epgx.progress_info.name.includes('по буквам');
+    const parts = rows.map(r => {
+      const a = r.abc, m = a.meta;
+      return el('details', {className: 'abc-source', open: !!m && r.enabled},
+        el('summary', {}, el('strong', {}, r.name), ' · ', !r.enabled ? 'выключен в «EPG для плеера»' : m ? ok('собрано ' + stamp(m.updated) + ' · групп ' + a.groups.length + ' · каналов ' + num(m.channels)) : 'ещё не собрано'),
+        el('div', {className: 'stack'},
+          a.error ? el('p', {}, bad('✗ ' + a.error)) : null,
+          bar(action(r.enabled ? 'Разбить сейчас' : 'Включить и разбить', async () => {
+            if (!r.enabled) await api('/epgx/source', 'PUT', {id: r.id, enabled: true});
+            epgx = await api('/epgx/run', 'POST', {id: r.id});
+            tell('Разбиваю в фоне с низким приоритетом: сначала нарезка, затем файлы по буквам');
+            paint();
+          }, !m), el('a', {href: a.view, target: '_blank', rel: 'noopener', className: 'button'}, 'Открыть сайт просмотра'),
+          el('a', {href: a.all_gz, target: '_blank', rel: 'noopener', className: 'button'}, 'Весь XML.GZ'),
+          el('a', {href: a.all_xml, target: '_blank', rel: 'noopener', className: 'button'}, 'Весь XML')),
+          m ? el('div', {className: 'abc-grid'}, a.groups.map(g => el('div', {className: 'abc-chip'},
+            el('strong', {}, g.key === 'other' ? 'др.' : g.key.toUpperCase()), el('small', {className: 'muted'}, num(g.channels) + ' кан. · ' + bytes(g.size_gz)),
+            el('span', {}, el('a', {href: g.xml, target: '_blank', rel: 'noopener'}, 'XML'), ' · ', el('a', {href: g.gz, target: '_blank', rel: 'noopener'}, 'GZ'))))) : null));
+    });
+    return card(el('h2', {}, 'Разбивка по первой цифре/букве ID канала'),
+      muted('Каждый список режется на группы: 0–9, a–z и «др.» (ID не с латиницы). У каждой группы свой файл XML и XML.GZ — можно подключить в Stalker или плеер только нужную часть. Сайт просмотра показывает те же группы с кнопками. Файлы пересобираются сами после каждого нового файла источника (источник должен быть включён в разделе «EPG для плеера»).'),
+      busy ? statusLine('wait', '⏳ ' + epgx.progress_info.name + ' — ' + epgx.progress_info.percent.toFixed(0) + '%') : null,
+      ...(parts.length ? parts : [muted('Нет источников.')]));
+  }
+
   function paint() {
-    holder.replaceChildren(...[keyBox(), runBox(), filesBox('iptvx'), statusBox(), filesBox('free'), siteBox()].filter(Boolean));
+    holder.replaceChildren(...(one ? [runBox(), filesBox('epgone'), abcBox()] : [keyBox(), runBox(), filesBox('iptvx'), statusBox(), filesBox('free'), siteBox(), abcBox()]).filter(Boolean));
     clearInterval(timer);
-    if (data.running) {
+    if (data.running || epgx.running) {
       timer = setInterval(async () => {
-        try { data = await api('/extepg/state'); } catch { return; }
-        if (!data.running) clearInterval(timer);
+        try { data = await api('/extepg/state'); epgx = await api('/epgx/state'); } catch { return; }
+        if (!data.running && !epgx.running) clearInterval(timer);
         paint();
       }, 2500);
     }
   }
   paint();
-  return {node: el('div', {className: 'stack'}, heading('IPTVX и IPTVX Free'),
-    muted('Внешние EPG, которые панель забирает у IPTVX и раздаёт со своего адреса. Ключ в Stalker и плеерах не нужен — используйте адреса панели.'), holder),
+  return {node: el('div', {className: 'stack'}, heading(one ? 'EPG.one' : 'IPTVX и IPTVX Free'),
+    muted(one ? 'EPG.one — бесплатные XMLTV-файлы (ключ не нужен). Панель сама скачивает их два раза в день, раздаёт со своего адреса и режет по цифрам и буквам, как IPTVX. Для просмотра каналов включите нужные источники в разделе «EPG для плеера» или кнопкой «Включить и разбить» ниже.' : 'Внешние EPG, которые панель забирает у IPTVX и раздаёт со своего адреса. Ключ в Stalker и плеерах не нужен — используйте адреса панели.'), holder),
   dispose: () => clearInterval(timer)};
 }
 
@@ -273,6 +304,7 @@ export function epgView(page) {
   const sub = page.split('/')[1] || '';
   if (sub === 'mlist') return mlistView();
   if (sub === 'iptvx') return iptvxView();
+  if (sub === 'epgone') return iptvxView('epgone');
   if (sub === 'kit') return kitView(page);
   if (sub === 'epgx') return epgxView();
   if (sub === 'stalker') return stalkerView();
