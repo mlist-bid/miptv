@@ -192,7 +192,22 @@ class StalkerEpgSite:
         same = self.service.db.one("SELECT id FROM epg_setting WHERE uri=%s AND id_prefix=%s", (uri, prefix))
         if same:
             return {"id": same["id"], "existed": True}   # повторный запуск миграции: второй раз не добавляем
-        new_id, _ = self.service.db.execute("INSERT INTO epg_setting (uri, id_prefix, status) VALUES (%s, %s, %s)", (uri, prefix, self.on_value()))
+        values = {"uri": uri, "id_prefix": prefix, "status": self.on_value()}
+        try:
+            template = self.service.db.one("SELECT * FROM epg_setting WHERE uri NOT LIKE '-%%' ORDER BY id DESC LIMIT 1") or {}
+        except Exception:  # noqa: BLE001
+            template = {}
+        for key, value in template.items():      # остальные колонки — как у соседнего источника (строгий режим MySQL не принимает пустые)
+            if key not in values and key not in ("id", "updated", "etag") and value is not None:
+                values[key] = value
+        cols = list(values)
+        try:
+            new_id, _ = self.service.db.execute("INSERT INTO epg_setting (" + ", ".join(f"`{c}`" for c in cols) + ") VALUES (" + ", ".join(["%s"] * len(cols)) + ")",
+                                                tuple(values[c] for c in cols))
+        except HTTPException:
+            raise
+        except Exception as error:  # noqa: BLE001
+            raise HTTPException(502, "Stalker не принял новый источник (в базе ничего не изменено): " + str(error)[:200]) from None
         self.service.log(admin, "create", "epgsrc", new_id, f"Источник ЭПГ: {prefix} ← {uri}", None, {"uri": uri, "id_prefix": prefix})
         self.service.forget()
         return {"id": new_id}
@@ -200,8 +215,8 @@ class StalkerEpgSite:
     # ---------- включить / выключить источник, перечитать, расписание ----------
     def on_value(self):
         """Какое значение status у ВКЛЮЧЁННЫХ источников: берём самое частое среди свежих (не гадаем)."""
-        rows = self.service.db.all("SELECT status, COUNT(*) n FROM epg_setting WHERE updated > NOW() - INTERVAL 2 DAY AND uri NOT LIKE '-%' GROUP BY status ORDER BY n DESC LIMIT 1")
-        return int(rows[0]["status"]) if rows else 0
+        rows = self.service.db.all("SELECT status, COUNT(*) n FROM epg_setting WHERE updated > NOW() - INTERVAL 2 DAY AND uri NOT LIKE '-%%' GROUP BY status ORDER BY n DESC LIMIT 1")
+        return int(rows[0]["status"] or 0) if rows else 0
 
     def set_enabled(self, admin, source_id, on):
         self.need_write()

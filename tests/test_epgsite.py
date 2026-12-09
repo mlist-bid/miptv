@@ -39,12 +39,16 @@ class DB:
         self.sql = []
 
     def all(self, sql, args=()):
+        sql % tuple(args)      # как pymysql при args=(): одиночный «%» в тексте запроса — ошибка (так упал перенос в 1.167)
         if sql.startswith("SELECT status, COUNT"):
             return [{"status": 0, "n": 1}]
         n, prefix = args
         return [dict(c) for c in self.itv.values() if c["xmltv_id"][:n] == prefix]
 
     def one(self, sql, args=()):
+        sql % tuple(args)
+        if "SELECT *" in sql:
+            return {"id": 7, "uri": "http://x/y.xml", "id_prefix": "x_", "status": 0, "lang_code": "ru", "etag": "abc", "updated": "2026"}
         if "epg_setting" in sql:
             return next((x for x in self.sources if x["uri"] == args[0] and x["id_prefix"] == args[1]), None)
         c = self.itv.get(args[0])
