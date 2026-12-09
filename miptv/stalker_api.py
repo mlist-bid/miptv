@@ -103,6 +103,14 @@ class EpgWrite(BaseModel):
     on: bool
 
 
+class EpgDraft(BaseModel):
+    pack: int | None = None
+    prefix: str = Field(default="", max_length=50)
+    fmt: str = Field(default="gz", max_length=3)
+    ids: dict[str, str] = Field(default_factory=dict)
+    migrated_at: str | None = Field(default=None, max_length=30)
+
+
 class EpgSource(BaseModel):
     uri: str = Field(max_length=255)
     prefix: str = Field(max_length=50)
@@ -285,6 +293,14 @@ def stalker_router(service, require):
     @router.get("/epgsite/{source_id}/channels")
     def epgsite_channels(source_id: int):
         return service.epgsite.channels(source_id)
+
+    @router.get("/epgsite/{source_id}/draft")
+    def epgsite_draft(source_id: int):
+        return {"draft": service.epgsite.draft(source_id)}
+
+    @router.put("/epgsite/{source_id}/draft")
+    def epgsite_draft_save(source_id: int, body: EpgDraft, session=Depends(require)):
+        return {"draft": service.epgsite.save_draft(admin(session), source_id, body.model_dump())}
 
     @router.get("/epgsite/{source_id}/plan")
     def epgsite_plan(source_id: int, pack: int, prefix: str = Query("", max_length=50)):

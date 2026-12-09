@@ -2,17 +2,45 @@
 
 Чтение — всегда. Запись в Stalker (поле itv.xmltv_id и таблица epg_setting) — только при включённом переключателе
 «Запись в Stalker», по одному источнику за раз, с копией «до» в журнале панели (Сталкер → Журнал и откат)."""
+import html
+import json
 import re
 from datetime import datetime
+from difflib import SequenceMatcher
 from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 
-from .kit.stalker_match import norm
+from .kit.stalker_match import _BRACKETS, _QUALITY, _TAG, norm
+from .kit.store import transliterate_slug
 
 WRITE_KEY = "STALKER_EPG_WRITE"
 MAX_BATCH = 600
 ID_OK = re.compile(r"^[^\s<>'\"]{1,100}$")
+
+
+def _latin(name):
+    """Название латиницей без HD/SD: «9 Канал» и «9 Kanal» дают одно и то же."""
+    text = _BRACKETS.sub(" ", _TAG.sub(" ", html.unescape(name or "")))
+    return "".join(w for w in transliterate_slug(text, "").split("-") if w and w not in _QUALITY)
+
+
+def guess(name, kit, translit):
+    """Подбор канала набора, когда точного совпадения нет: транслит → слова целиком → похожее название (≥0.8, единственное)."""
+    key = _latin(name)
+    if key and key in translit:
+        return translit[key], "translit"
+    words = set(norm(name, True).split())
+    if words:
+        hits = [c for c in kit if words <= set(norm(c["name"], True).split()) or set(norm(c["name"], True).split()) <= words]
+        hits = [c for c in hits if norm(c["name"], True)]
+        if len(hits) == 1:
+            return hits[0], "words"
+    if len(key) >= 4:
+        scored = sorted(((SequenceMatcher(None, key, _latin(c["name"])).ratio(), c) for c in kit), key=lambda t: -t[0])
+        if scored and scored[0][0] >= 0.8 and (len(scored) == 1 or scored[1][0] < scored[0][0] - 0.05):
+            return scored[0][1], "fuzzy"
+    return None, ""
 
 
 def hours_ago(stamp):
@@ -98,6 +126,9 @@ class StalkerEpgSite:
         for c in kit:
             exact.setdefault(norm(c["name"]), c)
             loose.setdefault(norm(c["name"], True), c)
+        translit = {}
+        for c in kit:
+            translit.setdefault(_latin(c["name"]), c)
         stored = {}
         for cid, hits in self.store.stalker_matches(pack_id).items():
             for h in hits:
@@ -109,7 +140,7 @@ class StalkerEpgSite:
             if not pick:
                 pick, how = (exact.get(norm(ch["name"])), "name") if exact.get(norm(ch["name"])) else (loose.get(norm(ch["name"], True)), "loose")
                 if not pick:
-                    how = ""
+                    pick, how = guess(ch["name"], kit, translit)
             new_id = new_prefix + pick["slug"] if pick else ""
             rows.append({"itv_id": ch["id"], "number": ch["number"], "name": ch["name"], "status": ch["status"], "current": ch["xmltv_id"],
                          "kit_id": pick["id"] if pick else None, "slug": pick["slug"] if pick else "", "kit_name": pick["name"] if pick else "", "new_id": new_id, "how": how,
@@ -155,12 +186,31 @@ class StalkerEpgSite:
             raise HTTPException(422, "Нужен адрес вида https://…")
         if not prefix or re.search(r"\s", prefix) or len(prefix) > 50:
             raise HTTPException(422, "Префикс: без пробелов, до 50 символов")
-        if self.service.db.value("SELECT COUNT(*) FROM epg_setting WHERE id_prefix=%s", (prefix,)):
-            raise HTTPException(409, "Источник с таким префиксом уже есть")
+        same = self.service.db.one("SELECT id FROM epg_setting WHERE uri=%s AND id_prefix=%s", (uri, prefix))
+        if same:
+            return {"id": same["id"], "existed": True}   # повторный запуск миграции: второй раз не добавляем
         new_id, _ = self.service.db.execute("INSERT INTO epg_setting (uri, id_prefix, status) VALUES (%s, %s, 0)", (uri, prefix))
         self.service.log(admin, "create", "epgsrc", new_id, f"Источник ЭПГ: {prefix} ← {uri}", None, {"uri": uri, "id_prefix": prefix})
         self.service.forget()
         return {"id": new_id}
+
+    # ---------- черновик переноса (хранится в панели, в Stalker не пишется) ----------
+    def draft(self, source_id):
+        row = self.service.local.one("SELECT value FROM settings WHERE key=?", (f"STALKER_EPG_DRAFT_{int(source_id)}",))
+        try:
+            return json.loads(row["value"]) if row else None
+        except ValueError:
+            return None
+
+    def save_draft(self, admin, source_id, draft):
+        self.source(source_id)
+        draft = {"pack": draft.get("pack"), "prefix": str(draft.get("prefix") or "")[:50], "fmt": "xml" if draft.get("fmt") == "xml" else "gz",
+                 "ids": {str(k): str(v)[:100] for k, v in list((draft.get("ids") or {}).items())[:3000] if ID_OK.fullmatch(str(v))},
+                 "migrated_at": draft.get("migrated_at"), "saved_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+        with self.service.local.write() as db:
+            db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                       (f"STALKER_EPG_DRAFT_{int(source_id)}", json.dumps(draft, ensure_ascii=False)))
+        return draft
 
     def undo_ids(self, before):
         for row in (before or {}).get("rows", []):

@@ -48,12 +48,14 @@ def build_xmltv_bytes(store: KitStore, pack: dict, now: float | None = None) -> 
             SubElement(ch_el, "icon", src=clean_xml_text(ch["icon_url"]))
 
     prog_count = 0
+    shifts = store.shift_seconds(pack["id"]) if hasattr(store, "shift_seconds") else {}
     for pr in programmes:
         slug = id_to_slug.get(pr["channel_id"])
         if not slug:
             continue
-        start_s = format_xmltv_time(pr["start_utc"], tz_name)
-        stop_s = format_xmltv_time(pr["stop_utc"], tz_name)
+        shift = shifts.get(pr["channel_id"], 0)
+        start_s = format_xmltv_time(pr["start_utc"] + shift, tz_name)
+        stop_s = format_xmltv_time(pr["stop_utc"] + shift, tz_name)
         if start_s == stop_s:
             continue
         p_el = SubElement(root, "programme", start=start_s, stop=stop_s, channel=slug)

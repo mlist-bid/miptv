@@ -303,3 +303,8 @@
 
 ## 1.165.1 (09.12)
 - [x] epgsite.js переписан в стиле EPG-центра: сортировка по клику на заголовок, каналы источника сразу, правка только ID ЭПГ (префикс + остальное), пакет EPG KIT по желанию; plan(): префикс по умолчанию = префикс источника, в ответе slug.
+
+## 1.166 (09.12)
+- [x] kit: миграция 11 (packs.time_shift, sources.time_shift), store.shift_seconds/channel_shift/clean_shift; xmltv.build_xmltv_bytes прибавляет сдвиг набора+источника; PATCH packs/sources time_shift пересобирает XML (rebuild_after_shift); guide и страница канала показывают сдвиг. kit.js: shiftDialog — карточка набора, шапка группы (всем наборам группы), строка источника.
+- [x] collect.PoliteFetcher._interruptible: запрос в потоке, «Стоп» обрывает ожидание за ~0.2 с.
+- [x] stalker_epg: guess() (транслит/слова/fuzzy), draft (STALKER_EPG_DRAFT_<id> в settings), add_source идемпотентен по uri+prefix; epgsite.js: адреса, формат XML/GZ, «Сохранить», миграция с прогрессом.

@@ -220,6 +220,27 @@ class PoliteFetcher:
         else:
             sleep(seconds)
 
+    def _interruptible(self, call):
+        """Запрос в отдельном потоке: «Стоп» обрывает ожидание сразу, а не после ответа сайта (брошенный запрос доживает сам)."""
+        if self.control is None:
+            return call()
+        box: dict = {}
+        done = threading.Event()
+
+        def work():
+            try:
+                box["res"] = call()
+            except BaseException as exc:  # noqa: BLE001
+                box["exc"] = exc
+            finally:
+                done.set()
+        threading.Thread(target=work, daemon=True, name="kit-fetch").start()
+        while not done.wait(0.2):
+            self.control.check()
+        if "exc" in box:
+            raise box["exc"]
+        return box["res"]
+
     def _pace(self):
         if self.control is not None:
             self.control.check()
@@ -241,12 +262,12 @@ class PoliteFetcher:
                 self.control.request_start(url)
             try:
                 if callable(self.inner) and not hasattr(self.inner, "fetch"):
-                    res = self.inner(url, method=method, headers=headers, data=data, timeout=timeout, charset=charset)
+                    res = self._interruptible(lambda: self.inner(url, method=method, headers=headers, data=data, timeout=timeout, charset=charset))
                 else:
-                    res = self.inner.fetch(
+                    res = self._interruptible(lambda: self.inner.fetch(
                         url, method=method, headers=headers, data=data, timeout=timeout,
                         charset=charset, cookie_jar=cookie_jar, blacklist=blacklist,
-                    )
+                    ))
                 self.transient_streak = 0
                 if self.control is not None:
                     self.control.request_done(len(res) if isinstance(res, (str, bytes)) else 0)

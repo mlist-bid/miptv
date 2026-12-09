@@ -180,6 +180,7 @@ class PackUpdate(BaseModel):
     stalker_prefix: str | None = Field(default=None, max_length=41)
     group_name: str | None = Field(default=None, max_length=80)
     schedule_days: str | None = Field(default=None, max_length=20)
+    time_shift: float | None = Field(default=None, ge=-24, le=24)
 
 
 class SourceCreate(BaseModel):
@@ -198,6 +199,7 @@ class SourceUpdate(BaseModel):
     schedule_days: str | None = Field(default=None, max_length=20)
     schedule_hours: str | None = Field(default=None, max_length=32)
     hide_errors: bool | None = None
+    time_shift: float | None = Field(default=None, ge=-24, le=24)
 
 
 class ChannelCreate(BaseModel):
@@ -435,9 +437,20 @@ def kit_router(services, require):
             raise HTTPException(422, str(exc)) from None
         if not pack:
             raise HTTPException(404, "Набор не найден")
+        if "time_shift" in body.model_fields_set:
+            rebuild_after_shift(pack_id)
         pack["running"] = kit.is_pack_running(pack_id)
         pack["file"] = _pack_file_info(kit, cfg, request, pack)
         return pack
+
+    def rebuild_after_shift(pack_id: int):
+        """Сдвиг времени применяется при выпуске файла: пересобираем только XML из уже собранного, без сбора с сайтов."""
+        if kit.is_pack_running(pack_id):
+            return
+        try:
+            kit.rebuild_xml_only(pack_id)
+        except Exception:  # noqa: BLE001 — файла ещё может не быть: сдвиг сохранён и применится при следующем выпуске
+            pass
 
     @router.delete("/packs/{pack_id}", status_code=204)
     def delete_pack(pack_id: int):
@@ -606,6 +619,8 @@ def kit_router(services, require):
             raise HTTPException(422, str(exc)) from None
         if not src:
             raise HTTPException(404, "Источник не найден")
+        if "time_shift" in body.model_fields_set:
+            rebuild_after_shift(src["pack_id"])
         return src
 
     @router.delete("/sources/{source_id}", status_code=204)
@@ -938,7 +953,10 @@ def kit_router(services, require):
             items = store.get_channel_guide(channel_id, day, tz_name=tz_name)
         except ValueError:
             raise HTTPException(422, "Укажите дату в формате YYYY-MM-DD") from None
-        return {"channel": ch, "day": day, "tz": tz_name, "programmes": items}
+        shift = store.channel_shift(channel_id)
+        if shift:
+            items = [{**p, "start_utc": p["start_utc"] + shift, "stop_utc": p["stop_utc"] + shift} for p in items]
+        return {"channel": ch, "day": day, "tz": tz_name, "tz_shift_h": shift / 3600, "programmes": items}
 
     @router.post("/import")
     async def import_kit(request: Request, title: str | None = None, slug: str | None = None, pack_id: int | None = None, group: str | None = None):

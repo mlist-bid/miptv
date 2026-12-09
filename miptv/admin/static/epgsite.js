@@ -1,17 +1,17 @@
 // «Сайт ЭПГ портала» — в стиле общего EPG-центра: плитки-счётчики, таблица источников (клик по заголовку сортирует),
 // клик по источнику сразу открывает его каналы; у каждого канала меняется только ID ЭПГ (префикс + остальная часть).
-import {action, api, el, tell} from './common.js';
+import {action, api, copy, el, tell} from './common.js';
 
 const base = '/stalker/epgsite';
 const num = v => v == null ? '—' : Number(v).toLocaleString('ru-RU');
 const when = t => t ? new Date(t.replace(' ', 'T')).toLocaleString('ru-RU', {day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'}) : '—';
 const STATE = {fresh: ['свежий', 'ok'], aging: ['пора обновить', 'warn'], stale: ['давно не обновлялся', 'bad'], disabled: ['выключен', 'off'], unknown: ['нет даты', 'off']};
 const ORDER = {fresh: 0, aging: 1, stale: 2, unknown: 3, disabled: 4};
-const HOW = {id: 'по сверке ID', name: 'по названию', loose: 'почти (HD/SD)', '': 'не найден'};
+const HOW = {id: 'по сверке ID', name: 'по названию', loose: 'почти (HD/SD)', translit: 'по транслиту', words: 'по словам', fuzzy: 'похоже, проверьте', '': 'не найден — оставлен как был'};
 const COLS = [['n', '№'], ['uri', 'Адрес'], ['prefix', 'Префикс'], ['channels', 'Каналов'], ['updated', 'Обновлён'], ['state', 'Состояние']];
 
 export function epgSiteView() {
-  const st = {data: null, sort: 'n', desc: false, filter: 'all', q: '', open: null, list: null, pack: null, plan: null, prefix: '', edit: new Map(), pick: new Set(), cq: ''};
+  const st = {data: null, sort: 'n', desc: false, filter: 'all', q: '', open: null, list: null, pack: null, plan: null, prefix: '', edit: new Map(), pick: new Set(), cq: '', fmt: 'gz', draft: null, mig: null};
   const root = el('div', {className: 'es stack'});
   let lower;
 
@@ -52,9 +52,19 @@ export function epgSiteView() {
   }
 
   async function openSource(s) {
-    st.open = s.id; st.list = null; st.plan = null; st.pack = null; st.edit.clear(); st.pick.clear(); st.prefix = s.prefix; st.cq = '';
+    st.open = s.id; st.list = null; st.plan = null; st.pack = null; st.edit.clear(); st.pick.clear(); st.prefix = s.prefix; st.cq = ''; st.fmt = 'gz'; st.draft = null; st.mig = null;
     paint();
     try { st.list = (await api(`${base}/${s.id}/channels`)).channels; } catch (e) { tell(e.message, true); }
+    try { st.draft = (await api(`${base}/${s.id}/draft`)).draft; } catch { /* черновика нет */ }
+    if (st.draft) {
+      st.prefix = st.draft.prefix || s.prefix; st.fmt = st.draft.fmt || 'gz';
+      for (const [id, nid] of Object.entries(st.draft.ids || {})) {
+        const p = st.prefix && nid.startsWith(st.prefix) ? st.prefix : '';
+        st.edit.set(Number(id), {prefix: p, rest: nid.slice(p.length)});
+      }
+      if (st.draft.pack) await choosePack(st.draft.pack, true);
+      st.pick = new Set(st.list.filter(changed).map(c => c.id));
+    }
     drawLower();
     lower?.scrollIntoView({behavior: 'smooth', block: 'start'});
   }
@@ -63,17 +73,57 @@ export function epgSiteView() {
   const src = () => st.data.sources.find(x => x.id === st.open);
   const cur = c => { const p = src().prefix; return (c.xmltv_id || '').startsWith(p) ? c.xmltv_id.slice(p.length) : c.xmltv_id; };
   const planRow = c => st.plan?.rows.find(r => r.itv_id === c.id);
-  const rest = c => st.edit.get(c.id)?.rest ?? planRow(c)?.slug ?? cur(c);
+  const rest = c => st.edit.get(c.id)?.rest ?? (planRow(c)?.slug || cur(c));
   const prefixOf = c => st.edit.get(c.id)?.prefix ?? st.prefix;
   const newId = c => prefixOf(c) + rest(c);
   const changed = c => newId(c) !== c.xmltv_id;
+  const pack = () => st.data.packs.find(p => p.id === st.pack);
+  const kitUrl = () => pack() ? `${location.origin}/kit/${pack().slug}.${st.fmt === 'xml' ? 'xml' : 'xml.gz'}` : '';
 
-  async function choosePack(id) {
-    st.pack = id || null; st.plan = null; st.edit.clear();
+  async function choosePack(id, keepEdits = false) {
+    st.pack = id || null; st.plan = null;
+    if (!keepEdits) st.edit.clear();
     if (st.pack) {
       try { st.plan = await api(`${base}/${st.open}/plan?pack=${st.pack}&prefix=${encodeURIComponent(st.prefix)}`); } catch (e) { tell(e.message, true); }
     }
     st.pick = new Set(st.list.filter(changed).map(c => c.id));
+    if (!keepEdits) drawLower();
+  }
+
+  async function saveDraft(extra = {}) {
+    const ids = {};
+    st.list.filter(changed).forEach(c => { ids[c.id] = newId(c); });
+    const r = await api(`${base}/${st.open}/draft`, 'PUT', {pack: st.pack, prefix: st.prefix, fmt: st.fmt, ids, migrated_at: st.draft?.migrated_at ?? null, ...extra});
+    st.draft = r.draft;
+    return r.draft;
+  }
+
+  // перенос: 1) добавить адрес набора в список источников Stalker (старый localhost остаётся), 2) переписать ID порциями, с процентами
+  async function migrate() {
+    const s = src(), items = st.list.filter(c => st.pick.has(c.id) && changed(c)).map(c => ({itv_id: c.id, new_id: newId(c)}));
+    if (!pack()) { tell('Выберите набор EPG KIT', true); return; }
+    if (!items.length) { tell('Нет каналов с изменённым ID', true); return; }
+    if (!confirm(`Перенос в Stalker. Старый источник ${s.uri} НЕ удаляется.\n\n1) В список источников Stalker добавится ${kitUrl()} (префикс ${st.prefix}).\n2) У ${items.length} каналов поменяется ID ЭПГ, например ${items[0].new_id}.\n\nВсё пишется в «Журнал и откат» с копией «до». Начать?`)) return;
+    const run = st.mig = {step: 'Подготовка', done: 0, total: items.length, error: '', finished: null};
+    drawLower();
+    try {
+      run.step = 'Добавляю адрес набора в список источников Stalker';
+      drawLower();
+      const added = await api(base + '/source', 'POST', {uri: kitUrl(), prefix: st.prefix});
+      run.source = added.existed ? 'уже был в списке' : 'добавлен';
+      const size = 100;
+      for (let i = 0; i < items.length; i += size) {
+        run.step = 'Переписываю ID каналов';
+        await api(`${base}/${s.id}/apply`, 'POST', {confirm: true, items: items.slice(i, i + size)});
+        run.done = Math.min(items.length, i + size);
+        drawLower();
+      }
+      run.finished = new Date().toLocaleString('ru-RU');
+      run.step = 'Готово';
+      await saveDraft({migrated_at: new Date().toISOString().slice(0, 19).replace('T', ' ')});
+      tell('Перенос завершён: ' + items.length + ' каналов');
+      await load(true);
+    } catch (e) { run.error = e.message; tell(e.message, true); }
     drawLower();
   }
 
@@ -84,39 +134,48 @@ export function epgSiteView() {
     const q = st.cq.trim().toLowerCase();
     const list = st.list.filter(c => !q || c.name.toLowerCase().includes(q) || c.xmltv_id.toLowerCase().includes(q) || newId(c).toLowerCase().includes(q));
     const packSel = el('select', {'aria-label': 'Набор EPG KIT', onchange: e => choosePack(Number(e.target.value))},
-      el('option', {value: ''}, 'Набор EPG KIT (по желанию)…'),
+      el('option', {value: ''}, 'Выберите набор EPG KIT…'),
       ...[...new Set(st.data.packs.map(p => p.group))].map(g => el('optgroup', {label: g || 'Без группы'}, ...st.data.packs.filter(p => p.group === g).map(p => el('option', {value: p.id, selected: st.pack === p.id}, `${p.title} (${p.channels})`)))));
-    const prefix = el('input', {type: 'text', value: st.prefix, 'aria-label': 'Префикс для всех каналов', title: 'Новый префикс сразу у всех каналов источника',
+    const fmt = el('select', {'aria-label': 'Формат файла', onchange: e => { st.fmt = e.target.value; drawLower(); }},
+      el('option', {value: 'gz', selected: st.fmt !== 'xml'}, 'GZ (.xml.gz, меньше трафика)'), el('option', {value: 'xml', selected: st.fmt === 'xml'}, 'XML (.xml)'));
+    const prefix = el('input', {type: 'text', value: st.prefix, 'aria-label': 'Префикс для всех каналов', title: 'Префикс у всех каналов источника сразу',
       onchange: e => { st.prefix = e.target.value.trim(); st.edit.forEach(v => delete v.prefix); st.pick = new Set(st.list.filter(changed).map(c => c.id)); drawLower(); }});
+    const url = kitUrl();
+    const cfg = el('div', {className: 'es-cfg'},
+      el('div', {className: 'es-box'}, el('small', {}, 'Откуда сейчас берётся (источник в Stalker)'), el('code', {}, s.uri), el('label', {}, el('small', {}, 'Новый префикс ID'), prefix)),
+      el('div', {className: 'es-box'}, el('small', {}, 'Куда переносим (набор EPG KIT)'), packSel,
+        el('label', {}, el('small', {}, 'Какой файл прописать в Stalker'), fmt),
+        el('div', {className: 'es-url'}, el('small', {}, 'Будущий адрес в Stalker'), url ? el('code', {}, url) : el('span', {className: 'muted'}, 'выберите набор'),
+          url ? action('Копировать', () => copy(url)) : null)));
     const dl = el('datalist', {id: 'es-kit'}, ...(st.plan?.candidates || []).map(c => el('option', {value: c.slug}, c.name)));
     const filter = el('input', {type: 'search', value: st.cq, placeholder: 'Фильтр по названию или ID', 'aria-label': 'Фильтр', oninput: e => { st.cq = e.target.value; clearTimeout(filter.t); filter.t = setTimeout(() => { drawLower(); lower.querySelector('input[type=search]')?.focus(); }, 250); }});
     const rows = list.map(c => {
       const row = planRow(c);
-      const cb = el('input', {type: 'checkbox', checked: st.pick.has(c.id), 'aria-label': 'Сохранить ' + c.name, onchange: e => { e.target.checked ? st.pick.add(c.id) : st.pick.delete(c.id); foot(); }});
+      const cb = el('input', {type: 'checkbox', checked: st.pick.has(c.id), 'aria-label': 'Отметить ' + c.name, onchange: e => { e.target.checked ? st.pick.add(c.id) : st.pick.delete(c.id); foot(); }});
       const pi = el('input', {type: 'text', value: prefixOf(c), className: 'es-in es-pre', 'aria-label': 'Префикс', onchange: e => { const v = st.edit.get(c.id) || {}; v.prefix = e.target.value.trim(); st.edit.set(c.id, v); st.pick.add(c.id); drawLower(); }});
-      const ri = el('input', {type: 'text', value: rest(c), list: 'es-kit', className: 'es-in', 'aria-label': 'ID канала', onchange: e => { const v = st.edit.get(c.id) || {}; v.rest = e.target.value.trim(); st.edit.set(c.id, v); st.pick.add(c.id); drawLower(); }});
-      return el('tr', {className: changed(c) ? 'diff' : ''}, el('td', {}, cb), el('td', {}, String(c.number ?? '')), el('td', {}, c.name), el('td', {}, el('code', {}, c.xmltv_id)), el('td', {}, pi), el('td', {}, ri),
-        el('td', {}, el('code', {className: changed(c) ? 'new' : ''}, newId(c))), st.plan ? el('td', {className: 'muted'}, st.edit.has(c.id) ? 'вручную' : HOW[row?.how ?? '']) : null);
+      const ri = el('input', {type: 'text', value: rest(c), list: 'es-kit', className: 'es-in', 'aria-label': 'ID канала', title: 'Впишите ID или выберите из набора (подсказка по названию)', onchange: e => { const v = st.edit.get(c.id) || {}; v.rest = e.target.value.trim(); st.edit.set(c.id, v); st.pick.add(c.id); drawLower(); }});
+      const how = st.edit.has(c.id) && !(row && row.slug === st.edit.get(c.id).rest) ? 'вручную' : HOW[row?.how ?? ''];
+      return el('tr', {className: changed(c) ? 'diff' : st.plan && !row?.slug ? 'miss' : ''}, el('td', {}, cb), el('td', {}, String(c.number ?? '')), el('td', {}, c.name), el('td', {}, el('code', {}, c.xmltv_id)), el('td', {}, pi), el('td', {}, ri),
+        el('td', {}, el('code', {className: changed(c) ? 'new' : ''}, newId(c))), st.plan ? el('td', {className: 'muted'}, how) : null);
     });
     const table = el('table', {className: 'es-table'}, el('thead', {}, el('tr', {}, ...['', '№', 'Канал в Stalker (название не меняется)', 'ID ЭПГ сейчас', 'Префикс', 'Остальная часть ID', 'ID ЭПГ станет', st.plan ? 'Как найден' : null].filter(h => h != null).map(h => el('th', {}, h)))), el('tbody', {}, rows));
     const footer = el('div', {className: 'es-foot'});
     function foot() {
       const n = st.list.filter(c => st.pick.has(c.id) && changed(c)).length;
-      footer.replaceChildren(el('span', {}, `Каналов: ${st.list.length} · изменится ID у: ${st.list.filter(changed).length} · отмечено: ${n}`),
+      footer.replaceChildren(el('span', {}, `Каналов: ${st.list.length} · изменится ID у: ${st.list.filter(changed).length} · отмечено: ${n}` + (st.plan ? ` · найдено в наборе: ${st.plan.found} из ${st.plan.total}` : '')),
         el('div', {className: 'bar'}, el('button', {type: 'button', onclick: () => { st.pick = new Set(st.list.filter(changed).map(c => c.id)); drawLower(); }}, 'Отметить все изменённые'),
           el('button', {type: 'button', onclick: () => { st.pick.clear(); drawLower(); }}, 'Снять отметки'),
-          el('button', {type: 'button', className: 'primary', disabled: !st.data.write || !n, title: st.data.write ? '' : 'Запись в Stalker выключена — сейчас только просмотр и подготовка', onclick: () => save()}, st.data.write ? `Сохранить в Stalker (${n})` : 'Запись выключена')));
-    }
-    async function save() {
-      const items = st.list.filter(c => st.pick.has(c.id) && changed(c)).map(c => ({itv_id: c.id, new_id: newId(c)}));
-      if (!confirm(`Записать в Stalker новые ID ЭПГ у ${items.length} каналов источника ${s.prefix}?\n\n${items.slice(0, 5).map(i => i.new_id).join('\n')}${items.length > 5 ? '\n…' : ''}\n\nСтарые ID сохранятся в «Сталкер → Журнал и откат».`)) return;
-      try { const r = await api(`${base}/${s.id}/apply`, 'POST', {confirm: true, items}); tell(`Сохранено в Stalker: ${r.changed}`); await load(true); await openSource(src() || s); } catch (e) { tell(e.message, true); }
+          el('button', {type: 'button', onclick: async () => { try { const d = await saveDraft(); tell('Сохранено в панели: ' + d.saved_at); drawLower(); } catch (e) { tell(e.message, true); } }}, 'Сохранить'),
+          el('button', {type: 'button', className: 'primary', disabled: !st.data.write || !n || !st.pack || !!st.mig && !st.mig.finished && !st.mig.error, title: st.data.write ? '' : 'Запись в Stalker выключена — сейчас только подготовка и «Сохранить»', onclick: migrate}, st.data.write ? `Перенести в Stalker (${n})` : 'Перенос выключен')));
     }
     foot();
-    lower.replaceChildren(el('h2', {}, 'Каналы источника ', el('code', {}, s.prefix), ' · ', num(st.list.length)),
-      el('p', {className: 'muted'}, s.uri), 
-      el('p', {className: 'muted'}, 'Меняется только ID ЭПГ канала. «Префикс» можно сменить сразу у всех (поле ниже) или у одного канала; «Остальная часть ID» — вписать вручную или выбрать из набора EPG KIT (подсказка по названию канала набора).'),
-      el('div', {className: 'es-tools'}, el('label', {}, 'Новый префикс: ', prefix), packSel, filter), dl,
+    const m = st.mig;
+    const mig = m ? el('div', {className: 'es-mig'}, el('strong', {}, m.error ? 'Остановлено: ' + m.error : m.step + (m.finished ? ' · ' + m.finished : '')),
+      el('progress', {max: m.total, value: m.done}), el('span', {}, `${Math.round(m.done / m.total * 100)}% · ID переписано: ${m.done} из ${m.total}` + (m.source ? ` · адрес набора в Stalker: ${m.source}` : ''))) : null;
+    const saved = st.draft ? el('p', {className: 'muted'}, `Сохранено в панели: ${st.draft.saved_at}` + (st.draft.migrated_at ? ` · перенесено в Stalker: ${st.draft.migrated_at}` : ' · в Stalker ещё не переносили')) : el('p', {className: 'muted'}, 'Черновик ещё не сохранялся.');
+    lower.replaceChildren(el('h2', {}, 'Каналы источника ', el('code', {}, s.prefix), ' · ', num(st.list.length)), cfg, saved, mig,
+      el('p', {className: 'muted'}, 'Меняется только ID ЭПГ, названия каналов не трогаем. Префикс можно сменить сразу у всех (поле слева) или у одного канала; остальную часть ID впишите или выберите из набора. Незнакомый канал можно поправить вручную. «Сохранить» запоминает выбор в панели, в Stalker ничего не пишет.'),
+      el('div', {className: 'es-tools'}, filter), dl,
       st.list.length ? el('div', {className: 'es-wrap tall'}, table) : el('p', {className: 'muted'}, 'К этому префиксу не привязано ни одного канала.'), footer);
   }
 

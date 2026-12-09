@@ -43,11 +43,10 @@ class DB:
         return [dict(c) for c in self.itv.values() if c["xmltv_id"][:n] == prefix]
 
     def one(self, sql, args=()):
+        if "epg_setting" in sql:
+            return next((x for x in self.sources if x["uri"] == args[0] and x["id_prefix"] == args[1]), None)
         c = self.itv.get(args[0])
         return {"id": c["id"], "xmltv_id": c["xmltv_id"]} if c else None
-
-    def value(self, sql, args=()):
-        return sum(s["id_prefix"] == args[0] for s in self.sources)
 
     def execute(self, sql, args=()):
         self.sql.append(sql)
@@ -157,10 +156,25 @@ def test_apply_rejects_foreign_channel_and_bad_id(site):
 def test_add_source_and_undo(site):
     site.set_write("a", True)
     assert site.add_source("a", "https://panel.mlist.bid/kit/armenia.xml.gz", "kit_armenia_")["id"] == 8
-    with pytest.raises(HTTPException) as e:
-        site.add_source("a", "https://panel.mlist.bid/kit/armenia.xml.gz", "kit_armenia_")
-    assert e.value.status_code == 409
+    assert site.add_source("a", "https://panel.mlist.bid/kit/armenia.xml.gz", "kit_armenia_") == {"id": 8, "existed": True}
     with pytest.raises(HTTPException):
         site.add_source("a", "ftp://x/y", "p_")
     site.undo_source(8)
     assert [s["id"] for s in site.service.db.sources] == [7]
+
+
+def test_guess_translit_words_fuzzy():
+    from miptv.stalker_epg import _latin, guess
+    kit = [{"id": 1, "name": "9 Kanal", "slug": "9-kanal"}, {"id": 2, "name": "Discovery Channel HD", "slug": "discovery"},
+           {"id": 3, "name": "Мега", "slug": "mega"}]
+    translit = {_latin(c["name"]): c for c in kit}
+    assert guess("9 Канал", kit, translit)[0]["id"] == 1 and guess("9 Канал", kit, translit)[1] == "translit"
+    assert guess("Discovery", kit, translit)[0]["id"] == 2
+    assert guess("Совсем другой", kit, translit)[0] is None
+
+
+def test_draft_roundtrip(site):
+    assert site.draft(7) is None
+    saved = site.save_draft("a", 7, {"pack": 1, "prefix": "armenia_", "fmt": "xml", "ids": {"1": "armenia_armenia1", "2": "bad id"}})
+    assert saved["fmt"] == "xml" and saved["ids"] == {"1": "armenia_armenia1"} and saved["saved_at"]
+    assert site.draft(7)["pack"] == 1

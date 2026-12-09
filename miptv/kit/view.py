@@ -420,7 +420,9 @@ def view_routes(services) -> APIRouter:
         if not pack or not ch or ch["pack_id"] != pack["id"]:
             return HTMLResponse("Канал не найден", status_code=404)
         tz = resolve_zone(pack.get("tz") or "Europe/Kyiv")
-        progs = store.all("SELECT * FROM programmes WHERE channel_id=? ORDER BY start_utc", (channel_id,))
+        shift = store.channel_shift(channel_id)
+        progs = [{**p, "start_utc": p["start_utc"] + shift, "stop_utc": p["stop_utc"] + shift}
+                 for p in store.all("SELECT * FROM programmes WHERE channel_id=? ORDER BY start_utc", (channel_id,))]
         days, rows = None, []
         for item in progs:
             moment = datetime.fromtimestamp(item["start_utc"], tz)

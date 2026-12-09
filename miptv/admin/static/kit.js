@@ -129,6 +129,27 @@ function scheduleDialog(host, title, days, hours, onSave, allowEmptyHours = fals
       action('Отмена', () => host.replaceChildren()))));
 }
 
+const shiftText = v => !Number(v) ? '' : 'сдвиг ' + (v > 0 ? '+' : '−') + String(Math.abs(v)).replace('.', ',') + ' ч';
+
+// Сдвиг времени передач в часах (минус — раньше, плюс — позже). Применяется при выпуске файла, заново собирать с сайтов не нужно.
+function shiftDialog(host, title, hint, value, onSave) {
+  const input = el('input', {type: 'number', step: '0.25', min: '-24', max: '24', value: String(value || 0), 'aria-label': 'Сдвиг в часах'});
+  setTimeout(() => host.scrollIntoView({block: 'center', behavior: 'smooth'}), 30);
+  host.replaceChildren(card(
+    el('h2', {}, title),
+    muted(hint),
+    el('div', {className: 'bar'}, [-5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5].map(n => action((n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n), () => { input.value = String(n); }))),
+    el('label', {}, 'Часов (можно 0,5; 0,25)', input),
+    bar(
+      action('Сохранить', async () => {
+        const hours = Number(String(input.value).replace(',', '.'));
+        if (!Number.isFinite(hours) || hours < -24 || hours > 24) throw new Error('Сдвиг: число часов от −24 до +24');
+        await onSave(hours);
+        host.replaceChildren();
+      }, true),
+      action('Отмена', () => host.replaceChildren()))));
+}
+
 const urlCell = url => el('div', {className: 'bar'}, el('code', {}, url), action('Копировать', () => copy(url)));
 
 // Легенда отметок каналов (одна на все вкладки)
@@ -333,7 +354,7 @@ async function packsListView() {
           onchange: e => { e.target.checked ? selected.add(p.id) : selected.delete(p.id); paintSel(); }}), ' отметить'),
         el('a', {href: '#epg/kit/' + p.id, className: 'kit-pack-title'}, p.title),
         p.running && p.progress ? liveLine(p.progress) : p.running ? el('div', {className: 'muted'}, 'сбор идёт…') : null,
-        el('div', {className: 'muted'}, (p.enabled ? '' : 'ВЫКЛЮЧЕН · ') + scheduleText(p.schedule_days, p.schedule_hours) + ' · ' + utcOffsetLabel(p.tz)),
+        el('div', {className: 'muted'}, (p.enabled ? '' : 'ВЫКЛЮЧЕН · ') + scheduleText(p.schedule_days, p.schedule_hours) + ' · ' + utcOffsetLabel(p.tz) + (shiftText(p.time_shift) ? ' · ' + shiftText(p.time_shift) : '')),
         p.file?.gz_exists || p.file?.xml_exists ? urlCell(p.file.gz_exists ? p.file.gz_url : p.file.xml_url) : el('span', {className: 'muted'}, 'файл ещё не собран')),
       el('div', {className: 'kit-pack-stat'},
         el('div', {}, el('strong', {}, num(p.channels_count)), ' каналов · ', el('strong', {}, num(p.programmes_count)), ' передач'),
@@ -385,6 +406,13 @@ async function packsListView() {
           tell('Расписание сохранено');
           await refresh();
         })),
+        action('Сдвиг времени', () => shiftDialog(modalHost, 'Сдвиг времени: ' + p.title,
+          'Если у набора программа идёт не по тому времени, например Армения собрана по Киеву, а нужно на 2 часа раньше — укажите −2. Сдвиг у источников внутри набора прибавляется к этому.',
+          p.time_shift, async hours => {
+            await api('/kit/packs/' + p.id, 'PATCH', {time_shift: hours});
+            tell('Сдвиг сохранён, файл набора пересобран из уже собранной программы');
+            await refresh();
+          })),
         action(p.enabled ? 'Выключить' : 'Включить', async () => {
           await api('/kit/packs/' + p.id, 'PATCH', {enabled: !p.enabled});
           tell(p.enabled ? 'Набор выключен: автосбор и проверка не идут' : 'Набор включён');
@@ -427,6 +455,17 @@ async function packsListView() {
           el('span', {className: 'muted'}, list.length + ' наб. · ' + list.reduce((n, p) => n + (p.channels_count || 0), 0).toLocaleString('ru-RU') + ' каналов'),
           list.some(p => p.status === 'fail') ? el('span', {className: 'bad'}, 'не скачано: ' + list.filter(p => p.status === 'fail').length) : null,
           list.some(p => p.status === 'warn') ? el('span', {className: 'warn'}, 'с ошибками: ' + list.filter(p => p.status === 'warn').length) : null,
+          g && list.length ? (() => {
+            const b = action('Сдвиг времени группы', () => shiftDialog(modalHost, 'Сдвиг времени для всей группы «' + g + '»',
+              'Одно значение сразу всем ' + list.length + ' наборам группы (Израиль, Италия… — у каждой группы свой пояс). Минус — раньше, плюс — позже. Сдвиг у отдельных источников внутри наборов прибавляется.',
+              list.every(p => p.time_shift === list[0].time_shift) ? list[0].time_shift : 0, async hours => {
+                for (const p of list) await api('/kit/packs/' + p.id, 'PATCH', {time_shift: hours});
+                tell('Сдвиг ' + (hours > 0 ? '+' : '') + hours + ' ч поставлен наборам группы: ' + list.length);
+                await refresh();
+              }));
+            b.addEventListener('click', e => e.stopPropagation());
+            return b;
+          })() : null,
           g && !list.length ? action('Удалить пустую группу', async () => { await setGroups((opts.groups || []).filter(x => x !== g)); await refresh(); }) : null),
         body);
       box.addEventListener('toggle', () => { try { localStorage.setItem(key, box.open ? 'open' : 'closed'); } catch { /* ok */ } });
@@ -879,6 +918,7 @@ async function packDetailView(packId, initialTab = 'guide') {
       return [
         el('div', {className: 'stack'}, el('strong', {}, s.name),
           el('span', {className: 'muted'}, s.kind === 'kit' ? 'Сайт (KIT): ' + (s.provider_key || '—') : 'Готовый XMLTV: ' + (s.config?.url || '—')),
+          shiftText(s.time_shift) ? el('span', {className: 'warn'}, shiftText(s.time_shift)) : null,
           el('span', {className: 'muted'}, own ? 'свой график: ' + scheduleText(s.schedule_days, s.schedule_hours || pack.schedule_hours) : 'график набора')),
         el('div', {className: 'stack'}, statusEl, s.running && s.progress ? liveLine(s.progress) : null, errText),
         s.last_run_at ? stamp(s.last_run_at) : '—',
@@ -895,6 +935,14 @@ async function packDetailView(packId, initialTab = 'guide') {
             pack = await api('/kit/packs/' + packId);
             renderSources();
           }, true),
+          action('Сдвиг времени', () => shiftDialog(catalogHost, 'Сдвиг времени источника: ' + s.name,
+            'Только для этого источника: у разных сайтов программа бывает в разных поясах. Прибавляется к сдвигу набора (сейчас ' + (pack.time_shift || 0) + ' ч). Минус — раньше, плюс — позже.',
+            s.time_shift, async hours => {
+              await api('/kit/sources/' + s.id, 'PATCH', {time_shift: hours});
+              tell('Сдвиг источника сохранён, файл набора пересобран');
+              pack = await api('/kit/packs/' + packId);
+              renderSources();
+            })),
           s.kind === 'kit' ? action('Новые и переименованные каналы', () => { openCatalog(s).then(() => {}); }) : null,
           action('Проверить доступ', async () => {
             const r = await api('/kit/sources/' + s.id + '/diagnose', 'POST');

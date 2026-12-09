@@ -193,7 +193,21 @@ MIGRATIONS = (
         xmltv_id TEXT NOT NULL,
         picked_at REAL
     )""",
+    # 11: 1.166 — сдвиг времени передач в часах: у набора и у каждого источника (складываются)
+    """ALTER TABLE packs ADD COLUMN time_shift REAL NOT NULL DEFAULT 0;
+    ALTER TABLE sources ADD COLUMN time_shift REAL NOT NULL DEFAULT 0""",
 )
+
+
+def clean_shift(value) -> float:
+    """Сдвиг времени в часах: от -24 до +24, шаг 0.25 (бывают полчаса и 45 минут)."""
+    try:
+        hours = float(str(value).replace(",", ".").replace("+", "").strip() or 0)
+    except ValueError:
+        raise ValueError("Сдвиг времени: число часов, например -2 или 1.5") from None
+    if not -24 <= hours <= 24:
+        raise ValueError("Сдвиг времени: от -24 до +24 часов")
+    return round(hours * 4) / 4
 
 
 def transliterate_slug(name: str, fallback: str = "channel") -> str:
@@ -390,6 +404,8 @@ class KitStore:
             updates["group_name"] = str(fields["group_name"]).strip()[:80]
         if "schedule_days" in fields and fields["schedule_days"] is not None:
             updates["schedule_days"] = normalize_days(fields["schedule_days"])
+        if "time_shift" in fields and fields["time_shift"] is not None:
+            updates["time_shift"] = clean_shift(fields["time_shift"])
         if "stalker_prefix" in fields and fields["stalker_prefix"] is not None:
             pref = str(fields["stalker_prefix"]).strip()
             if pref and not re.fullmatch(r"[A-Za-z0-9._-]{1,40}_?", pref):
@@ -489,6 +505,8 @@ class KitStore:
             updates["config_json"] = json.dumps(fields["config"], ensure_ascii=False)
         if "hide_errors" in fields and fields["hide_errors"] is not None:
             updates["hide_errors"] = int(bool(fields["hide_errors"]))
+        if "time_shift" in fields and fields["time_shift"] is not None:
+            updates["time_shift"] = clean_shift(fields["time_shift"])
         if "schedule_days" in fields and fields["schedule_days"] is not None:
             updates["schedule_days"] = normalize_days(fields["schedule_days"])
         if "schedule_hours" in fields and fields["schedule_hours"] is not None:
@@ -1053,6 +1071,18 @@ class KitStore:
                 "DELETE FROM programmes WHERE id NOT IN (SELECT MAX(id) FROM programmes GROUP BY channel_id, start_utc)"
             ).rowcount
         return {"escapes_fixed": fixed, "broken_removed": broken, "duplicates_removed": dup}
+
+    def shift_seconds(self, pack_id: int) -> dict:
+        """{id канала: сдвиг в секундах} = сдвиг набора + сдвиг его источника. Пустой словарь, если везде 0."""
+        pack = self.one("SELECT time_shift FROM packs WHERE id=?", (pack_id,)) or {}
+        base = float(pack.get("time_shift") or 0)
+        rows = self.all("SELECT c.id, s.time_shift AS ss FROM channels c JOIN sources s ON s.id=c.source_id WHERE c.pack_id=?", (pack_id,))
+        out = {r["id"]: round((base + float(r["ss"] or 0)) * 3600) for r in rows}
+        return out if any(out.values()) else {}
+
+    def channel_shift(self, channel_id: int) -> int:
+        row = self.one("SELECT c.pack_id FROM channels c WHERE c.id=?", (channel_id,))
+        return self.shift_seconds(row["pack_id"]).get(channel_id, 0) if row else 0
 
     def get_channel_guide(self, channel_id: int, day_str: str, tz_name: str = "Europe/Kyiv") -> list[dict]:
         tz = resolve_zone(tz_name)
