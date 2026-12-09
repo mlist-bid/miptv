@@ -4,6 +4,7 @@
 import {action, api, bar, card, check, copy, el, field, form, select, submit, table, tell} from './common.js';
 import {dialog} from './playlists.js';
 import {epgSiteView} from './epgsite.js';
+import {backupsBlock, genresView} from './stalkeredit.js';
 
 const base = '/stalker';
 const SVG = 'http://www.w3.org/2000/svg';
@@ -482,7 +483,7 @@ async function channelsView(params) {
   const {node: offline} = await connection();
   if (offline) return {node: el('div', {className: 'stack'}, heading('Каналы'), offline)};
   const [genres, packages, epgInfo] = await Promise.all([api(base + '/genres'), api(base + '/packages'), api(base + '/epg').catch(() => ({sources: []}))]);
-  const state = {offset: 0};
+  const state = {offset: 0, picked: new Set()};
   const PAGE = 200;
   const prefixes = new Map();
   for (const s of epgInfo.sources || []) if (s.id_prefix) prefixes.set(s.id_prefix, (prefixes.get(s.id_prefix) || 0) + (s.channels || 0));
@@ -501,8 +502,21 @@ async function channelsView(params) {
     if (pack.value) query.set('package', pack.value);
     if (status.value) query.set('status', status.value);
     const data = await api(base + '/channels?' + query);
-    results.replaceChildren(muted('Найдено: ' + num(data.total)),
-      data.rows.length ? table(['№', 'Канал', 'Жанр', 'ЭПГ', 'Ссылок', 'Смотрят', 'Состояние'], data.rows.map(c => [
+    const bulkGenre = el('select', {'aria-label': 'Категория для переноса'}, el('option', {value: ''}, 'Перенести в категорию…'), genres.map(g => el('option', {value: g.id}, g.title)));
+    const bulk = async change => {
+      if (!state.picked.size) { tell('Отметьте каналы галочками', true); return; }
+      if (!confirm('Изменить ' + state.picked.size + ' каналов? Перед этим снимется копия базы, откат — в журнале.')) return;
+      const r = await api(base + '/channels/bulk', 'POST', {ids: [...state.picked], ...change});
+      tell('Изменено каналов: ' + r.changed); state.picked.clear(); await load();
+    };
+    const bulkBar = bar(el('span', {className: 'muted'}, 'Отмечено: ' + state.picked.size), bulkGenre,
+      action('Перенести', () => bulkGenre.value ? bulk({genre: Number(bulkGenre.value)}) : tell('Выберите категорию', true)),
+      action('Включить', () => bulk({enabled: true})), action('Выключить', () => bulk({enabled: false})),
+      action('Отметить все на странице', () => { data.rows.forEach(c => state.picked.add(c.id)); load(); }),
+      action('Снять отметки', () => { state.picked.clear(); load(); }));
+    results.replaceChildren(muted('Найдено: ' + num(data.total)), bulkBar,
+      data.rows.length ? table(['', '№', 'Канал', 'Жанр', 'ЭПГ', 'Ссылок', 'Смотрят', 'Состояние'], data.rows.map(c => [
+        el('input', {type: 'checkbox', checked: state.picked.has(c.id), 'aria-label': 'Отметить', onchange: e => { e.target.checked ? state.picked.add(c.id) : state.picked.delete(c.id); bulkBar.firstChild.textContent = 'Отмечено: ' + state.picked.size; }}),
         String(c.number), el('button', {type: 'button', className: 'link-button', onclick: () => channelDialog(c.id, genres, packages, load)}, plainName(c.name)),
         c.genre || '—', c.xmltv_id || '—', String(c.links), num(c.watching),
         el('span', {}, c.status ? badge('вкл', 'success') : badge('выкл', 'alert'), ' ', c.own ? badge('наш') : null, c.enable_tv_archive ? badge('архив') : null)])) : empty('Ничего не найдено'),
@@ -765,7 +779,8 @@ async function journalView() {
       r.title, r.undone ? badge('откатано') : ['undo', 'message', 'settings'].includes(r.action) ? '' : action('Откатить', async () => {
         if (!confirm('Откатить: «' + r.title + '»?')) return;
         await api(base + '/ops/' + r.id + '/undo', 'POST'); tell('Откатано'); window.dispatchEvent(new HashChangeEvent('hashchange'));
-      })])) : empty('Панель ещё ничего не меняла в портале')));
+      })])) : empty('Панель ещё ничего не меняла в портале')),
+    await backupsBlock().catch(() => card(muted('Резервные копии недоступны: нет связи с Stalker'))));
   return {node};
 }
 
@@ -781,6 +796,7 @@ export async function stalkerView(page) {
   if (sub === 'vclub') return vclubView();
   if (sub === 'epg') return epgView();
   if (sub === 'epgsite') return epgSiteView();
+  if (sub === 'genres') return genresView();
   if (sub === 'popular') return popularView(params);
   if (sub === 'kino') return kinoView(params);
   if (sub === 'server') return serverView();

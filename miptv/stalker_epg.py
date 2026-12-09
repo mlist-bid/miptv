@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 
+from .kit.collect import last_pack_slot
 from .kit.stalker_match import _BRACKETS, _QUALITY, _TAG, norm
 from .kit.store import transliterate_slug
 
@@ -57,7 +58,7 @@ class StalkerEpgSite:
     # ---------- режим записи ----------
     def write_enabled(self):
         row = self.service.local.one("SELECT value FROM settings WHERE key=?", (WRITE_KEY,))
-        return bool(row and row["value"] == "1")
+        return row is None or row["value"] == "1"      # владелец разрешил запись 09.12; выключается переключателем
 
     def set_write(self, admin, on):
         with self.service.local.write() as db:
@@ -98,6 +99,8 @@ class StalkerEpgSite:
             rows.append({"id": s["id"], "uri": s["uri"], "prefix": s["id_prefix"] or "", "channels": s["channels"], "updated": s["updated"],
                          "age_hours": None if age is None else round(age, 1), "state": state, "disabled": s["disabled"],
                          "local": host in ("localhost", "127.0.0.1", "::1")})
+        for r in rows:
+            r["schedule"] = self.schedule(r["id"])
         return {"sources": rows, "write": self.write_enabled(), "coverage": data["coverage"], "packs": self.packs()}
 
     def stalker_channels(self, source):
@@ -189,10 +192,76 @@ class StalkerEpgSite:
         same = self.service.db.one("SELECT id FROM epg_setting WHERE uri=%s AND id_prefix=%s", (uri, prefix))
         if same:
             return {"id": same["id"], "existed": True}   # повторный запуск миграции: второй раз не добавляем
-        new_id, _ = self.service.db.execute("INSERT INTO epg_setting (uri, id_prefix, status) VALUES (%s, %s, 0)", (uri, prefix))
+        new_id, _ = self.service.db.execute("INSERT INTO epg_setting (uri, id_prefix, status) VALUES (%s, %s, %s)", (uri, prefix, self.on_value()))
         self.service.log(admin, "create", "epgsrc", new_id, f"Источник ЭПГ: {prefix} ← {uri}", None, {"uri": uri, "id_prefix": prefix})
         self.service.forget()
         return {"id": new_id}
+
+    # ---------- включить / выключить источник, перечитать, расписание ----------
+    def on_value(self):
+        """Какое значение status у ВКЛЮЧЁННЫХ источников: берём самое частое среди свежих (не гадаем)."""
+        rows = self.service.db.all("SELECT status, COUNT(*) n FROM epg_setting WHERE updated > NOW() - INTERVAL 2 DAY AND uri NOT LIKE '-%' GROUP BY status ORDER BY n DESC LIMIT 1")
+        return int(rows[0]["status"]) if rows else 0
+
+    def set_enabled(self, admin, source_id, on):
+        self.need_write()
+        source = self.source(source_id)
+        want = self.on_value() if on else (1 if self.on_value() == 0 else 0)
+        row = self.service.db.one("SELECT id, status FROM epg_setting WHERE id=%s", (source_id,))
+        self.service.db.execute("UPDATE epg_setting SET status=%s WHERE id=%s", (want, source_id))
+        self.service.log(admin, "update", "epgtoggle", source_id, f"Источник ЭПГ {'включён' if on else 'выключен'}: {source['uri']}", {"rows": [row]}, {"status": want})
+        self.service.forget()
+        return {"enabled": bool(on)}
+
+    def refresh_now(self, admin, source_id, who=None):
+        """Просим Stalker перечитать источник: сбрасываем etag — при ближайшем плановом обновлении Stalker скачает файл заново."""
+        self.need_write()
+        source = self.source(source_id)
+        row = self.service.db.one("SELECT id, etag FROM epg_setting WHERE id=%s", (source_id,))
+        self.service.db.execute("UPDATE epg_setting SET etag=NULL WHERE id=%s", (source_id,))
+        self.service.log(who or admin, "update", "epgrefresh", source_id, f"Перечитать источник ЭПГ: {source['uri']}", {"rows": [row]}, None)
+        self.service.forget()
+        return {"requested": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+
+    def schedule(self, source_id):
+        row = self.service.local.one("SELECT value FROM settings WHERE key=?", (f"STALKER_EPG_SCHED_{int(source_id)}",))
+        try:
+            saved = json.loads(row["value"]) if row else {}
+        except ValueError:
+            saved = {}
+        return {"auto": bool(saved.get("auto", False)), "days": saved.get("days") or list(range(1, 8)), "hours": saved.get("hours") or [6],
+                "last": saved.get("last")}
+
+    def save_schedule(self, admin, source_id, auto, days, hours):
+        self.source(source_id)
+        days = sorted({int(d) for d in days if 1 <= int(d) <= 7}) or list(range(1, 8))
+        hours = sorted({int(h) for h in hours if 0 <= int(h) <= 23})
+        if auto and not hours:
+            raise HTTPException(422, "Укажите хотя бы один час (0–23)")
+        value = {**self.schedule(source_id), "auto": bool(auto), "days": days, "hours": hours or [6]}
+        self._put_schedule(source_id, value)
+        return self.schedule(source_id)
+
+    def _put_schedule(self, source_id, value):
+        with self.service.local.write() as db:
+            db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                       (f"STALKER_EPG_SCHED_{int(source_id)}", json.dumps(value)))
+
+    def tick(self, now):
+        """Раз в минуту: у источников с расписанием наступил слот — просим Stalker перечитать файл."""
+        if not self.service.db.configured or not self.write_enabled():
+            return 0
+        done = 0
+        for s in self.service.epg()["sources"]:
+            plan = self.schedule(s["id"])
+            if not plan["auto"] or s["disabled"]:
+                continue
+            slot = last_pack_slot(now, "Europe/Berlin", ",".join(map(str, plan["hours"])), ",".join(map(str, plan["days"])))
+            if slot and slot > float(plan["last"] or 0):
+                self.refresh_now("расписание", s["id"], who="расписание")
+                self._put_schedule(s["id"], {**plan, "last": now})
+                done += 1
+        return done
 
     # ---------- черновик переноса (хранится в панели, в Stalker не пишется) ----------
     def draft(self, source_id):
@@ -215,6 +284,14 @@ class StalkerEpgSite:
     def undo_ids(self, before):
         for row in (before or {}).get("rows", []):
             self.service.db.execute("UPDATE itv SET xmltv_id=%s WHERE id=%s", (row["xmltv_id"], row["id"]))
+
+    def undo_toggle(self, before):
+        for row in (before or {}).get("rows", []):
+            self.service.db.execute("UPDATE epg_setting SET status=%s WHERE id=%s", (row["status"], row["id"]))
+
+    def undo_refresh(self, before):
+        for row in (before or {}).get("rows", []):
+            self.service.db.execute("UPDATE epg_setting SET etag=%s WHERE id=%s", (row["etag"], row["id"]))
 
     def undo_source(self, target):
         self.service.db.execute("DELETE FROM epg_setting WHERE id=%s", (int(target),))

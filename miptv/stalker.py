@@ -786,6 +786,16 @@ class Stalker:
             self.epgsite.undo_ids(before)
         elif kind == "epgsrc" and action == "create":
             self.epgsite.undo_source(op["target"])
+        elif kind == "epgtoggle":
+            self.epgsite.undo_toggle(before)
+        elif kind == "epgrefresh":
+            self.epgsite.undo_refresh(before)
+        elif kind == "genre":
+            self.edit.undo_genre(action, op["target"], before)
+        elif kind == "chbulk":
+            self.edit.undo_bulk(before)
+        elif kind == "backup":
+            raise HTTPException(409, "Восстановление откатывается восстановлением из другой копии (копия «перед восстановлением» есть в списке)")
         elif kind == "tariff_default":
             for plan in before["plans"]:
                 self.db.execute("UPDATE tariff_plan SET user_default=%s WHERE id=%s", (plan["user_default"], plan["id"]))
@@ -807,7 +817,7 @@ class Stalker:
     def restore_rows(self, table, rows, replace=False):
         """Вернуть строки из копии «до». replace=True: строка с этим id есть — обновляем её поля (без удаления строки)."""
         if table not in {"users", "user_package_subscription", "tariff_plan", "package_in_plan", "services_package",
-                         "service_in_package", "itv", "ch_links"}:
+                         "service_in_package", "itv", "ch_links", "tv_genre", "epg_setting"}:
             raise HTTPException(400, "Таблица не разрешена")
         for row in rows or []:
             if not row:

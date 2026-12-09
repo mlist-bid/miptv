@@ -609,3 +609,5 @@ details.kit-group[open] > summary::before { content: '▾'; }
 .es-mig { display: grid; gap: .35rem; padding: .8rem 1rem; border: 1px solid #60a5fa66; border-radius: 12px; background: #3b82f612; }
 .es-mig progress { inline-size: 100%; block-size: .9rem; }
 .es-table tr.miss td:nth-child(7) code { color: #fbbf24; }
+.es-acts { display: flex; gap: .3rem; flex-wrap: wrap; }
+.es-acts button { padding: .2rem .55rem; font-size: .78rem; }

@@ -43,6 +43,8 @@ from .stalker import Stalker
 from .system import app_release, record_app_versions
 from .linking import Linking
 from .stalker_api import stalker_router
+from .stalker_backup import StalkerBackup
+from .stalker_edit import StalkerEdit
 from .stalker_epg import StalkerEpgSite
 from .naming import resolve
 from .portal import PortalPool
@@ -85,6 +87,9 @@ class Services:
         self.fleet = Fleet(cfg, self.db, self.stalker)
         self.extepg.fleet = self.fleet
         self.stalker.epgsite = StalkerEpgSite(self.stalker, self.kit.store)
+        self.stalker.edit = StalkerEdit(self.stalker)
+        self.stalker.backup = StalkerBackup(self.stalker)
+        self.stalker.backup.enable()      # любая запись в базу портала сначала снимает резервную копию
         self.presence = Presence()
         self.linking = Linking(self.db, cfg, self.subscribers, self.stalker, self.playlists)
 
@@ -186,6 +191,14 @@ def create_app(root="/opt/miptv", services=None):
                 except Exception as exc:
                     LOG.error("Сбой планировщика EPG KIT (%s)", type(exc).__name__)
 
+        def epgsite_tick():
+            # раз в минуту: у источников ЭПГ портала с расписанием наступил слот — просим Stalker перечитать файл
+            while not finished.wait(60):
+                try:
+                    s.stalker.epgsite.tick(time())
+                except Exception as exc:
+                    LOG.error("Сбой расписания источников ЭПГ портала (%s)", type(exc).__name__)
+
         def epgx_tick():
             # раз в минуту: у включённого источника появился новый файл — нарезать для плеера (/epgx), с низким приоритетом
             while not finished.wait(60):
@@ -260,6 +273,7 @@ def create_app(root="/opt/miptv", services=None):
             Thread(target=external_epg, daemon=True, name="extepg-tick").start()
             Thread(target=kit_tick, daemon=True, name="kit-tick").start()
             Thread(target=epgx_tick, daemon=True, name="epgx-tick").start()
+            Thread(target=epgsite_tick, daemon=True, name="epgsite-tick").start()
             Thread(target=health_samples, daemon=True, name="health-samples").start()
             Thread(target=fleet_samples, daemon=True, name="fleet-samples").start()
             sampler.start()
@@ -333,7 +347,7 @@ def create_app(root="/opt/miptv", services=None):
     @app.get("/admin/static/{asset}")
     def static(asset: str, request: Request):
         if asset not in {"logo.jpg", "app.js", "common.js", "login.js", "style.css", "hls.min.js", "hls.LICENSE", "player.js",
-                         "playlists.js", "countries.js", "channels.js", "viewers.js", "tvsettings.js", "series.js", "epgimport.js", "newfilms.js", "journal.js", "changelog.js", "stalker.js", "fleet.js", "pulse.js", "epgsite.js", "epg.js", "kit.js", "health.js", "shell.js", "icons.svg", "i18n.js", "uk.json"}:
+                         "playlists.js", "countries.js", "channels.js", "viewers.js", "tvsettings.js", "series.js", "epgimport.js", "newfilms.js", "journal.js", "changelog.js", "stalker.js", "fleet.js", "pulse.js", "epgsite.js", "stalkeredit.js", "epg.js", "kit.js", "health.js", "shell.js", "icons.svg", "i18n.js", "uk.json"}:
             return Response(status_code=404)
         return serve(asset, request)
 

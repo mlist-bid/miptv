@@ -308,3 +308,6 @@
 - [x] kit: миграция 11 (packs.time_shift, sources.time_shift), store.shift_seconds/channel_shift/clean_shift; xmltv.build_xmltv_bytes прибавляет сдвиг набора+источника; PATCH packs/sources time_shift пересобирает XML (rebuild_after_shift); guide и страница канала показывают сдвиг. kit.js: shiftDialog — карточка набора, шапка группы (всем наборам группы), строка источника.
 - [x] collect.PoliteFetcher._interruptible: запрос в потоке, «Стоп» обрывает ожидание за ~0.2 с.
 - [x] stalker_epg: guess() (транслит/слова/fuzzy), draft (STALKER_EPG_DRAFT_<id> в settings), add_source идемпотентен по uri+prefix; epgsite.js: адреса, формат XML/GZ, «Сохранить», миграция с прогрессом.
+
+## 1.167 (09.12)
+- Запись в Stalker (по «да» владельца): авто-бэкап базы перед любым изменением (`stalker_backup.py`, обёртка над `db.execute`, при сбое копии запись блокируется), восстановление из копии; редактор категорий и пачечные действия над каналами (`stalker_edit.py`); у источников ЭПГ — вкл/выкл, перечитать, расписание (`stalker_epg.py`, поток `epgsite_tick`); UI: `stalkeredit.js`, правки `epgsite.js`/`stalker.js`. Тесты 272 passed. Перенос ID Армении — после проверки владельцем.

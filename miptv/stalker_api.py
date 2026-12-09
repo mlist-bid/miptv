@@ -111,6 +111,27 @@ class EpgDraft(BaseModel):
     migrated_at: str | None = Field(default=None, max_length=30)
 
 
+class GenreData(BaseModel):
+    title: str | None = Field(default=None, max_length=100)
+    number: int | None = Field(default=None, ge=0, le=100000)
+
+
+class BulkChannels(BaseModel):
+    ids: list[int] = Field(max_length=1000)
+    genre: int | None = None
+    enabled: bool | None = None
+
+
+class EpgToggle(BaseModel):
+    on: bool
+
+
+class EpgSchedule(BaseModel):
+    auto: bool = False
+    days: list[int] = Field(default_factory=list, max_length=7)
+    hours: list[int] = Field(default_factory=list, max_length=24)
+
+
 class EpgSource(BaseModel):
     uri: str = Field(max_length=255)
     prefix: str = Field(max_length=50)
@@ -293,6 +314,46 @@ def stalker_router(service, require):
     @router.get("/epgsite/{source_id}/channels")
     def epgsite_channels(source_id: int):
         return service.epgsite.channels(source_id)
+
+    @router.put("/epgsite/{source_id}/enabled")
+    def epgsite_enabled(source_id: int, body: EpgToggle, session=Depends(require)):
+        return service.epgsite.set_enabled(admin(session), source_id, body.on)
+
+    @router.post("/epgsite/{source_id}/refresh")
+    def epgsite_refresh(source_id: int, session=Depends(require)):
+        return service.epgsite.refresh_now(admin(session), source_id)
+
+    @router.put("/epgsite/{source_id}/schedule")
+    def epgsite_schedule(source_id: int, body: EpgSchedule, session=Depends(require)):
+        return service.epgsite.save_schedule(admin(session), source_id, body.auto, body.days, body.hours)
+
+    @router.get("/backups")
+    def backups():
+        return {"backups": service.backup.list()}
+
+    @router.post("/backups")
+    def backup_make(session=Depends(require)):
+        return {"name": service.backup.snapshot("вручную")}
+
+    @router.post("/backups/{name}/restore")
+    def backup_restore(name: str, session=Depends(require)):
+        return {"restored": service.backup.restore(admin(session), name)}
+
+    @router.post("/genres")
+    def genre_create(body: GenreData, session=Depends(require)):
+        return service.edit.create_genre(admin(session), body.title, body.number)
+
+    @router.put("/genres/{genre_id}")
+    def genre_update(genre_id: int, body: GenreData, session=Depends(require)):
+        return service.edit.update_genre(admin(session), genre_id, body.title, body.number)
+
+    @router.delete("/genres/{genre_id}")
+    def genre_delete(genre_id: int, session=Depends(require)):
+        return service.edit.delete_genre(admin(session), genre_id)
+
+    @router.post("/channels/bulk")
+    def channels_bulk(body: BulkChannels, session=Depends(require)):
+        return service.edit.bulk(admin(session), body.ids, body.genre, body.enabled)
 
     @router.get("/epgsite/{source_id}/draft")
     def epgsite_draft(source_id: int):

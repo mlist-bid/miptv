@@ -5,10 +5,12 @@ import {action, api, copy, el, tell} from './common.js';
 const base = '/stalker/epgsite';
 const num = v => v == null ? '—' : Number(v).toLocaleString('ru-RU');
 const when = t => t ? new Date(t.replace(' ', 'T')).toLocaleString('ru-RU', {day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit'}) : '—';
+const ago = s => s.age_hours == null || s.state === 'disabled' ? '' : s.age_hours < 48 ? ` · ${Math.max(1, Math.round(s.age_hours))} ч` : ` · ${Math.round(s.age_hours / 24)} дн`;
 const STATE = {fresh: ['свежий', 'ok'], aging: ['пора обновить', 'warn'], stale: ['давно не обновлялся', 'bad'], disabled: ['выключен', 'off'], unknown: ['нет даты', 'off']};
 const ORDER = {fresh: 0, aging: 1, stale: 2, unknown: 3, disabled: 4};
 const HOW = {id: 'по сверке ID', name: 'по названию', loose: 'почти (HD/SD)', translit: 'по транслиту', words: 'по словам', fuzzy: 'похоже, проверьте', '': 'не найден — оставлен как был'};
 const COLS = [['n', '№'], ['uri', 'Адрес'], ['prefix', 'Префикс'], ['channels', 'Каналов'], ['updated', 'Обновлён'], ['state', 'Состояние']];
+const DAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 
 export function epgSiteView() {
   const st = {data: null, sort: 'n', desc: false, filter: 'all', q: '', open: null, list: null, pack: null, plan: null, prefix: '', edit: new Map(), pick: new Set(), cq: '', fmt: 'gz', draft: null, mig: null};
@@ -42,13 +44,47 @@ export function epgSiteView() {
     const rows = sorted();
     const head = el('tr', {}, ...COLS.map(([k, t]) => el('th', {}, el('button', {type: 'button', className: 'es-th' + (st.sort === k ? ' on' : ''), title: 'Сортировать',
       onclick: () => { if (st.sort === k) st.desc = !st.desc; else { st.sort = k; st.desc = false; } paint(); }}, t + (st.sort === k ? (st.desc ? ' ↓' : ' ↑') : '')))));
-    return el('div', {className: 'es-wrap'}, el('table', {className: 'es-table'}, el('thead', {}, head), el('tbody', {}, rows.map(s => {
+    return el('div', {className: 'es-wrap'}, el('table', {className: 'es-table'}, el('thead', {}, el('tr', {}, ...head.children, el('th', {}, 'Действия'))), el('tbody', {}, rows.map(s => {
       const [label, kind] = STATE[s.state];
       return el('tr', {className: st.open === s.id ? 'open' : '', tabindex: '0', onclick: () => openSource(s), onkeydown: e => { if (e.key === 'Enter') openSource(s); }},
         el('td', {className: 'muted'}, String(s.n)), el('td', {}, el('a', {href: '#stalker/epgsite', onclick: e => e.preventDefault()}, s.uri), s.local ? el('small', {className: 'es-tag'}, 'localhost') : null),
         el('td', {}, el('code', {}, s.prefix || '—')), el('td', {}, num(s.channels)), el('td', {}, when(s.updated)),
-        el('td', {}, el('span', {className: 'es-badge ' + kind, title: 'Когда Stalker последний раз загрузил файл'}, label + (s.age_hours != null && s.state !== 'disabled' ? (s.age_hours < 48 ? ` · ${Math.max(1, Math.round(s.age_hours))} ч` : ` · ${Math.round(s.age_hours / 24)} дн`) : ''))));
+        el('td', {}, el('span', {className: 'es-badge ' + kind, title: 'Когда Stalker последний раз загрузил файл'}, label + ago(s)),
+          s.schedule?.auto ? el('small', {className: 'muted'}, ' · по расписанию') : null),
+        el('td', {}, el('div', {className: 'es-acts'},
+          el('button', {type: 'button', title: s.disabled ? 'Включить источник в Stalker' : 'Выключить источник в Stalker (файл и каналы остаются)', onclick: e => { e.stopPropagation(); toggle(s); }}, s.disabled ? 'Включить' : 'Выключить'),
+          el('button', {type: 'button', title: 'Попросить Stalker перечитать этот источник', onclick: e => { e.stopPropagation(); refreshSrc(s); }}, 'Перечитать'),
+          el('button', {type: 'button', title: 'Как часто просить Stalker обновлять', onclick: e => { e.stopPropagation(); scheduleDialog(s); }}, 'Расписание'))));
     }))), rows.length ? null : el('p', {className: 'muted'}, 'Ничего не найдено'));
+  }
+
+  async function toggle(s) {
+    if (!confirm((s.disabled ? 'Включить' : 'Выключить') + ' источник в Stalker?\n\n' + s.uri + '\n\nПеред изменением снимется копия базы, откат — в журнале.')) return;
+    try { await api(`${base}/${s.id}/enabled`, 'PUT', {on: s.disabled}); tell(s.disabled ? 'Источник включён' : 'Источник выключен'); await load(true); } catch (e) { tell(e.message, true); }
+  }
+
+  async function refreshSrc(s) {
+    try { const r = await api(`${base}/${s.id}/refresh`, 'POST'); tell('Запрошено ' + r.requested + ': Stalker перечитает файл при своём ближайшем плановом обновлении'); } catch (e) { tell(e.message, true); }
+  }
+
+  function scheduleDialog(s) {
+    const plan = s.schedule || {auto: false, days: [1, 2, 3, 4, 5, 6, 7], hours: [6]};
+    const auto = el('input', {type: 'checkbox', checked: plan.auto});
+    const days = DAYS.map((d, i) => ({i: i + 1, box: el('input', {type: 'checkbox', checked: plan.days.includes(i + 1)}), d}));
+    const hours = el('input', {type: 'text', value: plan.hours.join(', '), placeholder: '6, 18', 'aria-label': 'Часы'});
+    const box = el('dialog', {className: 'es-dialog'}, el('h2', {}, 'Расписание: ' + s.uri),
+      el('p', {className: 'muted'}, 'В выбранные дни и часы (время Берлина) панель просит Stalker перечитать этот источник — сбрасывает у него метку загрузки, и Stalker скачивает файл заново при ближайшем собственном обновлении. Если источник — набор EPG KIT, то когда набор собирается, задаёт его «Расписание» в разделе EPG KIT.' + (plan.last ? ' Последний запрос: ' + new Date(plan.last * 1000).toLocaleString('ru-RU') + '.' : '')),
+      el('label', {}, auto, ' Просить Stalker обновлять по расписанию'),
+      el('div', {className: 'bar'}, ...days.map(x => el('label', {}, x.box, ' ' + x.d))),
+      el('label', {}, 'Часы (0–23, можно несколько через запятую)', hours),
+      el('div', {className: 'bar'}, el('button', {type: 'button', onclick: () => box.close()}, 'Отмена'),
+        el('button', {type: 'button', className: 'primary', onclick: async () => {
+          try {
+            await api(`${base}/${s.id}/schedule`, 'PUT', {auto: auto.checked, days: days.filter(x => x.box.checked).map(x => x.i), hours: hours.value.split(/[ ,;]+/).filter(Boolean).map(Number).filter(n => Number.isInteger(n))});
+            tell('Расписание сохранено'); box.close(); await load();
+          } catch (e) { tell(e.message, true); }
+        }}, 'Сохранить')));
+    document.body.append(box); box.addEventListener('close', () => box.remove()); box.showModal();
   }
 
   async function openSource(s) {

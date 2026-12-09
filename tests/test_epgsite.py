@@ -39,6 +39,8 @@ class DB:
         self.sql = []
 
     def all(self, sql, args=()):
+        if sql.startswith("SELECT status, COUNT"):
+            return [{"status": 0, "n": 1}]
         n, prefix = args
         return [dict(c) for c in self.itv.values() if c["xmltv_id"][:n] == prefix]
 
@@ -104,7 +106,7 @@ def test_hours_ago_bad_value():
 def test_sources_state_and_local(site):
     data = site.sources()
     s = data["sources"][0]
-    assert s["local"] and s["state"] == "stale" and data["write"] is False and data["packs"][0]["slug"] == "armenia"
+    assert s["local"] and s["state"] == "stale" and data["write"] is True and data["packs"][0]["slug"] == "armenia"
 
 
 def test_channels_by_prefix(site):
@@ -124,7 +126,8 @@ def test_plan_matches_stored_and_by_name(site):
     assert e.value.status_code == 404
 
 
-def test_write_is_off_by_default(site):
+def test_write_can_be_switched_off(site):
+    site.set_write("a", False)
     for call in (lambda: site.apply("a", 7, [{"itv_id": 1, "new_id": "kit_armenia_armenia1"}]), lambda: site.add_source("a", "https://x.y/z.xml", "kit_")):
         with pytest.raises(HTTPException) as e:
             call()
