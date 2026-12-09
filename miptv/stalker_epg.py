@@ -91,7 +91,7 @@ class StalkerEpgSite:
         pack = self.store.get_pack(pack_id)
         if not pack:
             raise HTTPException(404, "Набор EPG KIT не найден")
-        new_prefix = (prefix or pack.get("stalker_prefix") or source["id_prefix"] or "").strip()
+        new_prefix = (prefix or source["id_prefix"] or pack.get("stalker_prefix") or "").strip()
         kit = self.store.all("SELECT id, slug, name FROM channels WHERE pack_id=? AND enabled=1 ORDER BY name COLLATE NOCASE", (pack_id,))
         by_id = {c["id"]: c for c in kit}
         exact, loose = {}, {}
@@ -112,11 +112,11 @@ class StalkerEpgSite:
                     how = ""
             new_id = new_prefix + pick["slug"] if pick else ""
             rows.append({"itv_id": ch["id"], "number": ch["number"], "name": ch["name"], "status": ch["status"], "current": ch["xmltv_id"],
-                         "kit_id": pick["id"] if pick else None, "kit_name": pick["name"] if pick else "", "new_id": new_id, "how": how,
+                         "kit_id": pick["id"] if pick else None, "slug": pick["slug"] if pick else "", "kit_name": pick["name"] if pick else "", "new_id": new_id, "how": how,
                          "same": bool(new_id) and new_id == ch["xmltv_id"]})
         return {"source": {"id": source["id"], "uri": source["uri"], "prefix": source["id_prefix"] or ""},
                 "pack": {"id": pack["id"], "title": pack["title"], "slug": pack["slug"]}, "new_prefix": new_prefix, "rows": rows,
-                "candidates": [{"id": c["id"], "name": c["name"], "new_id": new_prefix + c["slug"]} for c in kit],
+                "candidates": [{"id": c["id"], "name": c["name"], "slug": c["slug"], "new_id": new_prefix + c["slug"]} for c in kit],
                 "found": sum(1 for r in rows if r["new_id"]), "total": len(rows)}
 
     # ---------- запись (только при включённом переключателе) ----------

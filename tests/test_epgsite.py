@@ -116,9 +116,9 @@ def test_channels_by_prefix(site):
 def test_plan_matches_stored_and_by_name(site):
     plan = site.plan(7, 1)
     rows = {r["itv_id"]: r for r in plan["rows"]}
-    assert plan["new_prefix"] == "kit_armenia_" and plan["found"] == 2
-    assert rows[1]["new_id"] == "kit_armenia_armenia1" and rows[1]["how"] == "name"
-    assert rows[2]["new_id"] == "kit_armenia_shant" and rows[2]["how"] == "id"
+    assert plan["new_prefix"] == "armenia_" and plan["found"] == 2
+    assert rows[1]["new_id"] == "armenia_armenia1" and rows[1]["how"] == "name"
+    assert rows[2]["new_id"] == "armenia_shant" and rows[2]["how"] == "id"
     assert site.plan(7, 1, "x_")["rows"][0]["new_id"] == "x_armenia1"
     with pytest.raises(HTTPException) as e:
         site.plan(7, 99)
