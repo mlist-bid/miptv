@@ -782,6 +782,10 @@ class Stalker:
             self.db.execute("DELETE FROM package_in_plan WHERE plan_id=%s", (before["plan"]["id"],))
             self.restore_rows("package_in_plan", before["links"])
             self.own("tariff", before["plan"]["id"])
+        elif kind == "epgids" and action == "update":
+            self.epgsite.undo_ids(before)
+        elif kind == "epgsrc" and action == "create":
+            self.epgsite.undo_source(op["target"])
         elif kind == "tariff_default":
             for plan in before["plans"]:
                 self.db.execute("UPDATE tariff_plan SET user_default=%s WHERE id=%s", (plan["user_default"], plan["id"]))

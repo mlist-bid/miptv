@@ -43,6 +43,7 @@ from .stalker import Stalker
 from .system import app_release, record_app_versions
 from .linking import Linking
 from .stalker_api import stalker_router
+from .stalker_epg import StalkerEpgSite
 from .naming import resolve
 from .portal import PortalPool
 from .schedule import Schedule
@@ -83,6 +84,7 @@ class Services:
         self.stalker = Stalker(cfg, self.db)
         self.fleet = Fleet(cfg, self.db, self.stalker)
         self.extepg.fleet = self.fleet
+        self.stalker.epgsite = StalkerEpgSite(self.stalker, self.kit.store)
         self.presence = Presence()
         self.linking = Linking(self.db, cfg, self.subscribers, self.stalker, self.playlists)
 
@@ -331,7 +333,7 @@ def create_app(root="/opt/miptv", services=None):
     @app.get("/admin/static/{asset}")
     def static(asset: str, request: Request):
         if asset not in {"logo.jpg", "app.js", "common.js", "login.js", "style.css", "hls.min.js", "hls.LICENSE", "player.js",
-                         "playlists.js", "countries.js", "channels.js", "viewers.js", "tvsettings.js", "series.js", "epgimport.js", "newfilms.js", "journal.js", "changelog.js", "stalker.js", "fleet.js", "pulse.js", "swap.js", "epg.js", "kit.js", "health.js", "shell.js", "icons.svg", "i18n.js", "uk.json"}:
+                         "playlists.js", "countries.js", "channels.js", "viewers.js", "tvsettings.js", "series.js", "epgimport.js", "newfilms.js", "journal.js", "changelog.js", "stalker.js", "fleet.js", "pulse.js", "epgsite.js", "epg.js", "kit.js", "health.js", "shell.js", "icons.svg", "i18n.js", "uk.json"}:
             return Response(status_code=404)
         return serve(asset, request)
 

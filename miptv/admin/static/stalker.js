@@ -3,6 +3,7 @@
 // Все изменения пишутся в «Журнал и откат» с копией «до».
 import {action, api, bar, card, check, copy, el, field, form, select, submit, table, tell} from './common.js';
 import {dialog} from './playlists.js';
+import {epgSiteView} from './epgsite.js';
 
 const base = '/stalker';
 const SVG = 'http://www.w3.org/2000/svg';
@@ -601,9 +602,9 @@ async function epgBody() {
       metric('Каналов с ID ЭПГ', num(data.coverage.with_id), 'из ' + num(data.coverage.total)),
       metric('С программой на сутки', num(data.covered_now)),
       metric('Включены, но без программы', num(data.missing.length))),
-    card(el('h2', {}, 'Источники'), table(['Адрес', 'Префикс', 'Каналов', 'Обновлён', 'Состояние'], data.sources.map(s => [
+    card(el('div', {className: 'bar spread'}, el('h2', {}, 'Источники'), el('a', {href: '#stalker/epgsite', className: 'button primary'}, 'Сайт ЭПГ портала →')), table(['Адрес', 'Префикс', 'Каналов', 'Обновлён', 'Состояние'], data.sources.map(s => [
       el('code', {}, s.uri), s.id_prefix || '—', num(s.channels), when(s.updated),
-      s.disabled ? badge('выключен') : age(s.updated) > 48 ? badge('давно не обновлялся', 'alert') : badge('обновляется', 'success')]))),
+      s.disabled ? badge('выключен') : age(s.updated) > 48 ? badge('давно не обновлялся · ' + Math.round(age(s.updated) / 24) + ' дн', 'alert') : age(s.updated) > 24 ? badge('пора обновить') : badge('свежий · ' + Math.max(1, Math.round(age(s.updated))) + ' ч', 'success')]))),
     card(el('h2', {}, 'Включённые каналы без программы на сутки вперёд'),
       data.missing.length ? table(['№', 'Канал', 'ID ЭПГ'], data.missing.map(c => [String(c.number), plainName(c.name), c.xmltv_id])) : empty('Таких нет')),
   ];
@@ -779,6 +780,7 @@ export async function stalkerView(page) {
   if (sub === 'messages') return messagesView();
   if (sub === 'vclub') return vclubView();
   if (sub === 'epg') return epgView();
+  if (sub === 'epgsite') return epgSiteView();
   if (sub === 'popular') return popularView(params);
   if (sub === 'kino') return kinoView(params);
   if (sub === 'server') return serverView();

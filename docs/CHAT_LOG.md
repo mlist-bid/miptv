@@ -294,3 +294,9 @@
 
 ## 1.164.1 (07.12)
 - [x] kit.js: кнопка «Удалить» на карточке набора и «Удалить отмеченные» в опасной зоне (DELETE /kit/packs/{id}, бэкенд уже был).
+
+## 1.165 (09.12)
+- [x] stalker_epg.py (StalkerEpgSite) + /api/admin/stalker/epgsite*: источники, каналы по префиксу, plan (stored match → имя → loose), apply (по одному источнику, только при STALKER_EPG_WRITE=1, copy «до» в журнале kind=epgids), add_source (kind=epgsrc), undo в Stalker.undo().
+- [x] admin/static/epgsite.js: «Сайт ЭПГ портала» (#stalker/epgsite), кнопка на странице «ЭПГ портала».
+- [x] Удалены swap.js, #epg/swap и GET /kit/stalker-swap; состояния источников: свежий / пора обновить / давно не обновлялся.
+- [ ] «Обновить вручную» в Stalker (реальный реимпорт) — нужен доступ к серверу Stalker, только с «да». Сейчас «Обновить список» перечитывает данные.

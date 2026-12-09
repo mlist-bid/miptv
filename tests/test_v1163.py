@@ -97,5 +97,3 @@ def test_hub_disabled_source_and_schedule(authorized, services):
     client.put("/api/admin/extepg/schedule", json={"group": "epgone", "serve": False}, headers=csrf)
     assert client.get("/epgone/epg2.xml.gz").status_code == 404
     assert client.put("/api/admin/extepg/via", json={"via": "astra"}, headers=csrf).status_code == 422  # ключ ssh не настроен
-    swap = client.get("/api/admin/kit/stalker-swap").json()
-    assert swap["rows"] == [] and "packs" in swap

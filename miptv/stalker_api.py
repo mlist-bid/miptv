@@ -89,6 +89,25 @@ class Message(BaseModel):
     need_confirm: bool = False
 
 
+class EpgItem(BaseModel):
+    itv_id: int
+    new_id: str = Field(max_length=100)
+
+
+class EpgApply(BaseModel):
+    items: list[EpgItem] = Field(max_length=600)
+    confirm: bool = False
+
+
+class EpgWrite(BaseModel):
+    on: bool
+
+
+class EpgSource(BaseModel):
+    uri: str = Field(max_length=255)
+    prefix: str = Field(max_length=50)
+
+
 def stalker_router(service, require):
     router = APIRouter(prefix="/api/admin/stalker", dependencies=[Depends(require)])
 
@@ -250,6 +269,32 @@ def stalker_router(service, require):
     @router.get("/epg")
     def epg():
         return service.epg()
+
+    @router.get("/epgsite")
+    def epgsite(refresh: bool = False):
+        return service.epgsite.sources(refresh)
+
+    @router.put("/epgsite/write")
+    def epgsite_write(body: EpgWrite, session=Depends(require)):
+        return service.epgsite.set_write(admin(session), body.on)
+
+    @router.post("/epgsite/source")
+    def epgsite_add(body: EpgSource, session=Depends(require)):
+        return service.epgsite.add_source(admin(session), body.uri.strip(), body.prefix.strip())
+
+    @router.get("/epgsite/{source_id}/channels")
+    def epgsite_channels(source_id: int):
+        return service.epgsite.channels(source_id)
+
+    @router.get("/epgsite/{source_id}/plan")
+    def epgsite_plan(source_id: int, pack: int, prefix: str = Query("", max_length=50)):
+        return service.epgsite.plan(source_id, pack, prefix.strip())
+
+    @router.post("/epgsite/{source_id}/apply")
+    def epgsite_apply(source_id: int, body: EpgApply, session=Depends(require)):
+        if not body.confirm:
+            raise HTTPException(422, "Нужно подтверждение")
+        return service.epgsite.apply(admin(session), source_id, [i.model_dump() for i in body.items])
 
     @router.get("/news")
     def news():

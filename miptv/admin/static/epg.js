@@ -2,7 +2,6 @@
 import {action, api, bar, card, copy, el, field, select, table, tell} from './common.js';
 import {kitView} from './kit.js';
 import {stalkerEpgBlock} from './stalker.js';
-import {swapView} from './swap.js';
 
 const num = value => value == null ? '—' : Number(value).toLocaleString('ru-RU');
 const muted = text => el('p', {className: 'muted'}, text);
@@ -367,6 +366,5 @@ export function epgView(page) {
   if (sub === 'kit') return kitView(page);
   if (sub === 'epgx') return epgxView();
   if (sub === 'stalker') return stalkerView();
-  if (sub === 'swap') return swapView();
   return ownView();
 }

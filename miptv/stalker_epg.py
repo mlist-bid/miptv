@@ -1,0 +1,170 @@
+"""«Сайт ЭПГ портала»: источники ЭПГ в Stalker, каналы по префиксу и перенос ID на наборы EPG KIT.
+
+Чтение — всегда. Запись в Stalker (поле itv.xmltv_id и таблица epg_setting) — только при включённом переключателе
+«Запись в Stalker», по одному источнику за раз, с копией «до» в журнале панели (Сталкер → Журнал и откат)."""
+import re
+from datetime import datetime
+from urllib.parse import urlsplit
+
+from fastapi import HTTPException
+
+from .kit.stalker_match import norm
+
+WRITE_KEY = "STALKER_EPG_WRITE"
+MAX_BATCH = 600
+ID_OK = re.compile(r"^[^\s<>'\"]{1,100}$")
+
+
+def hours_ago(stamp):
+    try:
+        return max(0.0, (datetime.now() - datetime.strptime(str(stamp)[:19], "%Y-%m-%d %H:%M:%S")).total_seconds() / 3600)
+    except ValueError:
+        return None
+
+
+class StalkerEpgSite:
+    def __init__(self, service, store):
+        self.service, self.store = service, store
+
+    # ---------- режим записи ----------
+    def write_enabled(self):
+        row = self.service.local.one("SELECT value FROM settings WHERE key=?", (WRITE_KEY,))
+        return bool(row and row["value"] == "1")
+
+    def set_write(self, admin, on):
+        with self.service.local.write() as db:
+            db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (WRITE_KEY, "1" if on else "0"))
+        self.service.log(admin, "settings", "epgsite_write", "write", "Запись ЭПГ в Stalker: " + ("включена" if on else "выключена"), None, {"on": on})
+        return {"write": on}
+
+    def need_write(self):
+        if not self.write_enabled():
+            raise HTTPException(403, "Запись в Stalker выключена. Включите переключатель «Запись в Stalker» вверху страницы.")
+
+    # ---------- чтение ----------
+    def source(self, source_id):
+        for s in self.service.epg()["sources"]:
+            if s["id"] == source_id:
+                return s
+        raise HTTPException(404, "Источник не найден")
+
+    def packs(self):
+        out = []
+        for p in self.store.list_packs():
+            if p.get("enabled"):
+                out.append({"id": p["id"], "title": p["title"], "slug": p["slug"], "group": p.get("group_name") or "",
+                            "prefix": p.get("stalker_prefix") or "", "channels": p.get("channels_count", 0)})
+        return sorted(out, key=lambda p: (p["group"].lower(), p["title"].lower()))
+
+    def sources(self, force=False):
+        if force:
+            with self.service.cache_lock:
+                self.service.cache.pop("epg", None)
+                self.service.cache.pop("epg-ids", None)
+        data = self.service.epg()
+        rows = []
+        for s in data["sources"]:
+            host = (urlsplit(s["uri"]).hostname or "").lower()
+            age = hours_ago(s["updated"])
+            state = "disabled" if s["disabled"] else "unknown" if age is None else "fresh" if age < 24 else "aging" if age < 48 else "stale"
+            rows.append({"id": s["id"], "uri": s["uri"], "prefix": s["id_prefix"] or "", "channels": s["channels"], "updated": s["updated"],
+                         "age_hours": None if age is None else round(age, 1), "state": state, "disabled": s["disabled"],
+                         "local": host in ("localhost", "127.0.0.1", "::1")})
+        return {"sources": rows, "write": self.write_enabled(), "coverage": data["coverage"], "packs": self.packs()}
+
+    def stalker_channels(self, source):
+        prefix = source["id_prefix"] or ""
+        if not prefix:
+            return []
+        return self.service.db.all(
+            "SELECT i.id, i.number, i.name, i.status, i.xmltv_id, g.title genre FROM itv i LEFT JOIN tv_genre g ON g.id=i.tv_genre_id "
+            "WHERE BINARY LEFT(i.xmltv_id, %s)=BINARY %s ORDER BY i.number, i.id LIMIT 3000", (len(prefix), prefix))
+
+    def channels(self, source_id):
+        source = self.source(source_id)
+        return {"source": {"id": source["id"], "uri": source["uri"], "prefix": source["id_prefix"] or ""},
+                "channels": self.stalker_channels(source)}
+
+    def plan(self, source_id, pack_id, prefix=""):
+        """Какой новый ID получит каждый канал источника при переносе на набор EPG KIT."""
+        source = self.source(source_id)
+        pack = self.store.get_pack(pack_id)
+        if not pack:
+            raise HTTPException(404, "Набор EPG KIT не найден")
+        new_prefix = (prefix or pack.get("stalker_prefix") or source["id_prefix"] or "").strip()
+        kit = self.store.all("SELECT id, slug, name FROM channels WHERE pack_id=? AND enabled=1 ORDER BY name COLLATE NOCASE", (pack_id,))
+        by_id = {c["id"]: c for c in kit}
+        exact, loose = {}, {}
+        for c in kit:
+            exact.setdefault(norm(c["name"]), c)
+            loose.setdefault(norm(c["name"], True), c)
+        stored = {}
+        for cid, hits in self.store.stalker_matches(pack_id).items():
+            for h in hits:
+                if cid in by_id:
+                    stored.setdefault(h["itv_id"], (by_id[cid], "id"))
+        rows = []
+        for ch in self.stalker_channels(source):
+            pick, how = stored.get(ch["id"], (None, ""))
+            if not pick:
+                pick, how = (exact.get(norm(ch["name"])), "name") if exact.get(norm(ch["name"])) else (loose.get(norm(ch["name"], True)), "loose")
+                if not pick:
+                    how = ""
+            new_id = new_prefix + pick["slug"] if pick else ""
+            rows.append({"itv_id": ch["id"], "number": ch["number"], "name": ch["name"], "status": ch["status"], "current": ch["xmltv_id"],
+                         "kit_id": pick["id"] if pick else None, "kit_name": pick["name"] if pick else "", "new_id": new_id, "how": how,
+                         "same": bool(new_id) and new_id == ch["xmltv_id"]})
+        return {"source": {"id": source["id"], "uri": source["uri"], "prefix": source["id_prefix"] or ""},
+                "pack": {"id": pack["id"], "title": pack["title"], "slug": pack["slug"]}, "new_prefix": new_prefix, "rows": rows,
+                "candidates": [{"id": c["id"], "name": c["name"], "new_id": new_prefix + c["slug"]} for c in kit],
+                "found": sum(1 for r in rows if r["new_id"]), "total": len(rows)}
+
+    # ---------- запись (только при включённом переключателе) ----------
+    def apply(self, admin, source_id, items):
+        self.need_write()
+        source = self.source(source_id)
+        prefix = source["id_prefix"] or ""
+        if not prefix:
+            raise HTTPException(422, "У источника нет префикса")
+        if not items or len(items) > MAX_BATCH:
+            raise HTTPException(422, f"Выберите от 1 до {MAX_BATCH} каналов")
+        before, after = [], []
+        for item in items:
+            new_id = (item["new_id"] or "").strip()
+            if not ID_OK.fullmatch(new_id):
+                raise HTTPException(422, f"Недопустимый ID: {new_id[:40]!r}")
+            row = self.service.db.one("SELECT id, xmltv_id FROM itv WHERE id=%s", (item["itv_id"],))
+            if not row or not (row["xmltv_id"] or "").startswith(prefix):
+                raise HTTPException(409, f"Канал {item['itv_id']} не относится к источнику {prefix} — обновите страницу")
+            if row["xmltv_id"] != new_id:
+                before.append({"id": row["id"], "xmltv_id": row["xmltv_id"]})
+                after.append({"id": row["id"], "xmltv_id": new_id})
+        if not after:
+            return {"changed": 0}
+        for row in after:
+            self.service.db.execute("UPDATE itv SET xmltv_id=%s WHERE id=%s", (row["xmltv_id"], row["id"]))
+        op = self.service.log(admin, "update", "epgids", f"src{source_id}", f"ЭПГ ID у каналов: {len(after)} шт. ({prefix}* → {after[0]['xmltv_id']}…)",
+                              {"rows": before}, {"rows": after})
+        self.service.forget()
+        return {"changed": len(after), "op": op}
+
+    def add_source(self, admin, uri, prefix):
+        self.need_write()
+        parts = urlsplit(uri)
+        if parts.scheme not in ("http", "https") or not parts.hostname or len(uri) > 255:
+            raise HTTPException(422, "Нужен адрес вида https://…")
+        if not prefix or re.search(r"\s", prefix) or len(prefix) > 50:
+            raise HTTPException(422, "Префикс: без пробелов, до 50 символов")
+        if self.service.db.value("SELECT COUNT(*) FROM epg_setting WHERE id_prefix=%s", (prefix,)):
+            raise HTTPException(409, "Источник с таким префиксом уже есть")
+        new_id, _ = self.service.db.execute("INSERT INTO epg_setting (uri, id_prefix, status) VALUES (%s, %s, 0)", (uri, prefix))
+        self.service.log(admin, "create", "epgsrc", new_id, f"Источник ЭПГ: {prefix} ← {uri}", None, {"uri": uri, "id_prefix": prefix})
+        self.service.forget()
+        return {"id": new_id}
+
+    def undo_ids(self, before):
+        for row in (before or {}).get("rows", []):
+            self.service.db.execute("UPDATE itv SET xmltv_id=%s WHERE id=%s", (row["xmltv_id"], row["id"]))
+
+    def undo_source(self, target):
+        self.service.db.execute("DELETE FROM epg_setting WHERE id=%s", (int(target),))
