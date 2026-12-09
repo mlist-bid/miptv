@@ -13,7 +13,7 @@ const COLS = [['n', '№'], ['uri', 'Адрес'], ['prefix', 'Префикс'],
 const DAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 
 export function epgSiteView() {
-  const st = {data: null, sort: 'n', desc: false, filter: 'all', q: '', open: null, list: null, pack: null, plan: null, prefix: '', edit: new Map(), pick: new Set(), cq: '', fmt: 'gz', draft: null, mig: null};
+  const st = {data: null, sort: 'n', desc: false, filter: 'all', hideSwapped: false, q: '', open: null, list: null, pack: null, plan: null, prefix: '', edit: new Map(), pick: new Set(), cq: '', fmt: 'gz', draft: null, mig: null};
   const root = el('div', {className: 'es stack'});
   let lower;
 
@@ -22,6 +22,7 @@ export function epgSiteView() {
   const sorted = () => {
     const q = st.q.trim().toLowerCase();
     const rows = st.data.sources.map((s, i) => ({...s, n: i + 1})).filter(s => (st.filter === 'all' || (st.filter === 'local' && s.local) || (st.filter === 'external' && !s.local) || (st.filter === 'on' && !s.disabled) || (st.filter === 'off' && s.disabled) || (st.filter === 'old' && (s.state === 'stale' || s.state === 'aging')))
+      && !(st.hideSwapped && s.replaced_by)
       && (!q || s.uri.toLowerCase().includes(q) || s.prefix.toLowerCase().includes(q)));
     const key = {n: s => s.n, uri: s => s.uri.toLowerCase(), prefix: s => s.prefix.toLowerCase(), channels: s => s.channels, updated: s => s.updated || '', state: s => ORDER[s.state]}[st.sort];
     rows.sort((a, b) => key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0);
@@ -37,7 +38,8 @@ export function epgSiteView() {
       c(num(src.filter(s => !s.local).length), 'внешних', st.filter === 'external', () => { st.filter = 'external'; paint(); }),
       c(num(src.filter(s => !s.disabled).length), 'включено', st.filter === 'on', () => { st.filter = 'on'; paint(); }),
       c(num(src.filter(s => s.disabled).length), 'выключено', st.filter === 'off', () => { st.filter = 'off'; paint(); }),
-      c(num(src.filter(s => s.state === 'stale' || s.state === 'aging').length), 'давно не обновлялись', st.filter === 'old', () => { st.filter = 'old'; paint(); }));
+      c(num(src.filter(s => s.state === 'stale' || s.state === 'aging').length), 'давно не обновлялись', st.filter === 'old', () => { st.filter = 'old'; paint(); }),
+      c(num(src.filter(s => s.replaced_by).length), 'заменено на набор из панели', false, () => { st.hideSwapped = !st.hideSwapped; paint(); }));
   }
 
   function sourcesTable() {
@@ -46,15 +48,17 @@ export function epgSiteView() {
       onclick: () => { if (st.sort === k) st.desc = !st.desc; else { st.sort = k; st.desc = false; } paint(); }}, t + (st.sort === k ? (st.desc ? ' ↓' : ' ↑') : '')))));
     return el('div', {className: 'es-wrap'}, el('table', {className: 'es-table'}, el('thead', {}, el('tr', {}, ...head.children, el('th', {}, 'Действия'))), el('tbody', {}, rows.map(s => {
       const [label, kind] = STATE[s.state];
-      return el('tr', {className: st.open === s.id ? 'open' : '', tabindex: '0', onclick: () => openSource(s), onkeydown: e => { if (e.key === 'Enter') openSource(s); }},
-        el('td', {className: 'muted'}, String(s.n)), el('td', {}, el('a', {href: '#stalker/epgsite', onclick: e => e.preventDefault()}, s.uri), s.local ? el('small', {className: 'es-tag'}, 'localhost') : null),
+      return el('tr', {className: (st.open === s.id ? 'open' : '') + (s.replaced_by ? ' swapped' : s.kit_slug ? ' kitsrc' : ''), tabindex: '0', onclick: () => openSource(s), onkeydown: e => { if (e.key === 'Enter') openSource(s); }},
+        el('td', {className: 'muted'}, String(s.n)), el('td', {}, el('a', {href: '#stalker/epgsite', onclick: e => e.preventDefault()}, s.uri), s.local ? el('small', {className: 'es-tag'}, 'localhost') : null,
+          s.replaced_by ? el('div', {className: 'es-swap'}, '✓ Заменён на набор из панели: ', el('code', {}, s.replaced_by)) : null,
+          s.kit_slug ? el('small', {className: 'es-tag kit'}, 'набор EPG KIT') : null),
         el('td', {}, el('code', {}, s.prefix || '—')), el('td', {}, num(s.channels)), el('td', {}, when(s.updated)),
         el('td', {}, el('span', {className: 'es-badge ' + kind, title: 'Когда Stalker последний раз загрузил файл'}, label + ago(s)),
           s.schedule?.auto ? el('small', {className: 'muted'}, ' · по расписанию') : null),
         el('td', {}, el('div', {className: 'es-acts'},
-          el('button', {type: 'button', title: s.disabled ? 'Включить источник в Stalker' : 'Выключить источник в Stalker (файл и каналы остаются)', onclick: e => { e.stopPropagation(); toggle(s); }}, s.disabled ? 'Включить' : 'Выключить'),
-          el('button', {type: 'button', title: 'Попросить Stalker перечитать этот источник', onclick: e => { e.stopPropagation(); refreshSrc(s); }}, 'Перечитать'),
-          el('button', {type: 'button', title: 'Как часто просить Stalker обновлять', onclick: e => { e.stopPropagation(); scheduleDialog(s); }}, 'Расписание'))));
+          el('button', {type: 'button', title: s.disabled ? 'Включить источник в Stalker' : 'Выключить источник в Stalker (файл и каналы остаются)', className: s.disabled ? 'good' : 'stop', onclick: e => { e.stopPropagation(); toggle(s); }}, s.disabled ? 'Включить' : 'Выключить'),
+          el('button', {type: 'button', title: 'Попросить Stalker перечитать этот источник', className: 'blue', onclick: e => { e.stopPropagation(); refreshSrc(s); }}, 'Перечитать'),
+          el('button', {type: 'button', title: 'Как часто просить Stalker обновлять', className: s.schedule?.auto ? 'violet on' : 'violet', onclick: e => { e.stopPropagation(); scheduleDialog(s); }}, s.schedule?.auto ? 'Расписание ✓' : 'Расписание'))));
     }))), rows.length ? null : el('p', {className: 'muted'}, 'Ничего не найдено'));
   }
 
@@ -171,7 +175,7 @@ export function epgSiteView() {
     const list = st.list.filter(c => !q || c.name.toLowerCase().includes(q) || c.xmltv_id.toLowerCase().includes(q) || newId(c).toLowerCase().includes(q));
     const packSel = el('select', {'aria-label': 'Набор EPG KIT', onchange: e => choosePack(Number(e.target.value))},
       el('option', {value: ''}, 'Выберите набор EPG KIT…'),
-      ...[...new Set(st.data.packs.map(p => p.group))].map(g => el('optgroup', {label: g || 'Без группы'}, ...st.data.packs.filter(p => p.group === g).map(p => el('option', {value: p.id, selected: st.pack === p.id}, `${p.title} (${p.channels})`)))));
+      ...[...new Set(st.data.packs.map(p => p.group))].map(g => el('optgroup', {label: g || 'Без группы'}, ...st.data.packs.filter(p => p.group === g).map(p => el('option', {value: p.id, selected: st.pack === p.id}, `${p.title} (${p.channels})` + (p.used ? ' — уже используется' : ''))))));
     const fmt = el('select', {'aria-label': 'Формат файла', onchange: e => { st.fmt = e.target.value; drawLower(); }},
       el('option', {value: 'gz', selected: st.fmt !== 'xml'}, 'GZ (.xml.gz, меньше трафика)'), el('option', {value: 'xml', selected: st.fmt === 'xml'}, 'XML (.xml)'));
     const prefix = el('input', {type: 'text', value: st.prefix, 'aria-label': 'Префикс для всех каналов', title: 'Префикс у всех каналов источника сразу',
@@ -209,10 +213,11 @@ export function epgSiteView() {
     const mig = m ? el('div', {className: 'es-mig'}, el('strong', {}, m.error ? 'Остановлено: ' + m.error : m.step + (m.finished ? ' · ' + m.finished : '')),
       el('progress', {max: m.total, value: m.done}), el('span', {}, `${Math.round(m.done / m.total * 100)}% · ID переписано: ${m.done} из ${m.total}` + (m.source ? ` · адрес набора в Stalker: ${m.source}` : ''))) : null;
     const saved = st.draft ? el('p', {className: 'muted'}, `Сохранено в панели: ${st.draft.saved_at}` + (st.draft.migrated_at ? ` · перенесено в Stalker: ${st.draft.migrated_at}` : ' · в Stalker ещё не переносили')) : el('p', {className: 'muted'}, 'Черновик ещё не сохранялся.');
-    lower.replaceChildren(el('h2', {}, 'Каналы источника ', el('code', {}, s.prefix), ' · ', num(st.list.length)), cfg, saved, mig,
+    const usedPack = st.data.packs.find(p => p.id === st.pack && p.used);
+    lower.replaceChildren(...[el('h2', {}, 'Каналы источника ', el('code', {}, s.prefix), ' · ', num(st.list.length)), cfg, usedPack ? el('p', {className: 'es-used'}, '✓ Набор «' + usedPack.title + '» уже используется в Stalker как источник EPG') : null, saved, mig,
       el('p', {className: 'muted'}, 'Меняется только ID ЭПГ, названия каналов не трогаем. Префикс можно сменить сразу у всех (поле слева) или у одного канала; остальную часть ID впишите или выберите из набора. Незнакомый канал можно поправить вручную. «Сохранить» запоминает выбор в панели, в Stalker ничего не пишет.'),
       el('div', {className: 'es-tools'}, filter), dl,
-      st.list.length ? el('div', {className: 'es-wrap tall'}, table) : el('p', {className: 'muted'}, 'К этому префиксу не привязано ни одного канала.'), footer);
+      st.list.length ? el('div', {className: 'es-wrap tall'}, table) : el('p', {className: 'muted'}, 'К этому префиксу не привязано ни одного канала.'), footer].filter(Boolean));
   }
 
   function addSource() {

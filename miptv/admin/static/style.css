@@ -611,3 +611,15 @@ details.kit-group[open] > summary::before { content: '▾'; }
 .es-table tr.miss td:nth-child(7) code { color: #fbbf24; }
 .es-acts { display: flex; gap: .3rem; flex-wrap: wrap; }
 .es-acts button { padding: .2rem .55rem; font-size: .78rem; }
+.es-table tr.swapped td { background: #8b5cf61f; }
+.es-table tr.kitsrc td { background: #34d3990f; }
+.es-swap { margin-top: .25rem; font-size: .78rem; color: #c4b5fd; }
+.es-tag.kit { background: #34d39933; color: #6ee7b7; }
+.es-used { margin: .4rem 0; padding: .35rem .7rem; border-radius: 8px; border: 1px solid #8b5cf66b; background: #8b5cf61f; color: #c4b5fd; }
+.es-acts button.stop { color: #f87171; border-color: #f8717166; background: #f871711a; }
+.es-acts button.good { color: #34d399; border-color: #34d39966; background: #34d3991a; }
+.es-acts button.blue { color: #60a5fa; border-color: #60a5fa66; background: #60a5fa14; }
+.es-acts button.violet { color: #c4b5fd; border-color: #8b5cf666; background: #8b5cf614; }
+.es-acts button.violet.on { background: #8b5cf633; }
+.kit-used { margin-inline-start: .5rem; padding: .05rem .55rem; border-radius: 999px; background: #8b5cf633; color: #c4b5fd; border: 1px solid #8b5cf666; font-size: .78rem; white-space: nowrap; }
+.kit-shift { margin-inline-start: .4rem; padding: .05rem .55rem; border-radius: 999px; background: #34d3991a; color: #6ee7b7; border: 1px solid #34d39966; font-size: .78rem; white-space: nowrap; }

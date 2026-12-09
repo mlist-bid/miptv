@@ -101,7 +101,19 @@ class StalkerEpgSite:
                          "local": host in ("localhost", "127.0.0.1", "::1")})
         for r in rows:
             r["schedule"] = self.schedule(r["id"])
-        return {"sources": rows, "write": self.write_enabled(), "coverage": data["coverage"], "packs": self.packs()}
+            m = re.search(r"/kit/([^/?#]+?)\.xml(?:\.gz)?(?:[?#]|$)", r["uri"])
+            r["kit_slug"] = m.group(1) if m else ""
+        for r in rows:   # localhost-источник, у которого тот же префикс уже подключён из панели (набор EPG KIT) — «заменён»
+            r["replaced_by"] = ""
+            if r["local"] and r["prefix"]:
+                other = next((o for o in rows if o["prefix"] == r["prefix"] and o["kit_slug"] and not o["disabled"]), None)
+                if other:
+                    r["replaced_by"] = other["uri"]
+        used = {r["kit_slug"] for r in rows if r["kit_slug"] and not r["disabled"]}
+        packs = self.packs()
+        for p in packs:
+            p["used"] = p["slug"] in used
+        return {"sources": rows, "write": self.write_enabled(), "coverage": data["coverage"], "packs": packs}
 
     def stalker_channels(self, source):
         prefix = source["id_prefix"] or ""

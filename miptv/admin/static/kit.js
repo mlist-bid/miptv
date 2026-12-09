@@ -129,6 +129,25 @@ function scheduleDialog(host, title, days, hours, onSave, allowEmptyHours = fals
       action('Отмена', () => host.replaceChildren()))));
 }
 
+let usedSlugs = new Set();   // наборы, чей адрес уже прописан в Stalker (страница «ЭПГ для Сталкер портала»)
+async function loadUsed() {
+  try { const d = await api('/stalker/epgsite'); usedSlugs = new Set(d.sources.filter(x => x.kit_slug && !x.disabled).map(x => x.kit_slug)); } catch { /* Stalker недоступен — без отметки */ }
+}
+const ZONES = [
+  ['', 'Нет — сдвиг только вручную'],
+  ['Asia/Yerevan', 'Ереван (UTC+4, без перехода на летнее время)'], ['Asia/Tbilisi', 'Тбилиси (UTC+4, без перехода)'], ['Asia/Baku', 'Баку (UTC+4, без перехода)'],
+  ['Europe/Moscow', 'Москва, Минск (UTC+3, без перехода)'], ['Europe/Istanbul', 'Стамбул (UTC+3, без перехода)'], ['Asia/Dubai', 'Дубай (UTC+4, без перехода)'],
+  ['Asia/Tashkent', 'Ташкент (UTC+5, без перехода)'], ['Asia/Almaty', 'Алма-Ата (UTC+5, без перехода)'], ['Asia/Bishkek', 'Бишкек (UTC+6, без перехода)'],
+  ['Asia/Kolkata', 'Индия (UTC+5:30, без перехода)'], ['Asia/Ulaanbaatar', 'Монголия (UTC+8, без перехода)'],
+  ['Europe/Berlin', 'Берлин, Рим, Париж (ЕС: переход последнее воскр. марта и октября)'], ['Europe/Kyiv', 'Киев, Бухарест, Афины (ЕС-переход)'], ['Europe/London', 'Лондон, Лиссабон (ЕС-переход)'],
+  ['Asia/Jerusalem', 'Израиль (переход: пятница перед последним воскр. марта → последнее воскр. октября)'], ['America/New_York', 'США, Канада восток (2-е воскр. марта → 1-е воскр. ноября)'],
+];
+const DST_HELP = [
+  ['Не переходят на летнее время', 'Россия, Беларусь, Турция, Армения, Грузия, Азербайджан, Казахстан, Узбекистан, Киргизия, Индия, Китай, Япония, ОАЭ, Монголия'],
+  ['ЕС и соседи (последнее воскресенье марта → последнее воскресенье октября)', 'Германия, Франция, Италия, Испания, Польша, Скандинавия, Украина, Молдова, Румыния, Болгария, Греция, Великобритания'],
+  ['Израиль', 'пятница перед последним воскресеньем марта → последнее воскресенье октября'],
+  ['США и Канада', 'второе воскресенье марта → первое воскресенье ноября'],
+];
 const shiftText = v => !Number(v) ? '' : 'сдвиг ' + (v > 0 ? '+' : '−') + String(Math.abs(v)).replace('.', ',') + ' ч';
 
 // Сдвиг времени передач в часах (минус — раньше, плюс — позже). Применяется при выпуске файла, заново собирать с сайтов не нужно.
@@ -166,6 +185,7 @@ function legend() {
 // ---------- список наборов (#epg/kit) ----------
 async function packsListView() {
   let data = await api('/kit/packs');
+  await loadUsed();
   let opts = await api('/kit/options');
   const holder = el('div', {className: 'stack'});
   const modalHost = el('div', {className: 'stack'});
@@ -352,9 +372,11 @@ async function packsListView() {
       el('div', {className: 'kit-pack-main'},
         el('label', {className: 'kit-pick'}, el('input', {type: 'checkbox', checked: selected.has(p.id),
           onchange: e => { e.target.checked ? selected.add(p.id) : selected.delete(p.id); paintSel(); }}), ' отметить'),
-        el('a', {href: '#epg/kit/' + p.id, className: 'kit-pack-title'}, p.title),
+        el('div', {className: 'bar'}, el('a', {href: '#epg/kit/' + p.id, className: 'kit-pack-title'}, p.title),
+          usedSlugs.has(p.slug) ? el('span', {className: 'kit-used', title: 'Адрес этого набора уже прописан в Stalker как источник ЭПГ'}, '✓ ЭПГ используется в Stalker портале') : null,
+          (p.time_shift || p.shift_zone) ? el('span', {className: 'kit-shift', title: p.shift_zone ? 'Авто-сдвиг по зоне источника ' + p.shift_zone + ' (сам учитывает летнее/зимнее время)' : 'Ручной сдвиг времени'}, (shiftText(p.time_shift) || 'сдвиг') + (p.shift_zone ? ' · авто ' + p.shift_zone.split('/').pop() : '')) : null),
         p.running && p.progress ? liveLine(p.progress) : p.running ? el('div', {className: 'muted'}, 'сбор идёт…') : null,
-        el('div', {className: 'muted'}, (p.enabled ? '' : 'ВЫКЛЮЧЕН · ') + scheduleText(p.schedule_days, p.schedule_hours) + ' · ' + utcOffsetLabel(p.tz) + (shiftText(p.time_shift) ? ' · ' + shiftText(p.time_shift) : '')),
+        el('div', {className: 'muted'}, (p.enabled ? '' : 'ВЫКЛЮЧЕН · ') + scheduleText(p.schedule_days, p.schedule_hours) + ' · время набора ' + utcOffsetLabel(p.tz)),
         p.file?.gz_exists || p.file?.xml_exists ? urlCell(p.file.gz_exists ? p.file.gz_url : p.file.xml_url) : el('span', {className: 'muted'}, 'файл ещё не собран')),
       el('div', {className: 'kit-pack-stat'},
         el('div', {}, el('strong', {}, num(p.channels_count)), ' каналов · ', el('strong', {}, num(p.programmes_count)), ' передач'),
@@ -577,6 +599,30 @@ async function packsListView() {
     paint();
   }
   // Панель кнопок: сгруппирована по смыслу; описание каждой кнопки лежит рядом (подсказка при наведении + список «Что делает каждая кнопка»)
+  async function openShifts() {
+    const d = await api('/kit/shifts');
+    setTimeout(() => modalHost.scrollIntoView({block: 'center', behavior: 'smooth'}), 30);
+    const rows = d.packs.map(p => {
+      const zone = el('select', {'aria-label': 'Зона источника'}, ZONES.map(([v, t]) => el('option', {value: v, selected: v === (p.shift_zone || '')}, t)), (p.shift_zone && !ZONES.some(z => z[0] === p.shift_zone)) ? el('option', {value: p.shift_zone, selected: true}, p.shift_zone) : null);
+      const hours = el('input', {type: 'number', step: '0.25', min: '-24', max: '24', value: String(p.time_shift || 0), 'aria-label': 'Ручной сдвиг, часов'});
+      const now = (Number(p.time_shift) || 0) + (p.auto_now_h || 0);
+      return el('tr', {}, el('td', {}, p.group_name || '—'), el('td', {}, p.title), el('td', {}, hours), el('td', {}, zone),
+        el('td', {}, now ? el('span', {className: 'kit-shift'}, (now > 0 ? '+' : '−') + String(Math.abs(now)).replace('.', ',') + ' ч сейчас') : el('span', {className: 'muted'}, '0')),
+        el('td', {}, action('Сохранить', async () => {
+          await api('/kit/packs/' + p.id, 'PATCH', {time_shift: Number(hours.value) || 0, shift_zone: zone.value});
+          tell('Сдвиг набора «' + p.title + '» сохранён, файл пересобран'); await openShifts(); data = await api('/kit/packs'); paint();
+        }, true)));
+    });
+    modalHost.replaceChildren(card(
+      el('div', {className: 'bar spread'}, el('h2', {}, 'Сдвиг времени и летнее/зимнее время'), action('Закрыть', () => modalHost.replaceChildren())),
+      muted('Панель считает время по Киеву. Ручной сдвиг — постоянный (например −2). «Зона источника» — авто-режим: панель сама считает разницу между Киевом и этой зоной на каждый день, поэтому при переходе на летнее/зимнее время сдвиг меняется сам (Армения: зимой −2 ч, летом −1 ч). Ручной сдвиг и авто складываются; для авто-режима ручной оставьте 0.'),
+      el('div', {className: 'es-wrap'}, el('table', {className: 'es-table'}, el('thead', {}, el('tr', {}, ...['Группа', 'Набор', 'Ручной сдвиг, ч', 'Авто по зоне источника', 'Сейчас', ''].map(h => el('th', {}, h)))), el('tbody', {}, rows))),
+      el('h3', {}, 'Сдвиг у отдельных источников'),
+      d.sources.length ? el('ul', {}, d.sources.map(x => el('li', {}, x.pack + ' → ' + x.name + ': ', el('span', {className: 'kit-shift'}, shiftText(x.time_shift))))) : muted('Нет: сдвиг у источников не стоит.'),
+      el('h3', {}, 'Какие страны переходят на летнее время'),
+      el('ul', {}, DST_HELP.map(([a, b]) => el('li', {}, el('b', {}, a + ': '), b))),
+      muted('В 2026 году ЕС перешёл на лето 29 марта и вернётся на зимнее время 25 октября.')));
+  }
   function toolGroups() {
     const link = (text, href, hint, tone = '', blank = false) => ({text, href, hint, tone, blank});
     const btn = (text, hint, run, tone = '') => ({text, hint, run, tone});
@@ -625,6 +671,8 @@ async function packsListView() {
             tell('Расписание сохранено у наборов: ' + r.changed);
             data = await api('/kit/packs'); paint();
           }))]},
+      {title: 'Сдвиг времени', note: 'Где стоит смещение, летнее/зимнее время, справка', items: [
+        btn('Сдвиги и летнее время', 'Список наборов и источников со сдвигом, авто-сдвиг по зоне источника (сам учитывает переход на летнее/зимнее время) и справка, какие страны переходят.', openShifts)]},
       {title: 'Ошибки', note: 'Красное = что-то не скачалось; жёлтое = известная проблема', items: [
         link('Журнал ошибок', '#epg/kit/errors', 'Открыть список всех ошибок по наборам: что сломалось и что с этим делать.', 'err'),
         btn('Сбросить', 'Стереть записанные ошибки у наборов (сами данные не трогает). Красное исчезнет до следующего сбора.', () => bulkPacks('clear_errors', 'Ошибки сброшены у наборов'), 'err'),

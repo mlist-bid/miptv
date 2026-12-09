@@ -11,7 +11,7 @@ from fastapi import APIRouter
 from fastapi.responses import HTMLResponse, Response
 
 from ..epgx_api import STYLE, WEEKDAYS
-from .store import resolve_zone
+from .store import resolve_zone, zone_term
 
 PAGE = 200
 
@@ -23,6 +23,18 @@ def _size(value) -> str:
             return ("%.0f %s" if unit == "Б" else "%.1f %s") % (value, unit)
         value /= 1024
     return ""
+
+
+def _shift_badge(pack, seconds=0):
+    """Зелёная отметка «сдвиг −2 ч» (ручной + авто по зоне источника) — чтобы было видно, что время смещено."""
+    zone = pack.get("shift_zone") or ""
+    hours = (seconds + zone_term(pack.get("tz") or "Europe/Kyiv", zone, time())) / 3600
+    if not hours and not zone:
+        return ""
+    text = ("сдвиг " + ("+" if hours > 0 else "−" if hours < 0 else "") + f"{abs(hours):g}".replace(".", ",") + " ч") if hours else "сдвиг 0 ч"
+    if zone:
+        text += f" · авто по зоне {zone}"
+    return f" <span style='background:#12351f;color:#7ee2a0;border:1px solid #2d6a43;border-radius:999px;padding:1px 9px;font-size:.85em'>{html.escape(text)}</span>"
 
 
 def _stamp(value, tz, fmt="%d.%m.%Y %H:%M") -> str:
@@ -341,7 +353,7 @@ def view_routes(services) -> APIRouter:
                     f"<td>{x.get('last_channels') or 0}</td><td>{x.get('last_programmes') or 0}</td><td class=dim>{state}</td>"
                     f"<td class=adm>{_runbox(f'/api/admin/kit/sources/{x['id']}/run', f'/api/admin/kit/sources/{x['id']}/state', f'/api/admin/kit/sources/{x['id']}/stop', '⟳ Обновить источник', True, 'Собрать все каналы этого источника и пересобрать XML набора')}</td></tr>")
         srcs = "".join(src_row(x) for x in sources)
-        head = (f"<p class=dim>Обновлён {_stamp(mtime or pack.get('last_build_at'), tz)} ({html.escape(pack.get('tz') or '')}) · "
+        head = (f"<p class=dim>Обновлён {_stamp(mtime or pack.get('last_build_at'), tz)} ({html.escape(pack.get('tz') or '')}){_shift_badge(pack, store.pack_shift(pack['id']))} · "
                 f"каналов {len(channels)} · передач {total}"
                 + (f" (в наборе всего {total_all})" if chosen is not None else "") + f" · файл {_size(size) if size else '—'} · "
                 f"<a href='/kit/{html.escape(slug)}.xml.gz'>{html.escape(slug)}.xml.gz</a></p>")
@@ -421,7 +433,9 @@ def view_routes(services) -> APIRouter:
             return HTMLResponse("Канал не найден", status_code=404)
         tz = resolve_zone(pack.get("tz") or "Europe/Kyiv")
         shift = store.channel_shift(channel_id)
-        progs = [{**p, "start_utc": p["start_utc"] + shift, "stop_utc": p["stop_utc"] + shift}
+        zone = pack.get("shift_zone") or ""
+        ptz = pack.get("tz") or "Europe/Kyiv"
+        progs = [{**p, "start_utc": p["start_utc"] + shift + zone_term(ptz, zone, p["start_utc"]), "stop_utc": p["stop_utc"] + shift + zone_term(ptz, zone, p["start_utc"])}
                  for p in store.all("SELECT * FROM programmes WHERE channel_id=? ORDER BY start_utc", (channel_id,))]
         days, rows = None, []
         for item in progs:
@@ -456,7 +470,7 @@ def view_routes(services) -> APIRouter:
                 + kv("Обновить", _runbox(f"/api/admin/kit/channels/{ch['id']}/run", f"/api/admin/kit/channels/{ch['id']}/state",
                                          f"/api/admin/kit/channels/{ch['id']}/stop", "⟳ Обновить этот канал", True, "Обновить телепрограмму только этого канала и пересобрать XML"))
                 + kv("Программа с / до", f"{_stamp(first, tz)} — {_stamp(last, tz)}")
-                + kv("Часовой пояс набора", html.escape(pack.get("tz") or "")) + "</table>")
+                + kv("Часовой пояс набора", html.escape(pack.get("tz") or "") + _shift_badge(pack, shift)) + "</table>")
         body = (info + "<h2>Программа</h2>"
                 + ("<table><tr><th>Время</th><th>Длит.</th><th>Название</th><th>Описание</th></tr>" + "".join(rows) + "</table>"
                    if rows else "<p class=dim>Программы нет.</p>"))

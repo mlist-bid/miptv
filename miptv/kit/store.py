@@ -196,6 +196,8 @@ MIGRATIONS = (
     # 11: 1.166 — сдвиг времени передач в часах: у набора и у каждого источника (складываются)
     """ALTER TABLE packs ADD COLUMN time_shift REAL NOT NULL DEFAULT 0;
     ALTER TABLE sources ADD COLUMN time_shift REAL NOT NULL DEFAULT 0""",
+    # 12: 1.168 — «зона источника»: сдвиг считается сам по зоне и сам меняется при переходе на летнее/зимнее время
+    """ALTER TABLE packs ADD COLUMN shift_zone TEXT NOT NULL DEFAULT ''""",
 )
 
 
@@ -208,6 +210,26 @@ def clean_shift(value) -> float:
     if not -24 <= hours <= 24:
         raise ValueError("Сдвиг времени: от -24 до +24 часов")
     return round(hours * 4) / 4
+
+
+def zone_term(tz_name: str, zone: str, ts: float) -> int:
+    """Авто-сдвиг в секундах: во сколько часы пояса набора (Киев) опережают часы зоны источника В ЭТОТ момент.
+    Ереван без перехода: зимой Киев +2, Ереван +4 → −2 ч; летом Киев +3 → −1 ч. Пусто — авто-сдвига нет."""
+    if not zone:
+        return 0
+    a = datetime.fromtimestamp(ts, resolve_zone(tz_name or "Europe/Kyiv")).utcoffset()
+    b = datetime.fromtimestamp(ts, resolve_zone(zone)).utcoffset()
+    return int((a - b).total_seconds())
+
+
+def clean_zone(value) -> str:
+    value = str(value or "").strip()
+    if value:
+        try:
+            ZoneInfo(value)
+        except Exception:  # noqa: BLE001
+            raise ValueError("Зона источника: название вида Asia/Yerevan") from None
+    return value
 
 
 def transliterate_slug(name: str, fallback: str = "channel") -> str:
@@ -406,6 +428,8 @@ class KitStore:
             updates["schedule_days"] = normalize_days(fields["schedule_days"])
         if "time_shift" in fields and fields["time_shift"] is not None:
             updates["time_shift"] = clean_shift(fields["time_shift"])
+        if "shift_zone" in fields and fields["shift_zone"] is not None:
+            updates["shift_zone"] = clean_zone(fields["shift_zone"])
         if "stalker_prefix" in fields and fields["stalker_prefix"] is not None:
             pref = str(fields["stalker_prefix"]).strip()
             if pref and not re.fullmatch(r"[A-Za-z0-9._-]{1,40}_?", pref):
@@ -1079,6 +1103,19 @@ class KitStore:
         rows = self.all("SELECT c.id, s.time_shift AS ss FROM channels c JOIN sources s ON s.id=c.source_id WHERE c.pack_id=?", (pack_id,))
         out = {r["id"]: round((base + float(r["ss"] or 0)) * 3600) for r in rows}
         return out if any(out.values()) else {}
+
+    def shifts_overview(self) -> dict:
+        """Где стоит сдвиг времени: наборы (ручной + зона источника) и источники внутри наборов."""
+        packs = self.all("SELECT id, title, group_name, tz, time_shift, shift_zone FROM packs ORDER BY group_name, title")
+        for p in packs:
+            p["auto_now_h"] = zone_term(p["tz"], p["shift_zone"], time()) / 3600
+        sources = self.all("SELECT s.id, s.name, s.time_shift, p.title AS pack FROM sources s JOIN packs p ON p.id=s.pack_id WHERE s.time_shift != 0 ORDER BY p.title, s.name")
+        return {"packs": packs, "sources": sources}
+
+    def pack_shift(self, pack_id: int) -> int:
+        """Ручной сдвиг самого набора в секундах (для отметки в шапке страницы набора)."""
+        pack = self.one("SELECT time_shift FROM packs WHERE id=?", (pack_id,)) or {}
+        return round(float(pack.get("time_shift") or 0) * 3600)
 
     def channel_shift(self, channel_id: int) -> int:
         row = self.one("SELECT c.pack_id FROM channels c WHERE c.id=?", (channel_id,))

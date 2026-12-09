@@ -8,11 +8,13 @@ from fastapi import Body, APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
+from time import time
+
 from ..config import SLUG
 from ..viewers import base_url
 from .errtext import pack_status
 from .stalker_match import detect_prefix, detect_prefix_by_pc, file_prefixes, load_pc_guide, match_channels, match_pc, pick_pc_file
-from .store import resolve_zone
+from .store import resolve_zone, zone_term
 
 
 
@@ -181,6 +183,7 @@ class PackUpdate(BaseModel):
     group_name: str | None = Field(default=None, max_length=80)
     schedule_days: str | None = Field(default=None, max_length=20)
     time_shift: float | None = Field(default=None, ge=-24, le=24)
+    shift_zone: str | None = Field(default=None, max_length=60)
 
 
 class SourceCreate(BaseModel):
@@ -403,6 +406,10 @@ def kit_router(services, require):
         pack["file"] = _pack_file_info(kit, cfg, request, pack)
         return pack
 
+    @router.get("/shifts")
+    def shifts_overview():
+        return store.shifts_overview()
+
     @router.get("/packs/{pack_id}")
     def get_pack(pack_id: int, request: Request):
         pack = store.get_pack(pack_id)
@@ -437,7 +444,7 @@ def kit_router(services, require):
             raise HTTPException(422, str(exc)) from None
         if not pack:
             raise HTTPException(404, "Набор не найден")
-        if "time_shift" in body.model_fields_set:
+        if "time_shift" in body.model_fields_set or "shift_zone" in body.model_fields_set:
             rebuild_after_shift(pack_id)
         pack["running"] = kit.is_pack_running(pack_id)
         pack["file"] = _pack_file_info(kit, cfg, request, pack)
@@ -954,9 +961,12 @@ def kit_router(services, require):
         except ValueError:
             raise HTTPException(422, "Укажите дату в формате YYYY-MM-DD") from None
         shift = store.channel_shift(channel_id)
-        if shift:
-            items = [{**p, "start_utc": p["start_utc"] + shift, "stop_utc": p["stop_utc"] + shift} for p in items]
-        return {"channel": ch, "day": day, "tz": tz_name, "tz_shift_h": shift / 3600, "programmes": items}
+        zone = (store.get_pack(ch["pack_id"]) or {}).get("shift_zone") or ""
+        pack_tz = (store.get_pack(ch["pack_id"]) or {}).get("tz") or "Europe/Kyiv"
+        if shift or zone:
+            items = [{**p, "start_utc": p["start_utc"] + shift + zone_term(pack_tz, zone, p["start_utc"]),
+                      "stop_utc": p["stop_utc"] + shift + zone_term(pack_tz, zone, p["start_utc"])} for p in items]
+        return {"channel": ch, "day": day, "tz": tz_name, "tz_shift_h": (shift + zone_term(pack_tz, zone, time())) / 3600, "programmes": items}
 
     @router.post("/import")
     async def import_kit(request: Request, title: str | None = None, slug: str | None = None, pack_id: int | None = None, group: str | None = None):

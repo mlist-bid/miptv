@@ -9,7 +9,7 @@ from time import time
 from xml.etree.ElementTree import Element, SubElement, tostring
 import zlib
 
-from .store import KitStore, resolve_zone
+from .store import KitStore, resolve_zone, zone_term
 
 ILLEGAL_XML = re.compile(r"[^\x09\x0a\x0d\x20-\uD7FF\uE000-\uFFFD\U00010000-\U0010FFFF]")
 
@@ -48,12 +48,13 @@ def build_xmltv_bytes(store: KitStore, pack: dict, now: float | None = None) -> 
             SubElement(ch_el, "icon", src=clean_xml_text(ch["icon_url"]))
 
     prog_count = 0
+    zone = pack.get("shift_zone") or ""
     shifts = store.shift_seconds(pack["id"]) if hasattr(store, "shift_seconds") else {}
     for pr in programmes:
         slug = id_to_slug.get(pr["channel_id"])
         if not slug:
             continue
-        shift = shifts.get(pr["channel_id"], 0)
+        shift = shifts.get(pr["channel_id"], 0) + zone_term(tz_name, zone, pr["start_utc"])
         start_s = format_xmltv_time(pr["start_utc"] + shift, tz_name)
         stop_s = format_xmltv_time(pr["stop_utc"] + shift, tz_name)
         if start_s == stop_s:
