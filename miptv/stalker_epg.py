@@ -85,6 +85,21 @@ class StalkerEpgSite:
                             "prefix": p.get("stalker_prefix") or "", "channels": p.get("channels_count", 0)})
         return sorted(out, key=lambda p: (p["group"].lower(), p["title"].lower()))
 
+    def used_slugs(self) -> list[str]:
+        """Какие наборы EPG KIT уже прописаны в Stalker. Лёгкий запрос к одной таблице (в отличие от sources(),
+        который считает покрытие по огромным таблицам портала и на холодном кэше занимает минуты)."""
+        def build():
+            out = []
+            for r in self.service.db.all("SELECT uri, status FROM epg_setting"):
+                uri = r["uri"] or ""
+                if uri.startswith("-") or r["status"]:
+                    continue
+                m = re.search(r"/kit/([^/?#]+?)\.xml(?:\.gz)?(?:[?#]|$)", uri)
+                if m:
+                    out.append(m.group(1))
+            return sorted(set(out))
+        return self.service.cached("epg-used", 60, build)
+
     def sources(self, force=False):
         if force:
             with self.service.cache_lock:

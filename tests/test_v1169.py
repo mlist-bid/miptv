@@ -97,3 +97,23 @@ def test_xmltv_stop_is_prompt(tmp_path):
     t0 = _t.time()
     res = collect_source(store, store.get_pack(pack["id"]), store.get_source(src["id"]), fetcher=lambda *a, **k: raw, control=ctl, now=4070908800 - 86400 * 2)
     assert res.get("cancelled") and _t.time() - t0 < 5
+
+
+def test_used_slugs_is_light_and_correct():
+    from types import SimpleNamespace
+    from miptv.stalker_epg import StalkerEpgSite
+    calls = []
+
+    class DB:
+        def all(self, sql, args=()):
+            calls.append(sql)
+            return [{"uri": "https://panel.mlist.bid/kit/armenia.xml.gz", "status": 0},
+                    {"uri": "-https://panel.mlist.bid/kit/off.xml", "status": 0},
+                    {"uri": "http://localhost/x.xml", "status": 0},
+                    {"uri": "https://panel.mlist.bid/kit/bad.xml", "status": 1}]
+
+    svc = SimpleNamespace(db=DB(), cached=lambda key, ttl, build: build())
+    site = StalkerEpgSite.__new__(StalkerEpgSite)
+    site.service = svc
+    assert site.used_slugs() == ["armenia"]
+    assert len(calls) == 1 and "FROM epg_setting" in calls[0] and "epg " not in calls[0].replace("epg_setting", "")

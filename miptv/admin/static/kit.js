@@ -131,7 +131,7 @@ function scheduleDialog(host, title, days, hours, onSave, allowEmptyHours = fals
 
 let usedSlugs = new Set();   // наборы, чей адрес уже прописан в Stalker (страница «ЭПГ для Сталкер портала»)
 async function loadUsed() {
-  try { const d = await api('/stalker/epgsite'); usedSlugs = new Set(d.sources.filter(x => x.kit_slug && !x.disabled).map(x => x.kit_slug)); } catch { /* Stalker недоступен — без отметки */ }
+  try { usedSlugs = new Set((await api('/stalker/epgsite/used')).slugs); } catch { /* Stalker недоступен — без отметки */ }
 }
 const ZONES = [
   ['', 'Нет — сдвиг только вручную'],
@@ -184,11 +184,9 @@ function legend() {
 
 // ---------- список наборов (#epg/kit) ----------
 async function packsListView() {
-  let data = await api('/kit/packs');
-  await loadUsed();
+  // страница рисуется сразу по наборам и настройкам; «используется в Stalker» и счётчик новинок догружаются потом и не задерживают её
+  let [data, opts] = await Promise.all([api('/kit/packs'), api('/kit/options')]);
   let noveltyCount = 0;
-  try { noveltyCount = (await api('/kit/novelties')).count; } catch { /* без счётчика */ }
-  let opts = await api('/kit/options');
   const holder = el('div', {className: 'stack'});
   const modalHost = el('div', {className: 'stack'});
   let timer = null;
@@ -740,11 +738,14 @@ async function packsListView() {
       batchBox, batchList, historyBox, scanBox);
   }
 
+  const toolHost = el('div', {className: 'stack'}, toolbar());
   paint();
+  api('/kit/novelties').then(r => { noveltyCount = r.count; toolHost.replaceChildren(toolbar()); }).catch(() => {});
+  loadUsed().then(() => paint());
   return {
     node: el('div', {className: 'stack'},
       heading('EPG KIT'),
-      toolbar(),
+      toolHost,
       muted('Автоматический сбор телепрограммы с сайтов по скриптам KIT или готовых XMLTV и раздача файлов для Stalker-портала.'),
       howItWorks(false),
       modalHost,

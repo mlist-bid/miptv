@@ -299,6 +299,10 @@ def stalker_router(service, require):
     def epg():
         return service.epg()
 
+    @router.get("/epgsite/used")
+    def epgsite_used():
+        return {"slugs": service.epgsite.used_slugs()}
+
     @router.get("/epgsite")
     def epgsite(refresh: bool = False):
         return service.epgsite.sources(refresh)

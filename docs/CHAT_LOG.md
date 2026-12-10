@@ -323,3 +323,6 @@
 
 ## 1.169.1 (10.12)
 - Стоп XMLTV: `_collect_xmltv_source(control)` — `fetch_bytes` идёт через `_interruptible`, `control.check()` каждые 200 элементов iterparse и между каналами записи, `sleep(0.002)` для GIL, фильтр окна KEEP_* до накопления, `xml_progress`, стадии («скачивание/разбор/запись»). При cancel `collect_pack` не пересобирает XML. Новинки: типы new/renamed/idchange, миграция 14 (`catalog.id_changed/prev_number/changed_at`), обнаружение смены ID в `save_catalog`, действия «Взять новое имя»/«Привязать к новому ID». Тесты в test_v1169.py.
+
+## 1.169.2 (10.12)
+- Медленный #epg/kit: `loadUsed()` звал `/stalker/epgsite` → `service.epg()` (GROUP BY itv + NOT EXISTS по epg в MySQL Stalker, кэш 600 с, холодный старт — минуты). Теперь `GET /stalker/epgsite/used` (SELECT uri,status FROM epg_setting, кэш 60 с); `packsListView` грузит packs+options параллельно, used/novelties — фоном и перерисовывает. ПРАВИЛО: страницы панели не должны ждать тяжёлых запросов к Stalker.
