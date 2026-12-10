@@ -137,6 +137,55 @@ MONTHS = {
     },
 }
 
+
+# Названия месяцев других языков (1.169): раньше были только ru/uk/it/en — у остальных (ro, pl, cs, de, fr, bg, …) дата со словом-месяцем
+# не читалась, и ВСЕ дни страницы склеивались в один день (digisport.ro: 7 дней в одном сегодняшнем дне, передачи наползали друг на друга).
+_MONTH_NAMES = {
+    "ro": "ianuarie februarie martie aprilie mai iunie iulie august septembrie octombrie noiembrie decembrie",
+    "pl": "stycznia|styczeń lutego|luty marca|marzec kwietnia|kwiecień maja|maj czerwca|czerwiec lipca|lipiec sierpnia|sierpień września|wrzesień października|październik listopada|listopad grudnia|grudzień",
+    "cs": "ledna|leden února|únor března|březen dubna|duben května|květen června|červen července|červenec srpna|srpen září října|říjen listopadu|listopad prosince|prosinec",
+    "sk": "januára|január februára|február marca|marec apríla|apríl mája|máj júna|jún júla|júl augusta|august septembra|september októbra|október novembra|november decembra|december",
+    "hu": "január február március április május június július augusztus szeptember október november december",
+    "de": "januar|jänner februar|feber märz|maerz april mai juni juli august september oktober november dezember",
+    "fr": "janvier février mars avril mai juin juillet août septembre octobre novembre décembre",
+    "es": "enero febrero marzo abril mayo junio julio agosto septiembre|setiembre octubre noviembre diciembre",
+    "pt": "janeiro fevereiro março abril maio junho julho agosto setembro outubro novembro dezembro",
+    "nl": "januari februari maart april mei juni juli augustus september oktober november december",
+    "sv": "januari februari mars april maj juni juli augusti september oktober november december",
+    "da": "januar februar marts april maj juni juli august september oktober november december",
+    "no": "januar februar mars april mai juni juli august september oktober november desember",
+    "fi": "tammikuuta|tammikuu helmikuuta|helmikuu maaliskuuta|maaliskuu huhtikuuta|huhtikuu toukokuuta|toukokuu kesäkuuta|kesäkuu heinäkuuta|heinäkuu elokuuta|elokuu syyskuuta|syyskuu lokakuuta|lokakuu marraskuuta|marraskuu joulukuuta|joulukuu",
+    "tr": "ocak şubat mart nisan mayıs haziran temmuz ağustos eylül ekim kasım aralık",
+    "el": "ιανουαρίου|ιανουάριος φεβρουαρίου|φεβρουάριος μαρτίου|μάρτιος απριλίου|απρίλιος μαΐου|μάιος ιουνίου|ιούνιος ιουλίου|ιούλιος αυγούστου|αύγουστος σεπτεμβρίου|σεπτέμβριος οκτωβρίου|οκτώβριος νοεμβρίου|νοέμβριος δεκεμβρίου|δεκέμβριος",
+    "bg": "януари февруари март април май юни юли август септември октомври ноември декември",
+    "sr": "januar|јануар|januara|јануара februar|фебруар|februara|фебруара mart|март|marta|марта april|април|aprila|априла maj|мај|maja|маја jun|јун|juni|juna|јуна jul|јул|juli|jula|јула avgust|август|avgusta|августа septembar|септембар|septembra|септембра oktobar|октобар|oktobra|октобра novembar|новембар|novembra|новембра decembar|децембар|decembra|децембра",
+    "hr": "siječanj|siječnja|sijecnja veljača|veljače|veljace ožujak|ožujka|ozujka travanj|travnja svibanj|svibnja lipanj|lipnja srpanj|srpnja kolovoz|kolovoza rujan|rujna listopad|listopada studeni|studenoga|studenog prosinac|prosinca",
+    "sl": "januar februar marec april maj junij julij avgust september oktober november december",
+    "lt": "sausio|sausis vasario|vasaris kovo|kovas balandžio|balandis gegužės|gegužė birželio|birželis liepos|liepa rugpjūčio|rugpjūtis rugsėjo|rugsėjis spalio|spalis lapkričio|lapkritis gruodžio|gruodis",
+    "lv": "janvāris|janvāra februāris|februāra marts|marta aprīlis|aprīļa maijs|maija jūnijs|jūnija jūlijs|jūlija augusts|augusta septembris|septembra oktobris|oktobra novembris|novembra decembris|decembra",
+    "et": "jaanuar veebruar märts aprill mai juuni juuli august september oktoober november detsember",
+    "be": "студзеня|студзень лютага|люты сакавіка|сакавік красавіка|красавік мая|май чэрвеня|чэрвень ліпеня|ліпень жніўня|жнівень верасня|верасень кастрычніка|кастрычнік лістапада|лістапад снежня|снежань",
+    "hy": "հունվար|հունվարի փետրվար|փետրվարի մարտ|մարտի ապրիլ|ապրիլի մայիս|մայիսի հունիս|հունիսի հուլիս|հուլիսի օգոստոս|օգոստոսի սեպտեմբեր|սեպտեմբերի հոկտեմբեր|հոկտեմբերի նոյեմբեր|նոյեմբերի դեկտեմբեր|դեկտեմբերի",
+    "ka": "იანვარი|იანვარს თებერვალი|თებერვალს მარტი|მარტს აპრილი|აპრილს მაისი|მაისს ივნისი|ივნისს ივლისი|ივლისს აგვისტო|აგვისტოს სექტემბერი|სექტემბერს ოქტომბერი|ოქტომბერს ნოემბერი|ნოემბერს დეკემბერი|დეკემბერს",
+    "kk": "қаңтар ақпан наурыз сәуір мамыр маусым шілде тамыз қыркүйек қазан қараша желтоқсан",
+}
+
+
+def _fold(text: str) -> str:
+    """Без диакритики и в нижнем регистре: «Decembrie»/«décembre»/«grudzień» сравниваются по буквам без значков."""
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFKD", str(text).casefold()) if not unicodedata.combining(c))
+
+
+for _lang, _line in _MONTH_NAMES.items():
+    _map = MONTHS.setdefault(_lang, {})
+    for _num, _group in enumerate(_line.split(), start=1):
+        for _name in _group.split("|"):
+            _map[_name.casefold()] = _num
+            _map[_fold(_name)] = _num
+            if _name.isascii() and len(_name) > 4:
+                _map.setdefault(_name[:3].casefold(), _num)   # «dec», «gru», «ian»
+
 ALL_MONTHS: dict[str, int] = {}
 for _lang_map in MONTHS.values():
     ALL_MONTHS.update(_lang_map)
@@ -611,6 +660,8 @@ def _parse_dotnet_date(text: str, fmt: str, lang: str = "ru", ref_dt: datetime |
             has_month = True
         elif tok in ("MMMM", "MMM"):
             key = val.casefold().rstrip(".")
+            if key not in months_map:
+                key = _fold(key)
             if key not in months_map:
                 raise ValueError(f"Неизвестный месяц {val!r}")
             month = months_map[key]
@@ -2035,6 +2086,9 @@ class KitScriptRunner:
         fd_cache_sec = next((s for s in sections if s.kind == "fd cache"), None)
 
         out: list[ProgrammeItem] = []
+        date_failed = ""
+        skipped_days = 0
+        last_date_error = ""
         for _, gchunk in global_chunks:
             gctx = _EvalContext(
                 dict(pctx.vars), dict(pctx.arrs), pctx.channel, pctx.region,
@@ -2057,8 +2111,16 @@ class KitScriptRunner:
                             if isinstance(dv, datetime) and dv.year >= 1900:  # Date.MinValue = «дату не разобрали» — остаёмся на дне запроса
                                 g_date = dv
                                 gctx.current_dt = dv
-                        except Exception:  # noqa: BLE001
-                            pass
+                        except Exception as exc:  # noqa: BLE001
+                            if len(global_chunks) > 1:
+                                # Дней несколько, а дату этого дня не разобрали: раньше все такие дни склеивались в один (передачи
+                                # разных дней наползали друг на друга). Теперь день пропускаем и говорим об этом в ошибке.
+                                date_failed = str(exc)[:120]
+            if date_failed:
+                skipped_days += 1
+                last_date_error = date_failed
+                date_failed = ""
+                continue
 
             # Сдвиг [date current] (например, AddHours(Date.Current, -1 - Var[summertime]))
             dc_shift = timedelta(0)
@@ -2204,6 +2266,8 @@ class KitScriptRunner:
                     actor=actors,
                     image_url=img_url,
                 ))
+        if skipped_days and not out:
+            raise DslError(f"Не разобрана дата дней на странице ({last_date_error}) — нет названия месяца для языка «{settings['lang']}»")
         return out
 
     def _fetch_fd(self, sections: list[IniSection], cctx: _EvalContext, fd_url_sec: IniSection,

@@ -303,7 +303,7 @@ def test_scan_mac_cannot_be_pinned_to_channel(authorized):
 def test_health_reports_version(authorized):
     client, _ = authorized
     data = client.get("/api/health").json()
-    assert data["status"] == "ok" and data["version"] == "1.168"
+    assert data["status"] == "ok" and data["version"] == "1.169"
 
 
 def test_channel_identifier_is_normalized_and_errors_are_specific(authorized):

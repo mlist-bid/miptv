@@ -317,3 +317,6 @@
 
 ## 1.168 (10.12)
 - Визуал по замечаниям владельца после переноса Армении: отметки «используется в Stalker»/сдвиг на карточках, в просмотре и на странице канала; плитка «Сдвиг времени» (`/kit/shifts`, `packs.shift_zone`, миграция 12, `zone_term` — авто-сдвиг по зоне источника с учётом лета/зимы, применяется поверх ручного в xmltv/просмотре/guide); `stalker_epg.sources()` отдаёт `kit_slug`, `replaced_by`, `packs[].used`; UI epgsite.js (подсветка, фильтр, цветные кнопки, «null» исправлен). Тесты: tests/test_v1168.py.
+
+## 1.169 (10.12)
+- Баг digisport.ro: `dsl.MONTHS` знал только ru/uk/it/en → `Parse(..., "ro")` падал, `_parse_schedule_page` молча ставил всем дням базовую дату → 7 дней склеивались. Добавлены `_MONTH_NAMES` (27 языков) + `_fold` (без диакритики); при >1 дне и неразобранной дате день пропускается, если не разобран ни один — `DslError`. Новинки: `store.novelties/add_novelties/dismiss_novelties`, миграция 13 `channels.new_at`, API `/kit/novelties[/add|/dismiss]`, UI `noveltiesView` (#epg/kit/novelties), плитка, фильтр «Посмотреть новые», скрытие выключенных в «Телепрограмме», deep-link `#epg/kit/<id>/guide/channel/<cid>` и `/sources/catalog/<sid>`. Тесты tests/test_v1169.py.

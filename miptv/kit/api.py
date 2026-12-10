@@ -254,6 +254,15 @@ class BatchBuild(BaseModel):
     parallel: int = Field(default=2, ge=1, le=5)
 
 
+class NoveltyItem(BaseModel):
+    kind: str = Field(pattern="^(site|channel)$")
+    id: int
+
+
+class NoveltyAct(BaseModel):
+    items: list[NoveltyItem] = Field(default_factory=list, max_length=5000)
+
+
 class CatalogAdd(BaseModel):
     ids: list[int] = Field(default_factory=list, max_length=5000)
 
@@ -405,6 +414,19 @@ def kit_router(services, require):
         pack["running"] = False
         pack["file"] = _pack_file_info(kit, cfg, request, pack)
         return pack
+
+    @router.get("/novelties")
+    def novelties():
+        items = store.novelties()
+        return {"items": items, "count": len(items)}
+
+    @router.post("/novelties/add")
+    def novelties_add(body: NoveltyAct):
+        return {"added": store.add_novelties([i.model_dump() for i in body.items])}
+
+    @router.post("/novelties/dismiss")
+    def novelties_dismiss(body: NoveltyAct):
+        return {"dismissed": store.dismiss_novelties([i.model_dump() for i in body.items])}
 
     @router.get("/shifts")
     def shifts_overview():

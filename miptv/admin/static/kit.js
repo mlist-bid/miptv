@@ -186,6 +186,8 @@ function legend() {
 async function packsListView() {
   let data = await api('/kit/packs');
   await loadUsed();
+  let noveltyCount = 0;
+  try { noveltyCount = (await api('/kit/novelties')).count; } catch { /* без счётчика */ }
   let opts = await api('/kit/options');
   const holder = el('div', {className: 'stack'});
   const modalHost = el('div', {className: 'stack'});
@@ -671,6 +673,8 @@ async function packsListView() {
             tell('Расписание сохранено у наборов: ' + r.changed);
             data = await api('/kit/packs'); paint();
           }))]},
+      {title: 'Новинки телеканалов', note: 'Что появилось после сканирования сайтов: дата, страна, источник', items: [
+        link('Новинки' + (noveltyCount ? ' (' + noveltyCount + ')' : ''), '#epg/kit/novelties', 'Список новых каналов: откуда, в каком наборе и источнике. Открыть канал, добавить в набор, убрать из новинок.', noveltyCount ? 'go' : '')]},
       {title: 'Сдвиг времени', note: 'Где стоит смещение, летнее/зимнее время, справка', items: [
         btn('Сдвиги и летнее время', 'Список наборов и источников со сдвигом, авто-сдвиг по зоне источника (сам учитывает переход на летнее/зимнее время) и справка, какие страны переходят.', openShifts)]},
       {title: 'Ошибки', note: 'Красное = что-то не скачалось; жёлтое = известная проблема', items: [
@@ -775,7 +779,7 @@ function howItWorks(open) {
 }
 
 // ---------- страница одного набора (#epg/kit/<id>[/<tab>]) ----------
-async function packDetailView(packId, initialTab = 'guide') {
+async function packDetailView(packId, initialTab = 'guide', extra = []) {
   let pack = await api('/kit/packs/' + packId);
   let tab = initialTab || 'guide';
   const body = el('div', {className: 'stack'});
@@ -1280,7 +1284,9 @@ async function packDetailView(packId, initialTab = 'guide') {
     };
 
     let sourceId = 0;          // 0 = все источники
-    let channelId = allChannels[0].id;
+    let channelId = (allChannels.find(c => c.enabled) || allChannels[0]).id;
+    if (extra[0] === 'channel' && allChannels.some(c => String(c.id) === extra[1] && c.enabled)) channelId = Number(extra[1]);
+    let onlyNew = false;
     let day = todayIn();
     let category = '';
     let filter = '';
@@ -1289,9 +1295,16 @@ async function packDetailView(packId, initialTab = 'guide') {
 
     const sources = pack.sources || [];
     const sourceSel = el('select', {className: 'kit-w100'},
-      el('option', {value: '0'}, 'Все источники (' + allChannels.length + ')'),
+      el('option', {value: '0'}, 'Все источники (' + allChannels.filter(c => c.enabled).length + ')'),
       sources.map(sr => el('option', {value: String(sr.id)}, sr.name)));
     const filterInput = el('input', {placeholder: 'Фильтр по названию', className: 'kit-w100'});
+    const newBtn = el('button', {type: 'button', className: 'badge', title: 'Показать только новые каналы (NEW)', onclick: () => { onlyNew = !onlyNew; paintNewBtn(); paintChannels(); }});
+    const paintNewBtn = () => {
+      const n = allChannels.filter(c => c.enabled && c.is_new).length;
+      newBtn.textContent = (onlyNew ? '✓ Только новые' : 'Посмотреть новые') + ' (' + n + ')';
+      newBtn.className = 'badge' + (onlyNew ? ' success' : '');
+      newBtn.hidden = !n && !onlyNew;
+    };
     const channelBox = el('div', {className: 'kit-pane kit-chlist'});
     const daySel = el('select', {});
     const catSel = el('select', {});
@@ -1309,7 +1322,7 @@ async function packDetailView(packId, initialTab = 'guide') {
 
     function visibleChannels() {
       const q = filter.trim().toLowerCase();
-      return allChannels.filter(c => (!sourceId || c.source_id === sourceId) && (!q || (c.name || '').toLowerCase().includes(q) || (c.slug || '').toLowerCase().includes(q)));
+      return allChannels.filter(c => c.enabled && (!onlyNew || c.is_new) && (!sourceId || c.source_id === sourceId) && (!q || (c.name || '').toLowerCase().includes(q) || (c.slug || '').toLowerCase().includes(q)));
     }
 
     function paintChannels() {
@@ -1329,6 +1342,7 @@ async function packDetailView(packId, initialTab = 'guide') {
     async function reloadChannels() {
       const fresh = await api('/kit/packs/' + packId + '/channels');
       allChannels.splice(0, allChannels.length, ...(fresh.channels || []));
+      paintNewBtn();
       paintChannels();
       await loadDay();
     }
@@ -1406,6 +1420,7 @@ async function packDetailView(packId, initialTab = 'guide') {
 
     sourceSel.addEventListener('change', () => { sourceId = Number(sourceSel.value); const l = visibleChannels(); if (l.length && !l.some(c => c.id === channelId)) { channelId = l[0].id; loadDay(); } paintChannels(); });
     filterInput.addEventListener('input', () => { filter = filterInput.value; paintChannels(); });
+    paintNewBtn();
     daySel.addEventListener('change', () => { day = daySel.value; selected = -1; loadDay(); });
     catSel.addEventListener('change', () => { category = catSel.value; selected = -1; paintProgrammes(); });
     const shift = n => { day = addDays(day, n); fillDays(); if (![...daySel.options].some(o => o.value === day)) { day = daySel.options[daySel.options.length - 1].value; } daySel.value = day; selected = -1; loadDay(); };
@@ -1413,7 +1428,7 @@ async function packDetailView(packId, initialTab = 'guide') {
     fillDays();
     body.replaceChildren(card(
       el('div', {className: 'kit-layout'},
-        el('div', {className: 'stack'}, sourceSel, filterInput, channelBox),
+        el('div', {className: 'stack'}, sourceSel, filterInput, newBtn, channelBox),
         el('div', {className: 'stack'},
           bar(action('◀', () => shift(-1)), daySel, action('▶', () => shift(1)), catSel),
           bar(
@@ -1464,8 +1479,15 @@ async function packDetailView(packId, initialTab = 'guide') {
     );
   }
 
+  async function openLinkedCatalog() {
+    if (extra[0] !== 'catalog' || !extra[1]) return;
+    const src = (pack.sources || []).find(x => String(x.id) === extra[1]);
+    extra = [];
+    if (src) { await openCatalog(src); setTimeout(() => catalogHost.scrollIntoView({block: 'start', behavior: 'smooth'}), 50); }
+  }
+
   async function paintTab() {
-    if (tab === 'sources') await renderSources();
+    if (tab === 'sources') { await renderSources(); await openLinkedCatalog(); }
     else if (tab === 'channels') await renderChannels();
     else if (tab === 'guide') await renderGuide();
     else if (tab === 'runs') await renderRuns();
@@ -1594,8 +1616,60 @@ export function kitView(page) {
   const packId = parts[2] ? Number(parts[2]) : null;
   if (parts[2] === 'scripts') return scriptsView();
   if (parts[2] === 'errors') return errorsView();
-  if (packId) return packDetailView(packId, parts[3] || 'guide');
+  if (parts[2] === 'novelties') return noveltiesView();
+  if (packId) return packDetailView(packId, parts[3] || 'guide', parts.slice(4));
   return packsListView();
+}
+
+
+async function noveltiesView() {
+  let d = await api('/kit/novelties');
+  const holder = el('div', {className: 'stack'});
+  const picked = new Set();
+  let packFilter = '';
+  let q = '';
+  const when = ts => ts ? new Date(ts * 1000).toLocaleString('ru-RU', {day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'}) : '—';
+  const reload = async () => { d = await api('/kit/novelties'); paint(); };
+  const visible = () => d.items.filter(i => (!packFilter || String(i.pack_id) === packFilter) && (!q || (i.name + ' ' + i.source + ' ' + i.pack + ' ' + (i.group || '')).toLowerCase().includes(q)));
+  const pick = list => list.filter(i => picked.has(i.key)).map(i => ({kind: i.kind, id: i.id}));
+  async function act(path, items, text) {
+    if (!items.length) { tell('Сначала отметьте каналы галочками', true); return; }
+    const r = await api('/kit/novelties/' + path, 'POST', {items});
+    tell(text + ': ' + (r.added ?? r.dismissed)); picked.clear(); await reload();
+  }
+  function paint() {
+    const list = visible();
+    const packs = [...new Map(d.items.map(i => [i.pack_id, i.pack])).entries()];
+    const sel = el('select', {'aria-label': 'Набор'}, el('option', {value: ''}, 'Все наборы (' + d.items.length + ')'), packs.map(([id, t]) => el('option', {value: String(id), selected: String(id) === packFilter}, t)));
+    sel.onchange = () => { packFilter = sel.value; paint(); };
+    const search = el('input', {type: 'search', value: q, placeholder: 'Поиск по каналу, источнику, стране', 'aria-label': 'Поиск', oninput: e => { q = e.target.value.toLowerCase(); clearTimeout(search.t); search.t = setTimeout(paint, 250); }});
+    const all = el('input', {type: 'checkbox', checked: list.length > 0 && list.every(i => picked.has(i.key)), 'aria-label': 'Отметить все', onchange: e => { list.forEach(i => e.target.checked ? picked.add(i.key) : picked.delete(i.key)); paint(); }});
+    const rows = list.map(i => el('tr', {},
+      el('td', {}, el('input', {type: 'checkbox', checked: picked.has(i.key), 'aria-label': 'Отметить', onchange: e => { e.target.checked ? picked.add(i.key) : picked.delete(i.key); }})),
+      el('td', {}, when(i.at)),
+      el('td', {}, el('a', {href: '#epg/kit/' + i.pack_id + '/guide'}, i.pack), i.group ? el('small', {className: 'muted'}, ' · ' + i.group) : null),
+      el('td', {}, i.source),
+      el('td', {}, el('b', {}, i.name), i.region ? el('small', {className: 'muted'}, ' · регион ' + i.region) : null),
+      el('td', {}, i.in_pack ? el('span', {className: 'badge success'}, i.enabled ? 'в наборе, в телепрограмме' : 'в наборе, выключен') : el('span', {className: 'badge warn'}, 'ещё не добавлен')),
+      el('td', {}, el('div', {className: 'es-acts'},
+        i.channel_id ? el('a', {href: '#epg/kit/' + i.pack_id + '/guide/channel/' + i.channel_id, className: 'button', title: 'Открыть канал и его программу'}, 'Открыть канал')
+          : el('a', {href: '#epg/kit/' + i.pack_id + '/sources/catalog/' + i.source_id, className: 'button', title: 'Открыть список каналов этого источника'}, 'Открыть источник'),
+        (!i.in_pack || !i.enabled) ? action('Добавить в набор', () => act('add', [{kind: i.kind, id: i.id}], 'Добавлено'), true) : null,
+        action('Убрать из новинок', () => act('dismiss', [{kind: i.kind, id: i.id}], 'Убрано из новинок'))))));
+    holder.replaceChildren(
+      card(bar(sel, search),
+        bar(el('span', {className: 'muted'}, 'Отмечено: ' + picked.size + ' · показано ' + list.length + ' из ' + d.items.length),
+          action('Добавить отмеченные в набор', () => act('add', pick(list), 'Добавлено'), true),
+          action('Убрать отмеченные из новинок', () => act('dismiss', pick(list), 'Убрано из новинок')),
+          action('Обновить список', reload))),
+      list.length ? card(el('div', {className: 'es-wrap'}, el('table', {className: 'es-table'},
+        el('thead', {}, el('tr', {}, el('th', {}, all), ...['Найден', 'Страна / набор', 'Источник', 'Канал', 'Состояние', 'Действия'].map(h => el('th', {}, h)))),
+        el('tbody', {}, rows)))) : card(el('p', {className: 'empty'}, 'Новинок нет. Они появляются после «Новые каналы» (сканирование сайтов) и пропадают, когда вы нажимаете «Убрать из новинок».')));
+  }
+  paint();
+  return {node: el('div', {className: 'stack'}, heading('Новинки телеканалов', el('a', {href: '#epg/kit', className: 'button'}, '← К наборам')),
+    muted('Каналы, которые появились на сайтах-источниках после сканирования. Канал остаётся в этом списке, пока вы сами не нажмёте «Убрать из новинок» — после этого он живёт среди обычных каналов набора.'),
+    holder)};
 }
 
 

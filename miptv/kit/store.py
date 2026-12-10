@@ -198,6 +198,8 @@ MIGRATIONS = (
     ALTER TABLE sources ADD COLUMN time_shift REAL NOT NULL DEFAULT 0""",
     # 12: 1.168 — «зона источника»: сдвиг считается сам по зоне и сам меняется при переходе на летнее/зимнее время
     """ALTER TABLE packs ADD COLUMN shift_zone TEXT NOT NULL DEFAULT ''""",
+    # 13: 1.169 — когда канал стал «новинкой» (список «Новинки телеканалов»)
+    "ALTER TABLE channels ADD COLUMN new_at REAL NOT NULL DEFAULT 0;",
 )
 
 
@@ -830,6 +832,8 @@ class KitStore:
             updates["enabled"] = int(bool(fields["enabled"]))
         if "is_new" in fields and fields["is_new"] is not None:
             updates["is_new"] = int(bool(fields["is_new"]))
+            if updates["is_new"]:
+                updates["new_at"] = time()
         if "category" in fields and fields["category"] is not None:
             updates["category"] = str(fields["category"]).strip()
         if "icon_url" in fields and fields["icon_url"] is not None:
@@ -966,6 +970,69 @@ class KitStore:
             r["added"] = r["channel_id"] is not None
         return rows
 
+    # ---------- «Новинки телеканалов»: что появилось после сканирования сайтов ----------
+    def novelties(self) -> list[dict]:
+        """Новые каналы: найденные при скане сайта (ещё не добавлены или добавлены) и каналы с меткой NEW. Свежие сверху."""
+        out = []
+        for r in self.all(
+            """SELECT k.id, k.number, k.name, k.region, k.first_seen, k.is_renamed, k.prev_name, s.id AS source_id, s.name AS source,
+                      p.id AS pack_id, p.title AS pack, p.group_name AS grp,
+                      (SELECT c.id FROM channels c WHERE c.source_id=k.source_id AND c.source_number=k.number LIMIT 1) AS channel_id,
+                      (SELECT c.enabled FROM channels c WHERE c.source_id=k.source_id AND c.source_number=k.number LIMIT 1) AS ch_enabled
+               FROM catalog k JOIN sources s ON s.id=k.source_id JOIN packs p ON p.id=s.pack_id WHERE k.is_new=1"""):
+            out.append({"key": f"site:{r['id']}", "kind": "site", "id": r["id"], "name": r["name"], "region": r["region"], "number": r["number"],
+                        "at": r["first_seen"], "pack_id": r["pack_id"], "pack": r["pack"], "group": r["grp"], "source_id": r["source_id"],
+                        "source": r["source"], "channel_id": r["channel_id"], "in_pack": r["channel_id"] is not None,
+                        "enabled": bool(r["ch_enabled"]) if r["channel_id"] is not None else False})
+        for r in self.all(
+            """SELECT c.id, c.name, c.region, c.source_number, c.new_at, c.enabled, s.id AS source_id, s.name AS source,
+                      p.id AS pack_id, p.title AS pack, p.group_name AS grp
+               FROM channels c JOIN sources s ON s.id=c.source_id JOIN packs p ON p.id=c.pack_id
+               WHERE c.is_new=1 AND NOT EXISTS (SELECT 1 FROM catalog k WHERE k.source_id=c.source_id AND k.number=c.source_number AND k.is_new=1)"""):
+            out.append({"key": f"channel:{r['id']}", "kind": "channel", "id": r["id"], "name": r["name"], "region": r["region"], "number": r["source_number"],
+                        "at": r["new_at"] or 0, "pack_id": r["pack_id"], "pack": r["pack"], "group": r["grp"], "source_id": r["source_id"],
+                        "source": r["source"], "channel_id": r["id"], "in_pack": True, "enabled": bool(r["enabled"])})
+        out.sort(key=lambda x: (-(x["at"] or 0), x["pack"], x["name"].casefold()))
+        return out
+
+    def add_novelties(self, items: list[dict]) -> int:
+        """Добавить новинки в набор (включить в телепрограмму). Метка новинки остаётся, пока её не уберут вручную."""
+        done = 0
+        now = time()
+        for it in items:
+            if it.get("kind") == "site":
+                k = self.one("SELECT * FROM catalog WHERE id=?", (int(it["id"]),))
+                if not k:
+                    continue
+                ch = self.one("SELECT id FROM channels WHERE source_id=? AND source_number=?", (k["source_id"], k["number"]))
+                if ch is None:
+                    self.add_catalog_channels(k["source_id"], [k["id"]])
+                    ch = self.one("SELECT id FROM channels WHERE source_id=? AND source_number=?", (k["source_id"], k["number"]))
+                if ch:
+                    with self.write() as db:
+                        db.execute("UPDATE channels SET enabled=1, is_new=1, new_at=? WHERE id=?", (now, ch["id"]))
+                        db.execute("UPDATE catalog SET is_new=0 WHERE id=?", (k["id"],))
+                    done += 1
+            elif it.get("kind") == "channel":
+                with self.write() as db:
+                    done += db.execute("UPDATE channels SET enabled=1 WHERE id=?", (int(it["id"]),)).rowcount
+        return done
+
+    def dismiss_novelties(self, items: list[dict]) -> int:
+        """«Убрать из новинок»: канал остаётся в списке обычных."""
+        done = 0
+        for it in items:
+            with self.write() as db:
+                if it.get("kind") == "site":
+                    k = db.execute("SELECT * FROM catalog WHERE id=?", (int(it["id"]),)).fetchone()
+                    if k:
+                        db.execute("UPDATE catalog SET is_new=0 WHERE id=?", (k["id"],))
+                        db.execute("UPDATE channels SET is_new=0 WHERE source_id=? AND source_number=?", (k["source_id"], k["number"]))
+                        done += 1
+                elif it.get("kind") == "channel":
+                    done += db.execute("UPDATE channels SET is_new=0 WHERE id=?", (int(it["id"]),)).rowcount
+        return done
+
     def clear_catalog_new(self, source_id: int):
         with self.write() as db:
             db.execute("UPDATE catalog SET is_new=0, is_renamed=0 WHERE source_id=?", (source_id,))
@@ -996,6 +1063,8 @@ class KitStore:
                                      region=k["region"], icon_url=k["icon_url"], enabled=True)
             added.append(ch)
             with self.write() as db:
+                if k["is_new"]:      # найден при скане как новый — канал в наборе получает метку NEW (видно в «Новинках» и в телепрограмме)
+                    db.execute("UPDATE channels SET is_new=1, new_at=? WHERE id=?", (time(), ch["id"]))
                 db.execute("UPDATE catalog SET is_new=0 WHERE id=?", (k["id"],))
         return added
 
