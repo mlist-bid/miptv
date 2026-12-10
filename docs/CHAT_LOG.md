@@ -320,3 +320,6 @@
 
 ## 1.169 (10.12)
 - Баг digisport.ro: `dsl.MONTHS` знал только ru/uk/it/en → `Parse(..., "ro")` падал, `_parse_schedule_page` молча ставил всем дням базовую дату → 7 дней склеивались. Добавлены `_MONTH_NAMES` (27 языков) + `_fold` (без диакритики); при >1 дне и неразобранной дате день пропускается, если не разобран ни один — `DslError`. Новинки: `store.novelties/add_novelties/dismiss_novelties`, миграция 13 `channels.new_at`, API `/kit/novelties[/add|/dismiss]`, UI `noveltiesView` (#epg/kit/novelties), плитка, фильтр «Посмотреть новые», скрытие выключенных в «Телепрограмме», deep-link `#epg/kit/<id>/guide/channel/<cid>` и `/sources/catalog/<sid>`. Тесты tests/test_v1169.py.
+
+## 1.169.1 (10.12)
+- Стоп XMLTV: `_collect_xmltv_source(control)` — `fetch_bytes` идёт через `_interruptible`, `control.check()` каждые 200 элементов iterparse и между каналами записи, `sleep(0.002)` для GIL, фильтр окна KEEP_* до накопления, `xml_progress`, стадии («скачивание/разбор/запись»). При cancel `collect_pack` не пересобирает XML. Новинки: типы new/renamed/idchange, миграция 14 (`catalog.id_changed/prev_number/changed_at`), обнаружение смены ID в `save_catalog`, действия «Взять новое имя»/«Привязать к новому ID». Тесты в test_v1169.py.

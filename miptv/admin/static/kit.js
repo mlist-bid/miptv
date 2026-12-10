@@ -673,7 +673,7 @@ async function packsListView() {
             tell('Расписание сохранено у наборов: ' + r.changed);
             data = await api('/kit/packs'); paint();
           }))]},
-      {title: 'Новинки телеканалов', note: 'Что появилось после сканирования сайтов: дата, страна, источник', items: [
+      {title: 'Новинки телеканалов', note: 'Новые, переименованные и сменившие ID каналы после сканирования сайтов', items: [
         link('Новинки' + (noveltyCount ? ' (' + noveltyCount + ')' : ''), '#epg/kit/novelties', 'Список новых каналов: откуда, в каком наборе и источнике. Открыть канал, добавить в набор, убрать из новинок.', noveltyCount ? 'go' : '')]},
       {title: 'Сдвиг времени', note: 'Где стоит смещение, летнее/зимнее время, справка', items: [
         btn('Сдвиги и летнее время', 'Список наборов и источников со сдвигом, авто-сдвиг по зоне источника (сам учитывает переход на летнее/зимнее время) и справка, какие страны переходят.', openShifts)]},
@@ -1627,11 +1627,14 @@ async function noveltiesView() {
   const holder = el('div', {className: 'stack'});
   const picked = new Set();
   let packFilter = '';
+  let typeFilter = '';
   let q = '';
+  const TYPES = {new: ['Новые', 'badge success', 'Новый'], renamed: ['Переименованные', 'badge warn', 'Переименован'], idchange: ['Сменили ID', 'badge danger', 'Сменился ID']};
   const when = ts => ts ? new Date(ts * 1000).toLocaleString('ru-RU', {day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'}) : '—';
   const reload = async () => { d = await api('/kit/novelties'); paint(); };
-  const visible = () => d.items.filter(i => (!packFilter || String(i.pack_id) === packFilter) && (!q || (i.name + ' ' + i.source + ' ' + i.pack + ' ' + (i.group || '')).toLowerCase().includes(q)));
-  const pick = list => list.filter(i => picked.has(i.key)).map(i => ({kind: i.kind, id: i.id}));
+  const visible = () => d.items.filter(i => (!typeFilter || i.type === typeFilter) && (!packFilter || String(i.pack_id) === packFilter) && (!q || (i.name + ' ' + i.source + ' ' + i.pack + ' ' + (i.group || '')).toLowerCase().includes(q)));
+  const pick = list => list.filter(i => picked.has(i.key)).map(i => ({kind: i.kind, id: i.id, type: i.type}));
+  const item = i => ({kind: i.kind, id: i.id, type: i.type});
   async function act(path, items, text) {
     if (!items.length) { tell('Сначала отметьте каналы галочками', true); return; }
     const r = await api('/kit/novelties/' + path, 'POST', {items});
@@ -1649,26 +1652,33 @@ async function noveltiesView() {
       el('td', {}, when(i.at)),
       el('td', {}, el('a', {href: '#epg/kit/' + i.pack_id + '/guide'}, i.pack), i.group ? el('small', {className: 'muted'}, ' · ' + i.group) : null),
       el('td', {}, i.source),
-      el('td', {}, el('b', {}, i.name), i.region ? el('small', {className: 'muted'}, ' · регион ' + i.region) : null),
+      el('td', {}, el('span', {className: TYPES[i.type][1]}, TYPES[i.type][2]), ' ', el('b', {}, i.name),
+        i.type === 'renamed' ? el('div', {className: 'muted'}, 'было: ' + i.prev_name) : null,
+        i.type === 'idchange' ? el('div', {className: 'muted'}, 'ID на сайте: ' + i.prev_number + ' → ' + i.number) : null,
+        i.region ? el('small', {className: 'muted'}, ' · регион ' + i.region) : null),
       el('td', {}, i.in_pack ? el('span', {className: 'badge success'}, i.enabled ? 'в наборе, в телепрограмме' : 'в наборе, выключен') : el('span', {className: 'badge warn'}, 'ещё не добавлен')),
       el('td', {}, el('div', {className: 'es-acts'},
         i.channel_id ? el('a', {href: '#epg/kit/' + i.pack_id + '/guide/channel/' + i.channel_id, className: 'button', title: 'Открыть канал и его программу'}, 'Открыть канал')
           : el('a', {href: '#epg/kit/' + i.pack_id + '/sources/catalog/' + i.source_id, className: 'button', title: 'Открыть список каналов этого источника'}, 'Открыть источник'),
-        (!i.in_pack || !i.enabled) ? action('Добавить в набор', () => act('add', [{kind: i.kind, id: i.id}], 'Добавлено'), true) : null,
-        action('Убрать из новинок', () => act('dismiss', [{kind: i.kind, id: i.id}], 'Убрано из новинок'))))));
+        (i.type !== 'new' ? i.in_pack : (!i.in_pack || !i.enabled)) ? action(i.type === 'renamed' ? 'Взять новое имя' : i.type === 'idchange' ? 'Привязать к новому ID' : 'Добавить в набор', () => act('add', [item(i)], i.type === 'new' ? 'Добавлено' : 'Применено'), true) : null,
+        action('Убрать из списка', () => act('dismiss', [item(i)], 'Убрано из списка'))))));
     holder.replaceChildren(
-      card(bar(sel, search),
+      card(bar(...Object.entries({'': 'Всё'}).concat(Object.entries(TYPES).map(([k, v]) => [k, v[0]])).map(([k, label]) => {
+          const n = k ? d.items.filter(i => i.type === k).length : d.items.length;
+          return el('button', {type: 'button', className: 'badge' + (typeFilter === k ? ' success' : ''), onclick: () => { typeFilter = k; paint(); }}, label + ' (' + n + ')');
+        })),
+        bar(sel, search),
         bar(el('span', {className: 'muted'}, 'Отмечено: ' + picked.size + ' · показано ' + list.length + ' из ' + d.items.length),
           action('Добавить отмеченные в набор', () => act('add', pick(list), 'Добавлено'), true),
-          action('Убрать отмеченные из новинок', () => act('dismiss', pick(list), 'Убрано из новинок')),
+          action('Убрать отмеченные из списка', () => act('dismiss', pick(list), 'Убрано из списка')),
           action('Обновить список', reload))),
       list.length ? card(el('div', {className: 'es-wrap'}, el('table', {className: 'es-table'},
         el('thead', {}, el('tr', {}, el('th', {}, all), ...['Найден', 'Страна / набор', 'Источник', 'Канал', 'Состояние', 'Действия'].map(h => el('th', {}, h)))),
-        el('tbody', {}, rows)))) : card(el('p', {className: 'empty'}, 'Новинок нет. Они появляются после «Новые каналы» (сканирование сайтов) и пропадают, когда вы нажимаете «Убрать из новинок».')));
+        el('tbody', {}, rows)))) : card(el('p', {className: 'empty'}, 'Изменений нет. Они появляются после «Новые каналы» (сканирование сайтов) и пропадают, когда вы нажимаете «Убрать из списка».')));
   }
   paint();
-  return {node: el('div', {className: 'stack'}, heading('Новинки телеканалов', el('a', {href: '#epg/kit', className: 'button'}, '← К наборам')),
-    muted('Каналы, которые появились на сайтах-источниках после сканирования. Канал остаётся в этом списке, пока вы сами не нажмёте «Убрать из новинок» — после этого он живёт среди обычных каналов набора.'),
+  return {node: el('div', {className: 'stack'}, heading('Новинки и изменения телеканалов', el('a', {href: '#epg/kit', className: 'button'}, '← К наборам')),
+    muted('Что изменилось на сайтах-источниках после сканирования: новые каналы, переименованные и сменившие ID. Запись остаётся здесь, пока вы сами не нажмёте «Убрать из списка».'),
     holder)};
 }
 

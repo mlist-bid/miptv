@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 from xml.etree import ElementTree as ET
 
 from .dsl import DslError, HttpxFetcher, KitScriptRunner, UnsupportedProviderError, clean_text, fix_unicode_escapes, is_chromium_provider
-from .store import KitStore, resolve_zone
+from .store import KEEP_FUTURE_DAYS, KEEP_PAST_DAYS, KitStore, resolve_zone
 from .xmltv import write_pack_xmltv
 
 try:
@@ -52,6 +52,7 @@ class BuildControl:
         self.last_response = monotonic()
         self.active: dict[int, tuple[str, float]] = {}
         self.stage = ""
+        self.xml_progress = 0.0   # доля обработанного файла XMLTV (0..1), чтобы не висеть на нуле
 
     # --- остановка ---
     def stop(self):
@@ -106,8 +107,10 @@ class BuildControl:
             now = monotonic()
             finished = self.channels_done + self.channels_failed
             frac = (finished / self.channels_total) if self.channels_total else 0.0
+            if self.xml_progress and not self.channels_total:
+                frac = self.xml_progress
             percent = round((self.source_idx + frac) / self.source_total * 100)
-            if self.stage:
+            if self.stage and self.stage == "файл XMLTV":
                 percent = max(percent, 97)
             waiting = max((now - t0 for _, t0 in self.active.values()), default=0.0)
             idle = now - self.last_response
@@ -297,7 +300,10 @@ class PoliteFetcher:
         transient_attempt = 0
         for attempt in range(self.retries + 1 + len(TRANSIENT_DELAYS)):
             self._pace()
-            try:
+            if self.control is not None:
+                self.control.request_start(url)
+
+            def download():
                 if callable(self.inner) and not hasattr(self.inner, "fetch"):
                     res = self.inner(url, method="GET", headers={}, data=None, timeout=timeout, charset="")
                     return res if isinstance(res, bytes) else res.encode("utf-8")
@@ -309,7 +315,15 @@ class PoliteFetcher:
                     resp = client.get(url, timeout=timeout)
                     resp.raise_for_status()
                     return resp.content
+            try:
+                data = self._interruptible(download)   # «Стоп» обрывает даже скачивание огромного файла
+                if self.control is not None:
+                    self.control.request_done(len(data))
+                    self.control.check()
+                return data
             except Exception as exc:  # noqa: BLE001
+                if self.control is not None:
+                    self.control.request_done(0)
                 last_exc = exc
                 if self._backoff(exc, transient_attempt):
                     transient_attempt += 1
@@ -341,7 +355,7 @@ def _parse_xmltv_ts(raw: str, tz_name: str = "") -> float | None:
     return datetime(int(y), int(mo), int(d), int(h), int(mi), int(s), tzinfo=tz).timestamp()
 
 
-def _collect_xmltv_source(store: KitStore, pack: dict, source: dict, fetcher: PoliteFetcher, now: float) -> tuple[int, int, list[dict]]:
+def _collect_xmltv_source(store: KitStore, pack: dict, source: dict, fetcher: PoliteFetcher, now: float, control: "BuildControl | None" = None) -> tuple[int, int, list[dict]]:
     """Источник XMLTV. Настройки config: url; tz — пояс для времён без смещения;
     fill_existing — не создавать каналы, а наполнить передачами уже существующие каналы набора (по source_number),
     нужно, чтобы заменить сломанный скриптовый источник готовым файлом."""
@@ -354,8 +368,16 @@ def _collect_xmltv_source(store: KitStore, pack: dict, source: dict, fetcher: Po
     if fill_existing and not store.one("SELECT id FROM channels WHERE pack_id=? LIMIT 1", (pack["id"],)):
         fill_existing = False  # наполнять нечего (в наборе нет каналов) — создаём каналы из файла
     only = cfg.get("only") if isinstance(cfg.get("only"), dict) else None  # {id канала в XMLTV: название у нас}: берём только их
+    if control is not None:
+        control.stage = "скачивание XMLTV"
     raw = fetcher.fetch_bytes(url, timeout=max(DEFAULT_TIMEOUT, 180))
-    stream = io.BytesIO(raw)
+    if control is not None:
+        control.check()
+        control.stage = "разбор XMLTV"
+    win_start = now - KEEP_PAST_DAYS * 86400
+    win_end = now + KEEP_FUTURE_DAYS * 86400
+    raw_pos = io.BytesIO(raw)
+    stream = raw_pos
     if url.lower().endswith(".gz") or raw[:2] == b"\x1f\x8b":
         stream = gzip.GzipFile(fileobj=stream)
 
@@ -366,7 +388,17 @@ def _collect_xmltv_source(store: KitStore, pack: dict, source: dict, fetcher: Po
     ch_map: dict[str, dict] = {}
     by_channel: dict[int, list[dict]] = {}
     pos = 0
+    seen = 0
     for _event, el in ET.iterparse(stream, events=("end",)):
+        seen += 1
+        if control is not None and seen % 200 == 0:
+            control.check()                       # «Стоп» срабатывает в пределах долей секунды
+            try:
+                control.xml_progress = min(0.95, raw_pos.tell() / max(1, len(raw)))
+            except Exception:  # noqa: BLE001
+                pass
+        if seen % 2000 == 0:
+            sleep(0.002)                          # не занимать процессор целиком: панель остаётся живой
         tag = el.tag
         if tag == "channel":
             cid = (el.attrib.get("id") or "").strip()
@@ -392,7 +424,7 @@ def _collect_xmltv_source(store: KitStore, pack: dict, source: dict, fetcher: Po
                 start_ts = _parse_xmltv_ts(el.attrib.get("start", ""), tz_name)
                 stop_ts = _parse_xmltv_ts(el.attrib.get("stop", ""), tz_name)
                 title = (el.findtext("title") or "").strip()
-                if start_ts is not None and title:
+                if start_ts is not None and title and start_ts <= win_end and (stop_ts or start_ts) >= win_start:   # вне окна всё равно отбросится — не копим в памяти
                     if stop_ts is None or stop_ts <= start_ts:
                         stop_ts = start_ts + 3600
                     icon_el = el.find("icon")
@@ -412,9 +444,20 @@ def _collect_xmltv_source(store: KitStore, pack: dict, source: dict, fetcher: Po
                     })
             el.clear()
 
+    del raw
     total_progs = 0
-    for ch_id, items in by_channel.items():
+    if control is not None:
+        control.stage = "запись в базу"
+        with control.lock:
+            control.channels_total = len(by_channel)
+    for i, (ch_id, items) in enumerate(by_channel.items()):
+        if control is not None:
+            control.check()
         total_progs += store.replace_channel_programmes(ch_id, items, now=now)
+        if control is not None:
+            control.channel_finished(True)
+        if i % 20 == 19:
+            sleep(0.002)
     return len(ch_map), total_progs, []
 
 
@@ -469,7 +512,7 @@ def collect_source(store: KitStore, pack: dict, source: dict, fetcher=None,
     try:
         if source["kind"] == "xmltv":
             try:
-                channels_done, progs_done, errors = _collect_xmltv_source(store, pack, source, polite, now)
+                channels_done, progs_done, errors = _collect_xmltv_source(store, pack, source, polite, now, control)
                 ok = not errors
             except Exception as exc:  # noqa: BLE001
                 ok = False
@@ -720,7 +763,9 @@ def collect_pack(store: KitStore, pack_id: int, out_dir, fetcher=None,
     _, existing_progs = store.get_pack_programmes(pack_id, now=now)
     xml_path = out_dir / f"{pack['slug']}.xml"
     file_info = None
-    if existing_progs or not xml_path.is_file():
+    if cancelled:
+        pass                                     # после «Стоп» огромный файл не пересобираем — прежний остаётся как был
+    elif existing_progs or not xml_path.is_file():
         try:
             file_info = write_pack_xmltv(store, pack, out_dir, now=now)
         except Exception as exc:  # noqa: BLE001
@@ -732,7 +777,7 @@ def collect_pack(store: KitStore, pack_id: int, out_dir, fetcher=None,
 
     if cancelled:
         all_ok = False
-        all_errors.append({"source": "", "url": "", "error": "Сбор остановлен вручную (кнопка «Стоп»). Собранное до остановки сохранено, файл XMLTV обновлён по тому, что есть."})
+        all_errors.append({"source": "", "url": "", "error": "Сбор остановлен вручную (кнопка «Стоп»). Прежний файл XMLTV оставлен без изменений."})
     else:
         store.update_pack(pack_id, last_build_at=time(), last_build_ok=all_ok)
     store.finish_run(run_id, ok=all_ok, channels=total_channels, programmes=total_progs, errors=all_errors)

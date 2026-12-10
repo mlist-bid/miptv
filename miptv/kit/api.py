@@ -257,6 +257,7 @@ class BatchBuild(BaseModel):
 class NoveltyItem(BaseModel):
     kind: str = Field(pattern="^(site|channel)$")
     id: int
+    type: str = Field(default="new", pattern="^(new|renamed|idchange)$")
 
 
 class NoveltyAct(BaseModel):

@@ -200,6 +200,10 @@ MIGRATIONS = (
     """ALTER TABLE packs ADD COLUMN shift_zone TEXT NOT NULL DEFAULT ''""",
     # 13: 1.169 — когда канал стал «новинкой» (список «Новинки телеканалов»)
     "ALTER TABLE channels ADD COLUMN new_at REAL NOT NULL DEFAULT 0;",
+    # 14: 1.169 — канал на сайте сменил ID (номер), название то же
+    """ALTER TABLE catalog ADD COLUMN id_changed INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE catalog ADD COLUMN prev_number TEXT NOT NULL DEFAULT '';
+    ALTER TABLE catalog ADD COLUMN changed_at REAL""",
 )
 
 
@@ -959,7 +963,22 @@ class KitStore:
                     db.execute(
                         "INSERT INTO catalog(source_id,number,name,region,icon_url,first_seen,last_seen,is_new) VALUES(?,?,?,?,?,?,?,?)",
                         (source_id, number, it.get("name") or number, str(region), it.get("icon_url") or "", now, now, is_new))
-        return {"total": len(items), "new": new_count, "renamed": renamed_count}
+            idc = 0
+            if had_before and new_count:
+                # «новый» канал с тем же названием, что у пропавшего с сайта, — это не новинка, а смена ID на сайте
+                fresh = db.execute("SELECT * FROM catalog WHERE source_id=? AND region=? AND is_new=1 AND first_seen=?", (source_id, str(region), now)).fetchall()
+                gone = db.execute("SELECT * FROM catalog WHERE source_id=? AND region=? AND last_seen<? AND id_changed=0", (source_id, str(region), now)).fetchall()
+                by_name = {}
+                for g in gone:
+                    by_name.setdefault(" ".join((g["name"] or "").casefold().split()), []).append(g)
+                for f in fresh:
+                    cand = by_name.get(" ".join((f["name"] or "").casefold().split()))
+                    if cand:
+                        old = cand.pop(0)
+                        db.execute("UPDATE catalog SET is_new=0, id_changed=1, prev_number=?, changed_at=? WHERE id=?", (old["number"], now, f["id"]))
+                        idc += 1
+                        new_count -= 1
+        return {"total": len(items), "new": new_count, "renamed": renamed_count, "id_changed": idc}
 
     def list_catalog(self, source_id: int) -> list[dict]:
         rows = self.all(
@@ -972,37 +991,65 @@ class KitStore:
 
     # ---------- «Новинки телеканалов»: что появилось после сканирования сайтов ----------
     def novelties(self) -> list[dict]:
-        """Новые каналы: найденные при скане сайта (ещё не добавлены или добавлены) и каналы с меткой NEW. Свежие сверху."""
+        """Все изменения на сайтах: новые каналы (type=new), переименованные (renamed), сменившие ID (idchange). Свежие сверху."""
         out = []
-        for r in self.all(
-            """SELECT k.id, k.number, k.name, k.region, k.first_seen, k.is_renamed, k.prev_name, s.id AS source_id, s.name AS source,
-                      p.id AS pack_id, p.title AS pack, p.group_name AS grp,
+        base = """SELECT k.id, k.number, k.name, k.region, k.first_seen, k.renamed_at, k.changed_at, k.prev_name, k.prev_number,
+                      s.id AS source_id, s.name AS source, p.id AS pack_id, p.title AS pack, p.group_name AS grp,
                       (SELECT c.id FROM channels c WHERE c.source_id=k.source_id AND c.source_number=k.number LIMIT 1) AS channel_id,
-                      (SELECT c.enabled FROM channels c WHERE c.source_id=k.source_id AND c.source_number=k.number LIMIT 1) AS ch_enabled
-               FROM catalog k JOIN sources s ON s.id=k.source_id JOIN packs p ON p.id=s.pack_id WHERE k.is_new=1"""):
-            out.append({"key": f"site:{r['id']}", "kind": "site", "id": r["id"], "name": r["name"], "region": r["region"], "number": r["number"],
-                        "at": r["first_seen"], "pack_id": r["pack_id"], "pack": r["pack"], "group": r["grp"], "source_id": r["source_id"],
-                        "source": r["source"], "channel_id": r["channel_id"], "in_pack": r["channel_id"] is not None,
-                        "enabled": bool(r["ch_enabled"]) if r["channel_id"] is not None else False})
+                      (SELECT c.enabled FROM channels c WHERE c.source_id=k.source_id AND c.source_number=k.number LIMIT 1) AS ch_enabled,
+                      (SELECT c.id FROM channels c WHERE c.source_id=k.source_id AND c.source_number=k.prev_number AND k.prev_number<>'' LIMIT 1) AS old_channel_id
+               FROM catalog k JOIN sources s ON s.id=k.source_id JOIN packs p ON p.id=s.pack_id """
+        def row(r, typ, at, extra=None):
+            d = {"key": f"{typ}:{r['id']}", "kind": "site", "type": typ, "id": r["id"], "name": r["name"], "region": r["region"], "number": r["number"],
+                 "at": at or 0, "pack_id": r["pack_id"], "pack": r["pack"], "group": r["grp"], "source_id": r["source_id"], "source": r["source"],
+                 "channel_id": r["channel_id"], "in_pack": r["channel_id"] is not None,
+                 "enabled": bool(r["ch_enabled"]) if r["channel_id"] is not None else False}
+            if extra:
+                d.update(extra)
+            return d
+        for r in self.all(base + "WHERE k.is_new=1"):
+            out.append(row(r, "new", r["first_seen"]))
+        for r in self.all(base + "WHERE k.is_renamed=1 AND k.is_new=0"):
+            out.append(row(r, "renamed", r["renamed_at"] or r["first_seen"], {"prev_name": r["prev_name"], "channel_id": r["channel_id"]}))
+        for r in self.all(base + "WHERE k.id_changed=1"):
+            out.append(row(r, "idchange", r["changed_at"] or r["first_seen"],
+                           {"prev_number": r["prev_number"], "old_channel_id": r["old_channel_id"], "channel_id": r["old_channel_id"] or r["channel_id"],
+                            "in_pack": (r["old_channel_id"] or r["channel_id"]) is not None}))
         for r in self.all(
             """SELECT c.id, c.name, c.region, c.source_number, c.new_at, c.enabled, s.id AS source_id, s.name AS source,
                       p.id AS pack_id, p.title AS pack, p.group_name AS grp
                FROM channels c JOIN sources s ON s.id=c.source_id JOIN packs p ON p.id=c.pack_id
                WHERE c.is_new=1 AND NOT EXISTS (SELECT 1 FROM catalog k WHERE k.source_id=c.source_id AND k.number=c.source_number AND k.is_new=1)"""):
-            out.append({"key": f"channel:{r['id']}", "kind": "channel", "id": r["id"], "name": r["name"], "region": r["region"], "number": r["source_number"],
+            out.append({"key": f"channel:{r['id']}", "kind": "channel", "type": "new", "id": r["id"], "name": r["name"], "region": r["region"], "number": r["source_number"],
                         "at": r["new_at"] or 0, "pack_id": r["pack_id"], "pack": r["pack"], "group": r["grp"], "source_id": r["source_id"],
                         "source": r["source"], "channel_id": r["id"], "in_pack": True, "enabled": bool(r["enabled"])})
         out.sort(key=lambda x: (-(x["at"] or 0), x["pack"], x["name"].casefold()))
         return out
 
     def add_novelties(self, items: list[dict]) -> int:
-        """Добавить новинки в набор (включить в телепрограмму). Метка новинки остаётся, пока её не уберут вручную."""
+        """Применить: новый → добавить в набор (включить в телепрограмму); переименован → взять новое имя; сменил ID → привязать канал набора к новому ID."""
         done = 0
         now = time()
         for it in items:
+            typ = it.get("type") or "new"
             if it.get("kind") == "site":
                 k = self.one("SELECT * FROM catalog WHERE id=?", (int(it["id"]),))
                 if not k:
+                    continue
+                if typ == "renamed":
+                    with self.write() as db:
+                        db.execute("UPDATE channels SET name=? WHERE source_id=? AND source_number=?", (k["name"], k["source_id"], k["number"]))
+                        db.execute("UPDATE catalog SET is_renamed=0 WHERE id=?", (k["id"],))
+                    done += 1
+                    continue
+                if typ == "idchange":
+                    with self.write() as db:
+                        old = db.execute("SELECT id FROM channels WHERE source_id=? AND source_number=?", (k["source_id"], k["prev_number"])).fetchone()
+                        taken = db.execute("SELECT id FROM channels WHERE source_id=? AND source_number=?", (k["source_id"], k["number"])).fetchone()
+                        if old and not taken:
+                            db.execute("UPDATE channels SET source_number=? WHERE id=?", (k["number"], old["id"]))
+                        db.execute("UPDATE catalog SET id_changed=0 WHERE id=?", (k["id"],))
+                    done += 1
                     continue
                 ch = self.one("SELECT id FROM channels WHERE source_id=? AND source_number=?", (k["source_id"], k["number"]))
                 if ch is None:
@@ -1019,16 +1066,23 @@ class KitStore:
         return done
 
     def dismiss_novelties(self, items: list[dict]) -> int:
-        """«Убрать из новинок»: канал остаётся в списке обычных."""
+        """«Убрать из списка»: канал остаётся среди обычных, ничего не меняется."""
         done = 0
         for it in items:
+            typ = it.get("type") or "new"
             with self.write() as db:
                 if it.get("kind") == "site":
                     k = db.execute("SELECT * FROM catalog WHERE id=?", (int(it["id"]),)).fetchone()
-                    if k:
+                    if not k:
+                        continue
+                    if typ == "renamed":
+                        db.execute("UPDATE catalog SET is_renamed=0 WHERE id=?", (k["id"],))
+                    elif typ == "idchange":
+                        db.execute("UPDATE catalog SET id_changed=0 WHERE id=?", (k["id"],))
+                    else:
                         db.execute("UPDATE catalog SET is_new=0 WHERE id=?", (k["id"],))
                         db.execute("UPDATE channels SET is_new=0 WHERE source_id=? AND source_number=?", (k["source_id"], k["number"]))
-                        done += 1
+                    done += 1
                 elif it.get("kind") == "channel":
                     done += db.execute("UPDATE channels SET is_new=0 WHERE id=?", (int(it["id"]),)).rowcount
         return done

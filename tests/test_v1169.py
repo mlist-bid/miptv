@@ -61,3 +61,39 @@ def test_novelties_list_add_and_dismiss(tmp_path):
     assert len(after) == 1 and after[0]["kind"] == "channel" and after[0]["in_pack"] and after[0]["enabled"]
     assert store.dismiss_novelties([{"kind": "channel", "id": after[0]["id"]}]) == 1
     assert store.novelties() == []
+
+
+def test_novelties_renamed_and_id_change(tmp_path):
+    from miptv.kit import KitStore
+    store = KitStore(tmp_path / "r.db")
+    pack = store.create_pack("Албания", tz="UTC")
+    src = store.create_source(pack["id"], name="site", kind="xmltv", config={})
+    store.save_catalog(src["id"], [{"number": "1", "name": "Alpha"}, {"number": "2", "name": "Beta"}], now=1000)
+    ids = [r["id"] for r in store.list_catalog(src["id"])]
+    store.add_catalog_channels(src["id"], ids)
+    # Alpha переименован, Beta сменил ID 2 -> 22
+    res = store.save_catalog(src["id"], [{"number": "1", "name": "Alpha HD"}, {"number": "22", "name": "Beta"}], now=2000)
+    assert res["renamed"] == 1 and res["id_changed"] == 1 and res["new"] == 0
+    by = {i["type"]: i for i in store.novelties()}
+    assert by["renamed"]["prev_name"] == "Alpha" and by["idchange"]["prev_number"] == "2" and "new" not in by
+    store.add_novelties([{"kind": "site", "id": by["idchange"]["id"], "type": "idchange"}, {"kind": "site", "id": by["renamed"]["id"], "type": "renamed"}])
+    names = {c["source_number"]: c["name"] for c in store.all("SELECT * FROM channels WHERE source_id=?", (src["id"],))}
+    assert names == {"1": "Alpha HD", "22": "Beta"}
+    assert store.novelties() == []
+
+
+def test_xmltv_stop_is_prompt(tmp_path):
+    import gzip, threading, time as _t
+    from miptv.kit import KitStore
+    from miptv.kit.collect import BuildControl, BuildCancelled, collect_source
+    store = KitStore(tmp_path / "x.db")
+    pack = store.create_pack("Big", tz="UTC")
+    src = store.create_source(pack["id"], name="big", kind="xmltv", config={"url": "http://x/big.xml.gz"})
+    body = "".join(f'<channel id="c{i}"><display-name>C{i}</display-name></channel>' for i in range(300))
+    body += "".join(f'<programme start="20990101{i%24:02d}0000 +0000" stop="20990101{i%24:02d}3000 +0000" channel="c{i%300}"><title>T{i}</title></programme>' for i in range(60000))
+    raw = gzip.compress(f"<tv>{body}</tv>".encode())
+    ctl = BuildControl("Big")
+    threading.Timer(0.05, ctl.stop).start()
+    t0 = _t.time()
+    res = collect_source(store, store.get_pack(pack["id"]), store.get_source(src["id"]), fetcher=lambda *a, **k: raw, control=ctl, now=4070908800 - 86400 * 2)
+    assert res.get("cancelled") and _t.time() - t0 < 5
