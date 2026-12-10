@@ -117,3 +117,37 @@ def test_used_slugs_is_light_and_correct():
     site.service = svc
     assert site.used_slugs() == ["armenia"]
     assert len(calls) == 1 and "FROM epg_setting" in calls[0] and "epg " not in calls[0].replace("epg_setting", "")
+
+
+def test_garbled_old_names_are_not_renames(tmp_path):
+    from miptv.kit import KitStore
+    from miptv.kit.store import real_rename
+    assert not real_rename("\\u0421\\u0443\\u0441\\u043f\\u0456\\u043b\\u044c\\u043d\\u0435 HD", "Суспільне HD")
+    assert not real_rename("���� Львів", "Суспільне Львів")
+    assert not real_rename("Суспільне Львів HD", "суспільне  львів hd")
+    assert real_rename("Алфа", "Бета")
+    store = KitStore(tmp_path / "g.db")
+    pack = store.create_pack("UA", tz="UTC")
+    src = store.create_source(pack["id"], name="s", kind="xmltv", config={})
+    store.save_catalog(src["id"], [{"number": "1", "name": "\\u0421\\u0443 HD"}, {"number": "2", "name": "Old"}], now=1000)
+    res = store.save_catalog(src["id"], [{"number": "1", "name": "Су HD"}, {"number": "2", "name": "New"}], now=2000)
+    assert res["renamed"] == 1
+    # старые ложные метки снимаются при запуске
+    with store.write() as db:
+        db.execute("UPDATE catalog SET is_renamed=1, prev_name=? WHERE number='1'", ("�� HD",))
+    store._clean_false_renames()
+    assert [i["name"] for i in store.novelties()] == ["New"]
+
+
+def test_novelties_pages_and_filters(tmp_path):
+    from miptv.kit import KitStore
+    store = KitStore(tmp_path / "p.db")
+    pack = store.create_pack("Albania", tz="UTC")
+    src = store.create_source(pack["id"], name="s", kind="xmltv", config={})
+    store.save_catalog(src["id"], [{"number": "0", "name": "Zero"}], now=1000)
+    store.save_catalog(src["id"], [{"number": "0", "name": "Zero"}] + [{"number": str(i), "name": f"Chan {i}"} for i in range(1, 121)], now=2000)
+    pg = store.novelties_page(page=1, size=50)
+    assert pg["total"] == 120 and pg["pages"] == 3 and len(pg["items"]) == 50 and pg["counts"]["new"] == 120 and pg["count"] == 120
+    assert store.novelties_page(page=3, size=50)["items"].__len__() == 20
+    assert store.novelties_page(q="chan 77")["total"] == 1
+    assert store.novelties_page(typ="renamed")["total"] == 0

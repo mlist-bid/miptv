@@ -623,3 +623,13 @@ details.kit-group[open] > summary::before { content: '▾'; }
 .es-acts button.violet.on { background: #8b5cf633; }
 .kit-used { margin-inline-start: .5rem; padding: .05rem .55rem; border-radius: 999px; background: #8b5cf633; color: #c4b5fd; border: 1px solid #8b5cf666; font-size: .78rem; white-space: nowrap; }
 .kit-shift { margin-inline-start: .4rem; padding: .05rem .55rem; border-radius: 999px; background: #34d3991a; color: #6ee7b7; border: 1px solid #34d39966; font-size: .78rem; white-space: nowrap; }
+
+/* список «Новинки и изменения телеканалов» — компактно, с прокруткой внутри */
+.nov-wrap { overflow-x: auto; }
+.nov-table { width: 100%; border-collapse: collapse; font-size: 12.5px; line-height: 1.35; }
+.nov-table th, .nov-table td { padding: 5px 8px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--border, rgba(255,255,255,.08)); }
+.nov-table .muted { font-size: 11.5px; word-break: break-word; }
+.nov-nw { white-space: nowrap; }
+.nov-acts { display: flex; flex-wrap: wrap; gap: 4px; }
+.nov-acts .button, .nov-acts button { padding: 3px 8px; font-size: 12px; min-height: 0; }
+.nov-search { min-width: 240px; }

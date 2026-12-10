@@ -262,6 +262,7 @@ class NoveltyItem(BaseModel):
 
 class NoveltyAct(BaseModel):
     items: list[NoveltyItem] = Field(default_factory=list, max_length=5000)
+    filtered: dict | None = None       # {type, pack_id, q}: применить ко всем записям, подходящим под фильтр (не только на странице)
 
 
 class CatalogAdd(BaseModel):
@@ -417,9 +418,10 @@ def kit_router(services, require):
         return pack
 
     @router.get("/novelties")
-    def novelties():
-        items = store.novelties()
-        return {"items": items, "count": len(items)}
+    def novelties(type: str = "", pack_id: int = 0, q: str = "", page: int = 1, size: int = 50, count_only: bool = False):
+        if count_only:
+            return {"count": len(store.novelties())}
+        return store.novelties_page(type if type in ("new", "renamed", "idchange") else "", pack_id, q, page, size)
 
     @router.post("/novelties/add")
     def novelties_add(body: NoveltyAct):
@@ -427,7 +429,15 @@ def kit_router(services, require):
 
     @router.post("/novelties/dismiss")
     def novelties_dismiss(body: NoveltyAct):
-        return {"dismissed": store.dismiss_novelties([i.model_dump() for i in body.items])}
+        items = [i.model_dump() for i in body.items]
+        if body.filtered is not None:
+            f = body.filtered
+            pg = store.novelties_page(str(f.get("type") or ""), int(f.get("pack_id") or 0), str(f.get("q") or ""), 1, 200)
+            rows = []
+            for p in range(1, pg["pages"] + 1):
+                rows += store.novelties_page(str(f.get("type") or ""), int(f.get("pack_id") or 0), str(f.get("q") or ""), p, 200)["items"]
+            items = [{"kind": r["kind"], "id": r["id"], "type": r["type"]} for r in rows]
+        return {"dismissed": store.dismiss_novelties(items)}
 
     @router.get("/shifts")
     def shifts_overview():

@@ -326,3 +326,6 @@
 
 ## 1.169.2 (10.12)
 - Медленный #epg/kit: `loadUsed()` звал `/stalker/epgsite` → `service.epg()` (GROUP BY itv + NOT EXISTS по epg в MySQL Stalker, кэш 600 с, холодный старт — минуты). Теперь `GET /stalker/epgsite/used` (SELECT uri,status FROM epg_setting, кэш 60 с); `packsListView` грузит packs+options параллельно, used/novelties — фоном и перерисовывает. ПРАВИЛО: страницы панели не должны ждать тяжёлых запросов к Stalker.
+
+## 1.169.3 (10.12)
+- Ложные «переименованные» (9759): в catalog.name/prev_name остались `\\uXXXX`/U+FFFD от старого сбора. `real_rename()` (игнор кракозябр, регистра, знаков), `_clean_false_renames()` при старте (снимает метки, чинит `\\u` в catalog.name). Список новинок — серверная пагинация `novelties_page` (type/pack_id/q/page/size, counts, packs), `?count_only=true` для плитки, dismiss по фильтру одной транзакцией. UI компактный (`.nov-*` в style.css).

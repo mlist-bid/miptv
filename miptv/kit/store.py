@@ -281,6 +281,23 @@ def resolve_zone(tz_name: str):
         return ZoneInfo("UTC")
 
 
+def _norm_name(x: str) -> str:
+    return re.sub(r"[\W_]+", "", (x or "").casefold())
+
+
+def _garbage_name(x: str) -> bool:
+    """Название, испорченное старой версией сбора: буквальные \\uXXXX или U+FFFD («иероглифы»)."""
+    return "\ufffd" in x or "\\u0" in x or "\\u1" in x
+
+
+def real_rename(old: str, new: str) -> bool:
+    """Настоящее переименование — не исправление кракозябр и не смена регистра/пробелов/знаков."""
+    if not old or old == new or _garbage_name(old) or _norm_name(old) == _norm_name(new):
+        return False
+    from .dsl import fix_unicode_escapes
+    return _norm_name(fix_unicode_escapes(old)) != _norm_name(new)
+
+
 class KitStore:
     def __init__(self, path):
         self.path = path
@@ -298,6 +315,21 @@ class KitStore:
                         db.execute(statement)
                 db.execute(f"PRAGMA user_version={index}")
         self._apply_script_fixes()
+        self._clean_false_renames()
+
+    def _clean_false_renames(self) -> None:
+        """«Переименованы» только из-за кракозябр в старых данных (\\u0421…, �) или регистра — не изменения, снимаем метку."""
+        try:
+            from .dsl import fix_unicode_escapes
+            for r in self.all("SELECT id, name FROM catalog WHERE instr(name, '\\u0')>0 OR instr(name, '\\u1')>0"):
+                with self.write() as db:
+                    db.execute("UPDATE catalog SET name=? WHERE id=?", (fix_unicode_escapes(r["name"]), r["id"]))
+            for r in self.all("SELECT id, name, prev_name FROM catalog WHERE is_renamed=1"):
+                if not real_rename(r["prev_name"], r["name"]):
+                    with self.write() as db:
+                        db.execute("UPDATE catalog SET is_renamed=0 WHERE id=?", (r["id"],))
+        except Exception:  # noqa: BLE001
+            pass
 
     def _apply_script_fixes(self) -> None:
         """При запуске: известные поправки скриптов применяются и к уже загруженным провайдерам."""
@@ -952,7 +984,7 @@ class KitStore:
                 if row:
                     new_name = it.get("name") or number
                     old = db.execute("SELECT name FROM catalog WHERE id=?", (row["id"],)).fetchone()
-                    if old and old["name"] and old["name"] != new_name and had_before:
+                    if old and old["name"] and had_before and real_rename(old["name"], new_name):
                         db.execute("UPDATE catalog SET prev_name=?, is_renamed=1, renamed_at=? WHERE id=?", (old["name"], now, row["id"]))
                         renamed_count += 1
                     db.execute("UPDATE catalog SET name=?, icon_url=COALESCE(NULLIF(?,''),icon_url), last_seen=? WHERE id=?",
@@ -1026,6 +1058,27 @@ class KitStore:
         out.sort(key=lambda x: (-(x["at"] or 0), x["pack"], x["name"].casefold()))
         return out
 
+    def novelties_page(self, typ: str = "", pack_id: int = 0, q: str = "", page: int = 1, size: int = 50) -> dict:
+        """Страница списка для панели: фильтры, счётчики по типам и наборам. Всё считается на сервере — браузеру не отдаём тысячи строк."""
+        allitems = self.novelties()
+        q = (q or "").strip().casefold()
+        def match_q(i):
+            return not q or q in " ".join(str(i.get(k) or "") for k in ("name", "source", "pack", "group", "prev_name", "number", "prev_number")).casefold()
+        base = [i for i in allitems if (not pack_id or i["pack_id"] == pack_id) and match_q(i)]
+        counts = {"all": len(base)}
+        for t in ("new", "renamed", "idchange"):
+            counts[t] = sum(1 for i in base if i["type"] == t)
+        packs: dict[int, dict] = {}
+        for i in allitems:
+            if (not typ or i["type"] == typ) and match_q(i):
+                packs.setdefault(i["pack_id"], {"id": i["pack_id"], "title": i["pack"], "n": 0})["n"] += 1
+        rows = [i for i in base if not typ or i["type"] == typ]
+        size = max(10, min(200, int(size or 50)))
+        pages = max(1, -(-len(rows) // size))
+        page = max(1, min(int(page or 1), pages))
+        return {"items": rows[(page - 1) * size: page * size], "total": len(rows), "page": page, "pages": pages, "size": size,
+                "counts": counts, "packs": sorted(packs.values(), key=lambda x: x["title"].casefold()), "count": len(allitems)}
+
     def add_novelties(self, items: list[dict]) -> int:
         """Применить: новый → добавить в набор (включить в телепрограмму); переименован → взять новое имя; сменил ID → привязать канал набора к новому ID."""
         done = 0
@@ -1066,11 +1119,11 @@ class KitStore:
         return done
 
     def dismiss_novelties(self, items: list[dict]) -> int:
-        """«Убрать из списка»: канал остаётся среди обычных, ничего не меняется."""
+        """«Убрать из списка»: канал остаётся среди обычных, ничего не меняется. Одной транзакцией — быстро и для тысяч записей."""
         done = 0
-        for it in items:
-            typ = it.get("type") or "new"
-            with self.write() as db:
+        with self.write() as db:
+            for it in items:
+                typ = it.get("type") or "new"
                 if it.get("kind") == "site":
                     k = db.execute("SELECT * FROM catalog WHERE id=?", (int(it["id"]),)).fetchone()
                     if not k:
