@@ -1946,3 +1946,56 @@ def test_weak_and_ambiguous_names_not_matched_abroad():
     guide = {"ital": [["5", "Rai 1"]], "uk": [["1", "History"], ["20", "20"]], "de": [["1", "History"]]}
     out = match_pc([{"id": 10, "name": "History"}, {"id": 11, "name": "20"}], guide["ital"], rows, "Ital_", "ital", guide, {"uk": "uk_", "de": "de_", "ital": "Ital_"})
     assert all(o["stalker"] is None for o in out)
+
+
+def test_smart_decode_utf8_page_with_stray_bad_byte_is_not_read_as_cp1250():
+    """tv.traveltv.bg: в UTF-8 странице один битый байт → вся страница читалась как cp1250 («ÐÄŻÐ¾Ð…»)."""
+    from miptv.kit.dsl import smart_decode
+    text = "Пътешествия и приключения: Пекин — Шанхай · програма " * 40
+    raw = text.encode()
+    bad = raw[:300] + b"\xff" + raw[300:]
+    for declared in ("utf-8", ""):
+        out = smart_decode(bad, declared)
+        assert "Пътешествия" in out and "Ð" not in out
+
+
+def test_remove_letters_keeps_digits_and_separators():
+    """tv999.bg: «Четвъртък 18.12.2026» после «remove letters» должно остаться «18.12.2026», а не «18122026»."""
+    from miptv.kit.dsl import _apply_clean_lines, _EvalContext
+    ctx = _EvalContext({}, {}, None, None)
+    assert _apply_clean_lines("Четвъртък 18.12.2026", [("remove letters", "remove letters", None)], ctx) == "18.12.2026"
+    assert _apply_clean_lines("США, 2010", [("remove letters", "remove letters", None)], ctx) == "2010"
+
+
+def test_dir_bg_style_days_get_their_own_dates():
+    """tv.dir.bg: страница отдаёт «Вчера / Днес / Утре / 13.12» подряд. Раньше «to lower» не работал и все дни склеивались на
+    день запроса (в эфире «сегодня» стояли вчерашние передачи — не совпадало с КИТ)."""
+    import json
+    from miptv.kit.dsl import KitScriptRunner
+
+    def day(name, items):
+        out = f'<div class="day-broadcast-list">\n<p class="broadcast-item-name">\n   {name}\n</p>\n<div class="broadcasts-lists">'
+        for t, title in items:
+            out += f'<div class="broadcast-item "><div class="broadcast-time">{t}</div><div class="broadcast-title">{title}</div></div>\n'
+        return out + "</div></div>"
+    html = day("Вчера", [("20:20", "YEST")]) + day("Днес", [("20:20", "TODAY"), ("00:30", "TODAY-NIGHT")]) + day("Утре", [("20:20", "TOM")]) + day("13.12", [("20:20", "D13")])
+    body = json.dumps({"status": True, "html": html})
+    utc = '-2026 - ! ["2026-12-10">0<] ["2026-12-11">0<] ["2026-12-12">0<] ["2026-12-13">0<]'
+
+    class Fake:
+        def fetch(self, url, method="GET", headers=None, data=None, timeout=30, charset="utf-8", cookie_jar="d", blacklist=None, **kw):
+            if "UTC2025" in url:
+                return utc
+            return '{"csrfToken":"abc"}' if "init" in url else body
+    files = {"schedule.ini": (Path(__file__).parent / "fixtures/dirbg_sim_schedule.ini").read_text(encoding="utf-8"),
+             "provider.ini": 'version="2.02"\n[settings]\n', "UTC2025-2030.txt": utc}
+    runner = KitScriptRunner("tv.dir.bg-(UTC)_v2", files, fetcher=Fake(), tz_name="Europe/Kyiv")
+    items = runner.run_schedule(channel={"number": "53", "name": "x", "region": "1"}, days=1)
+    when = {p.title: datetime.fromtimestamp(p.start_utc, timezone.utc).strftime("%d.%m %H:%M") for p in items}
+    # 20:20 по Софии = 18:20 UTC (зима); «сегодня» в тесте берётся по часам машины, поэтому сверяем разницу в днях
+    base = datetime.fromtimestamp(next(p.start_utc for p in items if p.title == "TODAY"), timezone.utc)
+    assert (base - datetime.fromtimestamp(next(p.start_utc for p in items if p.title == "YEST"), timezone.utc)).days == 1
+    assert (datetime.fromtimestamp(next(p.start_utc for p in items if p.title == "TOM"), timezone.utc) - base).days == 1
+    assert when["D13"].startswith("13.12")
+    night = next(p.start_utc for p in items if p.title == "TODAY-NIGHT")
+    assert night > next(p.start_utc for p in items if p.title == "TODAY")  # 00:30 после 20:20 — уже следующие сутки

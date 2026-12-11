@@ -356,3 +356,8 @@
 
 ## 1.170.2 (11.12)
 - Сталкер: worker.py разрешает `-bsf:v`, `-reconnect*` + команда `caps` (ответ «flex»). Скрипты в G:\evvant\Projects\SSH: `run-worker-flex.bat` (бэкап worker.py → .bak-flex-* и /root/miptv-backup; проверка dump_extra у ffmpeg; py_compile; подмена одним mv; самопроверки) и `run-worker-flex-rollback.bat`. Панель: `media.worker_caps` (ssh caps, кэш 120 с); без «flex» шлёт старый набор флагов. Тест на совместимость с patched/old worker проверен локально.
+
+## 1.170.3 (11.12)
+- Болгария (скрины 19:47): tv.traveltv.bg кракозябры (UTF-8 + битый байт → cp1250 в `smart_decode`; фикс: UTF-8 с терпимостью к битым байтам, также при `char set = "utf-8"`); tv999.bg «18122026» (`remove letters` вырезал и знаки → только буквы + срез не-цифр по краям); tv.dir.bg не совпадает с КИТ (нет `to lower` → «Вчера/Днес/Утре» не заменялись → все дни на день запроса; плюс `_split_by_date_header`: страница с несколькими днями без `[global] all turn` режется по заголовку-дате, только если во всех частях дата читается и значения разные; не трогает raiplay/superguidatv). Проверено сверкой с tv.dir.bg/programa/53: сегодня 20:20 «Всяко човешко сърце e6», у нас было e5 (вчера).
+- 10 каналов перенесены на «Сталкер» (genre-12/10/1/7/14, miptv-comics, miptv-sssr, genre-17, miptv-malina, miptv-vhs-mult) через /channels/servers/move.
+- IPTVX «EPG для плеера: IPTVX без архива» идёт долго: потолок CPU 40% одного ядра (1.170) + перезапуски панели обнуляют задачу. Настройку не менял (нужно «да» пользователя).

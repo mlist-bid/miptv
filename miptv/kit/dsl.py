@@ -28,6 +28,10 @@ def smart_decode(raw: bytes, declared: str = "", header_charset: str = "") -> st
     потом charset из заголовка/meta, потом чешская/центральноевропейская (cp1250 / iso-8859-2)
     или кириллица (cp1251) — что похоже на правду. Так чешские сайты не превращаются в кракозябры."""
     declared = (declared or "").strip().lower()
+    if declared in ("utf-8", "utf8"):
+        loose = raw.decode("utf-8", errors="replace")   # скрипт прямо сказал «utf-8» — верим, битые байты не повод читать иначе
+        if loose.count("\ufffd") * 50 <= max(1, sum(1 for c in loose if ord(c) > 127)):
+            return loose.removeprefix("\ufeff")
     if declared and declared not in ("utf-8", "utf8"):
         try:
             strict = raw.decode("utf-8")  # скрипт заявил старую кодировку, а сайт на деле отдаёт UTF-8 — верим самим байтам
@@ -42,7 +46,13 @@ def smart_decode(raw: bytes, declared: str = "", header_charset: str = "") -> st
     try:
         return raw.decode("utf-8-sig")
     except UnicodeDecodeError:
-        pass
+        # почти весь текст — корректный UTF-8, но попался битый байт (обрыв, смесь кодировок на сайте): раньше страница целиком
+        # читалась как cp1250 и болгарские названия превращались в «ÐÄŻÐ¾Ð…» (tv.traveltv.bg). Верим UTF-8, битое — в «�».
+        loose = raw.decode("utf-8", errors="replace")
+        high = sum(1 for c in loose if ord(c) > 127 and c != "\ufffd")
+        bad = loose.count("\ufffd")
+        if high >= 20 and bad * 50 <= high:
+            return loose.removeprefix("\ufeff")
     candidates = []
     if header_charset:
         candidates.append(header_charset)
@@ -1432,7 +1442,9 @@ def _apply_clean_lines(val: str, lines: list[tuple[str, str, str | None]], ctx: 
             val = val.replace("\t", "")
             continue
         if k == "remove letters":
-            val = re.sub(r"[^\d]+", "", val)
+            # только БУКВЫ (как в КИТ): цифры и знаки остаются — «Четвъртък 18.12.2026» → «18.12.2026», «США, 2010» → «2010»
+            val = re.sub(r"[^\W\d_]+", "", val)
+            val = re.sub(r"^[^\d]+|[^\d]+$", "", val)
             continue
         if k == "trim letters":
             chars = str(ctx.eval(parse_expr(expr)))
@@ -1440,6 +1452,9 @@ def _apply_clean_lines(val: str, lines: list[tuple[str, str, str | None]], ctx: 
             continue
         if k == "to upper":
             val = val.upper()
+            continue
+        if k in ("to lower", "to lower case", "lower"):
+            val = val.lower()   # не было: tv.dir.bg искал «вчера/днес/утре» в «Вчера/Днес/Утре» и все дни склеивались на один
             continue
         if k == "remove words":
             w = str(ctx.eval(parse_expr(expr)))
@@ -2076,7 +2091,7 @@ class KitScriptRunner:
         if global_all_sec is not None:
             global_chunks = self._iter_containers(global_all_sec, scope, pctx)
         else:
-            global_chunks = [(0, scope)]
+            global_chunks = self._split_by_date_header(sections, page_date_sec, global_vars, scope, pctx) or [(0, scope)]
 
         container_sec = next((s for s in sections if s.kind == "container" and s.target_kind is None), None)
         cont_vars = [s for s in sections if s.kind == "container" and s.target_kind in ("var", "arr")]
@@ -2269,6 +2284,51 @@ class KitScriptRunner:
         if skipped_days and not out:
             raise DslError(f"Не разобрана дата дней на странице ({last_date_error}) — нет названия месяца для языка «{settings['lang']}»")
         return out
+
+    def _split_by_date_header(self, sections, page_date_sec, global_vars, scope, pctx):
+        """Страница с несколькими днями подряд и датой в заголовке каждого дня (tv.dir.bg: «Вчера», «Днес», «Утре», 13.12 …) без
+        «[global] all turn»: раньше дата бралась из ПЕРВОГО заголовка и все дни склеивались на одну дату — со сдвигом на день
+        (передачи «вчера» попадали в «сегодня»). Теперь страница режется по заголовкам: у каждой части своя дата, как в КИТ."""
+        if not page_date_sec:
+            return None
+        used = set()
+        for _, k, expr in page_date_sec.lines:
+            if k == "result" and expr:
+                used.update(re.findall(r"Var\s*\[\s*([^\]\s]+)\s*\]", expr))
+        for gv in global_vars:
+            if gv.target_kind != "var" or gv.target_name not in used:
+                continue
+            if any(c.kind == "container" and c.target_name == gv.target_name for c in sections):
+                continue   # у каждой передачи своя дата (raiplay.it) — режем не надо
+            marker = None
+            for _, k, expr in gv.lines:
+                if k == "!begin" and expr:
+                    try:
+                        marker = str(pctx.eval(parse_expr(expr)))
+                    except Exception:  # noqa: BLE001
+                        marker = None
+                    break
+            if not marker:
+                continue
+            starts = [m.start() for m in re.finditer(re.escape(marker), scope)]
+            if len(starts) < 2:
+                continue
+            bounds = [0] + starts[1:] + [len(scope)]
+            parts = [(i, scope[bounds[i]:bounds[i + 1]]) for i in range(len(starts))]
+            # режем, только если в КАЖДОЙ части заголовок читается и значения разные (иначе это одноразовая дата страницы,
+            # а маркер встречается ещё в мета-тегах и т. п. — superguidatv.it)
+            try:
+                values = []
+                for _, part in parts:
+                    probe_ctx = _EvalContext(dict(pctx.vars), dict(pctx.arrs), pctx.channel, pctx.region, now_dt=pctx.now_dt,
+                                             current_dt=pctx.current_dt, day_idx=pctx.day_idx, lang=pctx.lang, tz_name=self.tz_name)
+                    values.append(str(_run_var_block(gv, part, probe_ctx)).strip())
+            except Exception:  # noqa: BLE001
+                continue
+            if not all(values) or len(set(values)) < 2:
+                continue
+            return parts
+        return None
 
     def _fetch_fd(self, sections: list[IniSection], cctx: _EvalContext, fd_url_sec: IniSection,
                   fd_cache_sec: IniSection | None, settings: dict, fd_cache: dict) -> dict | None:
