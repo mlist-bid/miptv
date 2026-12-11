@@ -177,3 +177,10 @@ def test_schedule_minutes(tmp_path):
     assert store.update_pack(pack["id"], schedule_hours="9:30")["schedule_hours"] == "9:30"
     with pytest.raises(ValueError):
         store.update_pack(pack["id"], schedule_hours="9:99")
+
+
+def test_film_args_put_parameter_sets_in_every_keyframe():
+    from miptv.media import Media, MediaInfo
+    import inspect
+    src = inspect.getsource(Media.film)
+    assert "dump_extra=freq=keyframe" in src and "h264_mp4toannexb" in src

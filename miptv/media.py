@@ -130,7 +130,11 @@ class Media:
         # если сервер Range не поддерживает, ffmpeg завершается как раньше, и канал продолжает «с этого места» по старой схеме.
         again = ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_at_eof", "1", "-reconnect_delay_max", "8"] if str(url).startswith("http") else []
         args = ["-loglevel", "info", "-nostats", "-re", *INPUT, *again, "-err_detect", "ignore_err", *start, "-i", url, *maps,
-                "-c:v", "copy", *sound, "-disposition:a:0", "default", "-disposition:a:1", "0",
+                "-c:v", "copy",
+                # SPS/PPS в каждый ключевой кадр: у фильмов с «плавным обновлением» (intra-refresh, нет IDR) и после перехода на
+                # середину фильма (-ss) параметры кадра были только в самом первом пакете, и плеер, подключившийся позже, писал
+                # «non-existing PPS 0 referenced» — ни картинки, ни звука (11.12 ShowTime APOCALYPSE, «Земля будущего»)
+                "-bsf:v", "h264_mp4toannexb,dump_extra=freq=keyframe", *sound, "-disposition:a:0", "default", "-disposition:a:1", "0",
                 "-sn", "-dn", "-muxdelay", "0", "-muxpreload", "0",
                 "-output_ts_offset", f"{offset + 1.4:.3f}", "-f", "mpegts", "pipe:1"]
         if remote:

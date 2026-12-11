@@ -338,3 +338,6 @@
 
 ## 1.169.6 (11.12)
 - showtime-apocalypse 14:50: в 13:49 UTC канал перезапущен (вероятно кнопкой), «с 103 мин»; за сутки incidents: cut 97, mux 80, stall 4, ffmpeg 23 по всем каналам (genre-16 12, apocalypse 8). Причина «Подключение…»: портал-источник закрывает поток (clean EOF, code 0) → cut → новый mux (append) падает → повторный старт. Добавлены -reconnect* в `media.film` (только http). НЕ проверено на живом портале (Range?) — после обновления смотреть число cut/mux и «Битые фильмы». Откат: убрать `again` в media.py.
+
+## 1.169.7 (11.12)
+- showtime-apocalypse 15:13: ни картинки, ни звука в панели и на приставке (MPV: `non-existing PPS 0 referenced`). Первые NAL-ы сегментов HLS: 9,6,1 (AUD, SEI, non-IDR) — SPS/PPS/IDR нет (поток intra-refresh, параметры только в extradata, потеряны при `-ss` + `-c copy`). Локальный тест (x264 intra-refresh): без bsf сегменты без SPS/PPS; `-bsf:v h264_mp4toannexb,dump_extra=freq=keyframe` → SPS+PPS в каждом сегменте. Добавлено в `media.film`. Только `dump_extra` без annexb не работает. Откат: убрать `-bsf:v` в media.py.
