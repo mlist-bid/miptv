@@ -114,6 +114,7 @@ class Media:
         """Раскладка звука у ВСЕХ фильмов одинакова: видео (copy) + ровно 2 дорожки AAC 48 кГц стерео с настоящим звуком:
         1 — русская, 2 — украинская (если в фильме есть). Если украинской нет, вторая дорожка — копия русской (без тишины и
         без чужих языков), чтобы набор дорожек не менялся: HLS-мультиплексор запоминает его по первому фильму."""
+        caps = worker_caps(self.config, remote) if remote else set()
         russian, ukrainian = audio_plan(info)
         slots = [russian, russian if ukrainian is None else ukrainian]
         maps = ["-map", "0:v:0"]
@@ -130,8 +131,8 @@ class Media:
         # если сервер Range не поддерживает, ffmpeg завершается как раньше, и канал продолжает «с этого места» по старой схеме.
         # ТОЛЬКО на этом сервере: на «Сталкере» принудительная команда (worker.py) пускает лишь свой список флагов и на любой другой
         # отвечает «отказ» (код 2) — из-за этого с 1.169.6 22 канала ушли со «Сталкера» на «Оператора» и перегрузили его
-        again = ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_at_eof", "1", "-reconnect_delay_max", "8"] if str(url).startswith("http") and not remote else []
-        fix_ps = [] if remote else ["-bsf:v", "h264_mp4toannexb,dump_extra=freq=keyframe"]
+        again = ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_at_eof", "1", "-reconnect_delay_max", "8"] if str(url).startswith("http") and (not remote or "flex" in caps) else []
+        fix_ps = [] if remote and "flex" not in caps else ["-bsf:v", "h264_mp4toannexb,dump_extra=freq=keyframe"]
         args = ["-loglevel", "info", "-nostats", "-re", *INPUT, *again, "-err_detect", "ignore_err", *start, "-i", url, *maps,
                 "-c:v", "copy",
                 # SPS/PPS в каждый ключевой кадр: у фильмов с «плавным обновлением» (intra-refresh, нет IDR) и после перехода на
@@ -142,7 +143,7 @@ class Media:
                 "-output_ts_offset", f"{offset + 1.4:.3f}", "-f", "mpegts", "pipe:1"]
         if remote:
             bad = [a for a in args if a.startswith("-") and not a.lstrip("-").replace(".", "").isdigit()
-                   and a not in WORKER_FLAGS and not re.match(r"^-metadata:s:a:\d$", a)]
+                   and a not in WORKER_FLAGS | (WORKER_FLEX if "flex" in caps else set()) and not re.match(r"^-metadata:s:a:\d$", a)]
             if bad:  # не отправлять на «Сталкер» то, что его worker.py отклонит: лучше идти здесь, чем падать там
                 raise MediaError("Флаги не разрешены на сервере эфира: " + " ".join(bad))
             # тяжёлая часть (чтение фильма и перекодирование звука) идёт на другом сервере; сюда приходит готовый
@@ -197,6 +198,9 @@ class Media:
 WORKER_FLAGS = {"-loglevel", "-nostats", "-re", "-rw_timeout", "-protocol_whitelist", "-user_agent", "-err_detect", "-ss", "-i",
                 "-map", "-c:v", "-c:a", "-aac_coder", "-b:a", "-ac", "-ar", "-disposition:a:0", "-disposition:a:1", "-sn", "-dn",
                 "-muxdelay", "-muxpreload", "-output_ts_offset", "-f", "-fflags"}
+# то, что worker.py на сервере эфира пускает ТОЛЬКО после обновления (команда «caps» отвечает «flex»)
+WORKER_FLEX = {"-bsf:v", "-reconnect", "-reconnect_streamed", "-reconnect_at_eof", "-reconnect_delay_max"}
+_caps_cache = {}
 WORKERS = {"stalker": {"title": "Сталкер", "host": "5.9.79.186", "port": "8439"}}
 
 
@@ -210,6 +214,25 @@ def worker_ready(config, server):
         return False
     key, hosts = worker_paths(config, server)
     return key.is_file() and hosts.is_file()
+
+
+def worker_caps(config, server, ttl=120.0):
+    """Что умеет принудительная команда на сервере эфира: «flex» — новые флаги ffmpeg (bsf, reconnect). Старая версия worker.py на
+    «caps» отвечает отказом — тогда новые флаги не шлём (иначе ffmpeg там завершится с кодом 2). Ответ запоминается на ttl секунд."""
+    import time
+    hit = _caps_cache.get(server)
+    if hit and time.monotonic() - hit[0] < ttl:
+        return hit[1]
+    caps = set()
+    command = worker_command(config, server, "caps")
+    if command:
+        try:
+            out = subprocess.run(command, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL).stdout
+            caps = set(out.split())
+        except (OSError, subprocess.SubprocessError):
+            caps = set()
+    _caps_cache[server] = (time.monotonic(), caps)
+    return caps
 
 
 def worker_command(config, server, remote_command):

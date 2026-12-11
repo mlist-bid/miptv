@@ -353,3 +353,6 @@
 - Автовозврат: `ChannelRunner.back_to_server_due` — если канал назначен на сервер эфира, но идёт на Операторе, а `remote_down_until` истёк и worker жив, фильм прерывается (hopping) и продолжается на сервере с того же места; паузы 5→10→20→30 мин (`return_wait`), сброс после 120 с успешной работы на сервере.
 - pulse.js: убраны Notification.requestPermission / new Notification (только оверлей в окне).
 - Откат: вернуть 1.170 (tar).
+
+## 1.170.2 (11.12)
+- Сталкер: worker.py разрешает `-bsf:v`, `-reconnect*` + команда `caps` (ответ «flex»). Скрипты в G:\evvant\Projects\SSH: `run-worker-flex.bat` (бэкап worker.py → .bak-flex-* и /root/miptv-backup; проверка dump_extra у ffmpeg; py_compile; подмена одним mv; самопроверки) и `run-worker-flex-rollback.bat`. Панель: `media.worker_caps` (ssh caps, кэш 120 с); без «flex» шлёт старый набор флагов. Тест на совместимость с patched/old worker проверен локально.

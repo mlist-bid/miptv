@@ -396,3 +396,17 @@ def test_remote_film_uses_only_flags_allowed_by_stalker_worker(services):
     media2 = Media(services.config, run=lambda *a, **k: SimpleNamespace(stdout=json.dumps(PROBE)), spawn=lambda args, **k: local.append(args))
     media2.film("https://video.invalid/demo", info, 10, subprocess.DEVNULL)
     assert "-bsf:v" in local[0] and "-reconnect" in local[0]
+
+
+def test_remote_film_sends_new_flags_only_when_worker_reports_flex(services, monkeypatch):
+    from miptv import media as media_module
+    from miptv.media import WORKER_FLAGS, WORKER_FLEX
+    info = select_streams(PROBE)
+    got = []
+    m = Media(services.config, run=lambda *a, **k: SimpleNamespace(stdout=json.dumps(PROBE)), spawn=lambda *a, **k: SimpleNamespace())
+    m.remote = lambda server, args, **streams: got.append(args)
+    monkeypatch.setattr(media_module, "worker_caps", lambda config, server: {"flex"})
+    m.film("https://video.invalid/demo", info, 10, subprocess.DEVNULL, 0, name="x", remote="stalker")
+    assert "-bsf:v" in got[0] and "-reconnect" in got[0]
+    flags = {a for a in got[0] if a.startswith("-") and not a.lstrip("-").replace(".", "").isdigit() and not a.startswith("-metadata:s:a:")}
+    assert flags <= WORKER_FLAGS | WORKER_FLEX
