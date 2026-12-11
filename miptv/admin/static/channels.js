@@ -227,6 +227,23 @@ export async function channelPage(id, reload) {
     video.removeAttribute('src');
     video.load();
   };
+  // Эфир идёт на сервере, а в панели «Подключение…» висело вечно: событие playing не приходило, если браузер не давал
+  // включить звук сам (автозапуск), или вкладка была скрыта. Теперь пробуем без звука и честно пишем, что происходит.
+  const startPlayback = () => video.play().catch(() => {
+    video.muted = true;
+    video.play().then(() => { signal.className = 'good'; signal.textContent = 'Идёт эфир (звук выключен — включите на плеере)'; })
+      .catch(() => { signal.className = 'muted'; signal.textContent = 'Эфир идёт, нажмите ▶ на плеере (браузер не запускает видео сам)'; });
+  });
+  let lastTime = -1, frozenFor = 0;
+  const watchProgress = setInterval(() => {
+    if (!video.isConnected) { clearInterval(watchProgress); return; }
+    if (video.paused || !video.src && !player) return;
+    if (Math.abs(video.currentTime - lastTime) < 0.05) {
+      frozenFor += 3;
+      if (frozenFor >= 21) { frozenFor = 0; signal.className = 'bad'; signal.textContent = 'Картинка встала — подключаюсь заново…'; attach(); }
+    } else { frozenFor = 0; if (signal.textContent.startsWith('Подключение') || signal.textContent.startsWith('Картинка')) { signal.className = 'good'; signal.textContent = 'Идёт эфир'; } }
+    lastTime = video.currentTime;
+  }, 3000);
   const attach = () => {
     resetVideo();
     const url = '/admin/stream/' + encodeURIComponent(id) + '/index.m3u8';
@@ -240,10 +257,10 @@ export async function channelPage(id, reload) {
     };
     if (video.canPlayType('application/vnd.apple.mpegurl')) {
       video.src = url;
-      video.play().catch(() => {});
+      startPlayback();
     } else if (window.Hls?.isSupported()) {
       player = new window.Hls();
-      player.on(window.Hls.Events.MANIFEST_PARSED, () => video.play().catch(() => {}));
+      player.on(window.Hls.Events.MANIFEST_PARSED, () => startPlayback());
       player.on(window.Hls.Events.ERROR, (_, event) => { if (event.fatal) retry(); });
       player.loadSource(url);
       player.attachMedia(video);
@@ -401,5 +418,5 @@ export async function channelPage(id, reload) {
     item.rules?.franchise ? franchiseBox({channel: item, onAdded: async () => { await paintPool(); await paintSeasons(); await paintMatch(); }}).node : null,
     isSeriesChannel(item) ? seriesAddBox({channel: item, onAdded: async () => { await paintPool(); await paintSeasons(); await paintMatch(); }}).node : null,
     isSeriesChannel(item) ? filmIntoSeriesBox({channel: item, onAdded: async () => { await paintPool(); await paintSeasons(); await paintMatch(); }}).node : null, settingsCard, logs),
-  dispose() { clearInterval(timer); clearTimeout(retryTimer); resetVideo(); }};
+  dispose() { clearInterval(timer); clearInterval(watchProgress); clearTimeout(retryTimer); resetVideo(); }};
 }
