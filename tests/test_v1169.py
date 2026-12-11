@@ -184,3 +184,24 @@ def test_film_args_put_parameter_sets_in_every_keyframe():
     import inspect
     src = inspect.getsource(Media.film)
     assert "dump_extra=freq=keyframe" in src and "h264_mp4toannexb" in src
+
+
+def test_lowprio_pace_limits_cpu_and_settings_api(tmp_path):
+    from miptv.kit import lowprio
+    lowprio.set_cpu_pct(0)
+    assert lowprio.pace() == 0.0  # без потолка не ждёт
+    lowprio.set_cpu_pct(40)
+    assert lowprio.cpu_pct() == 40
+    lowprio.set_cpu_pct(0)
+    lowprio.enter()  # не падает и не требует прав
+    ran = []
+    lowprio.wrap(lambda x: ran.append(x))(5)
+    assert ran == [5]
+
+
+def test_actionlog_describe_and_listing():
+    from miptv import actionlog
+    assert actionlog.describe("POST", "/kit/packs/5/build")[0] == "EPG KIT: собрать набор"
+    assert actionlog.describe("POST", "/channels/showtime-apocalypse/control/restart")[1].startswith("канал showtime-apocalypse")
+    assert actionlog.describe("DELETE", "/что-то/новое")[0].startswith("Удаление")
+    assert actionlog.SKIP.match("/pulse") and not actionlog.SKIP.match("/kit/packs")

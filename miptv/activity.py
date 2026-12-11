@@ -12,6 +12,36 @@ def clean(value, limit):
 class Presence:
     def __init__(self):
         self.lock, self.clients = Lock(), {}
+        self.messages: list[dict] = []   # сообщения между админами: {id, from_client, to_prefix, who, text, at, seen_at}
+        self.next_id = 1
+
+    def send(self, from_client, to_prefix, who, text):
+        """Сообщение человеку, который сейчас в панели (по короткому коду вкладки). Показывается у него на весь экран."""
+        now = time()
+        with self.lock:
+            target = next((k for k in self.clients if k.startswith(to_prefix) and now - self.clients[k]["seen"] <= ONLINE_SECONDS * 4), None)
+            if not target:
+                return None
+            msg = {"id": self.next_id, "from": from_client, "to": target, "who": who, "text": clean(text, 500), "at": int(now), "seen_at": 0}
+            self.next_id += 1
+            self.messages.append(msg)
+            del self.messages[:-100]
+            return msg["id"]
+
+    def mark_seen(self, client, msg_id):
+        with self.lock:
+            for m in self.messages:
+                if m["id"] == msg_id and m["to"] == client and not m["seen_at"]:
+                    m["seen_at"] = int(time())
+
+    def mailbox(self, client):
+        """(мне пришло и ещё не прочитано, мои отправленные за последние 10 минут со статусом)."""
+        now = time()
+        with self.lock:
+            inbox = [dict(m) for m in self.messages if m["to"] == client and not m["seen_at"]]
+            sent = [{"id": m["id"], "text": m["text"], "at": m["at"], "seen_at": m["seen_at"]} for m in self.messages
+                    if m["from"] == client and now - m["at"] < 600]
+        return inbox, sent[-5:]
 
     def beat(self, client, ip, page, title, hidden):
         now = time()

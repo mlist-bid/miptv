@@ -91,7 +91,7 @@ export async function healthView() {
 
 // ---------- вкладки раздела «Журнал» ----------
 export function auditTabs(active) {
-  const tabs = [['audit', 'Действия'], ['audit/health', 'Связь и нагрузка'], ['audit/incidents', 'Все сбои'], ['audit/broken', 'Битые фильмы'], ['audit/collect', 'Что измеряется']];
+  const tabs = [['audit', 'Действия'], ['audit/playlists', 'Изменения плейлистов'], ['audit/health', 'Связь и нагрузка'], ['audit/incidents', 'Все сбои'], ['audit/broken', 'Битые фильмы'], ['audit/collect', 'Что измеряется']];
   return el('nav', {className: 'bar', 'aria-label': 'Разделы журнала'}, tabs.map(([hash, title]) =>
     el('a', {href: '#' + hash, className: hash === active ? 'badge success' : 'badge', ...(hash === active ? {'aria-current': 'page'} : {})}, title)));
 }

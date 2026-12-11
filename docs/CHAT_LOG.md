@@ -341,3 +341,9 @@
 
 ## 1.169.7 (11.12)
 - showtime-apocalypse 15:13: ни картинки, ни звука в панели и на приставке (MPV: `non-existing PPS 0 referenced`). Первые NAL-ы сегментов HLS: 9,6,1 (AUD, SEI, non-IDR) — SPS/PPS/IDR нет (поток intra-refresh, параметры только в extradata, потеряны при `-ss` + `-c copy`). Локальный тест (x264 intra-refresh): без bsf сегменты без SPS/PPS; `-bsf:v h264_mp4toannexb,dump_extra=freq=keyframe` → SPS+PPS в каждом сегменте. Добавлено в `media.film`. Только `dump_extra` без annexb не работает. Откат: убрать `-bsf:v` в media.py.
+
+## 1.170 (11.12)
+- 18:00 EPG для плеера: каналы виснут. Панель→fleet: Оператор 4 ядра, cpu 92%, load 18–20, ~100 ffmpeg = 284% CPU, python 63%; ffmpeg под nice 10, а потоки сбора EPG (kit-*) — nice 0 → отбирали процессор. Решение: `miptv/kit/lowprio.py` (enter: nice 19 + ioprio idle на потоке; wrap для target; pace — общий потолок % одного ядра, ключ EPG_CPU_PCT, по умолчанию 40). Подключено: kit service/collect (все потоки + ThreadPoolExecutor initializer), epgx, extepg, epgimport; pace в циклах разбора XML/записи каналов/slice_source. `fetch_bytes` XMLTV теперь потоком с `throttle.pace` (раньше лимит доли канала на него не действовал).
+- Настройки EPG: `#epg/settings` (`epgsettings.js`; speedCard/proxyCard перенесены туда из app.js, остались и в Сервере), API `/system/epg-load`, `/system/epg-load/cpu`.
+- Журнал действий: таблица admin_log (миграция), `miptv/actionlog.py` + middleware в server.py (все POST/PUT/PATCH/DELETE админа; тела не пишутся), заголовок X-Panel-Page из common.js `api()`, `GET /actions`, вид `actions.js`; старый журнал плейлистов — вкладка audit/playlists.
+- Шапка: `livestat.py` (cpu/сеть/память/диск из /proc), chip «⚙», сообщения между админами (Presence.send/mailbox, /admin-message, /admin-message/seen), оверлей на весь экран. Сводка EPG KIT (statsStrip в kit.js). Откат: вернуть 1.169.7 (tar).

@@ -11,6 +11,7 @@ from time import monotonic, sleep, time
 from urllib.parse import urlparse
 from xml.etree import ElementTree as ET
 
+from . import lowprio
 from .dsl import DslError, HttpxFetcher, KitScriptRunner, UnsupportedProviderError, clean_text, fix_unicode_escapes, is_chromium_provider
 from .store import KEEP_FUTURE_DAYS, KEEP_PAST_DAYS, KitStore, parse_schedule_times, resolve_zone
 from .xmltv import write_pack_xmltv
@@ -237,7 +238,7 @@ class PoliteFetcher:
                 box["exc"] = exc
             finally:
                 done.set()
-        threading.Thread(target=work, daemon=True, name="kit-fetch").start()
+        threading.Thread(target=lowprio.wrap(work), daemon=True, name="kit-fetch").start()
         while not done.wait(0.2):
             self.control.check()
         if "exc" in box:
@@ -311,10 +312,17 @@ class PoliteFetcher:
                     return self.inner.fetch_bytes(url, timeout=timeout)
                 if httpx is None:
                     raise DslError("Модуль httpx не установлен")
+                from .throttle import pace
                 with httpx.Client(follow_redirects=True, headers={"User-Agent": "miptv-epgkit/1.0"}) as client:
-                    resp = client.get(url, timeout=timeout)
-                    resp.raise_for_status()
-                    return resp.content
+                    # потоком, кусками: общий лимит скорости (Настройки EPG → доля канала) действует и на большие XMLTV-файлы
+                    with client.stream("GET", url, timeout=timeout) as resp:
+                        resp.raise_for_status()
+                        chunks = []
+                        for chunk in resp.iter_bytes(65536):
+                            chunks.append(chunk)
+                            pace(len(chunk))
+                            lowprio.pace()
+                        return b"".join(chunks)
             try:
                 data = self._interruptible(download)   # «Стоп» обрывает даже скачивание огромного файла
                 if self.control is not None:
@@ -397,6 +405,8 @@ def _collect_xmltv_source(store: KitStore, pack: dict, source: dict, fetcher: Po
                 control.xml_progress = min(0.95, raw_pos.tell() / max(1, len(raw)))
             except Exception:  # noqa: BLE001
                 pass
+        if seen % 500 == 0:
+            lowprio.pace()                        # потолок процессора для сбора EPG (Настройки EPG)
         if seen % 2000 == 0:
             sleep(0.002)                          # не занимать процессор целиком: панель остаётся живой
         tag = el.tag
@@ -456,6 +466,7 @@ def _collect_xmltv_source(store: KitStore, pack: dict, source: dict, fetcher: Po
         total_progs += store.replace_channel_programmes(ch_id, items, now=now)
         if control is not None:
             control.channel_finished(True)
+        lowprio.pace()
         if i % 20 == 19:
             sleep(0.002)
     return len(ch_map), total_progs, []
@@ -553,6 +564,7 @@ def collect_source(store: KitStore, pack: dict, source: dict, fetcher=None,
                     """('ok'|'empty'|'error'|'stop', ошибка|None, временная ли)."""
                     nonlocal progs_done
                     runner, pf = worker_pair()
+                    lowprio.pace()
                     try:
                         items = runner.run_schedule(ch, days=days)
                         dicts = [_clean_programme(p) for p in items]
@@ -626,7 +638,7 @@ def collect_source(store: KitStore, pack: dict, source: dict, fetcher=None,
                             absorb(*one(ch))
                     else:
                         from concurrent.futures import ThreadPoolExecutor
-                        ex = ThreadPoolExecutor(max_workers=min(workers, len(batch)), thread_name_prefix="kit-ch")
+                        ex = ThreadPoolExecutor(max_workers=min(workers, len(batch)), thread_name_prefix="kit-ch", initializer=lowprio.enter)
                         futures = [ex.submit(one, ch) for ch in batch]
                         cancel_exc = None
                         try:

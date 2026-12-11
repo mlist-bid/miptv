@@ -107,6 +107,8 @@ def slice_source(source_path, target, throttle=0.0, progress=None):
         if rows:
             database.executemany("INSERT INTO p VALUES(?,?,?,?,?)", rows)
             rows.clear()
+            from .kit import lowprio
+            lowprio.pace()
             if throttle:
                 sleep(throttle)
 
@@ -322,10 +324,8 @@ class Epgx:
 
     def work(self, only, force, scheduled):
         try:
-            try:
-                os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 15)
-            except (AttributeError, OSError):
-                pass
+            from .kit import lowprio
+            lowprio.enter()  # самый низкий приоритет процессора и диска: эфир каналов важнее
             now = time()
             only = None if only is None else ({only} if isinstance(only, str) else set(only))
             jobs = [s for s in self.sources() if (only is None and self.enabled(s["id"]) or (only is not None and s["id"] in only))

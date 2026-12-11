@@ -172,7 +172,7 @@ class Importer:
             if self.state["status"] == "running":
                 return False
             self.state = {"status": "running", "message": "Скачиваю…", "source": None, "url": url}
-            Thread(target=self.run, args=(url,), daemon=True).start()
+            Thread(target=__import__("miptv.kit.lowprio", fromlist=["wrap"]).wrap(self.run), args=(url,), daemon=True).start()
             return True
 
     def run(self, url):

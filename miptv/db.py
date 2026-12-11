@@ -234,6 +234,13 @@ MIGRATIONS = (
     CREATE TABLE IF NOT EXISTS fleet_samples(at INTEGER NOT NULL, server TEXT NOT NULL, cpu REAL, mem REAL, rx INTEGER, tx INTEGER, load1 REAL,
                                gpu REAL, temp REAL, conn INTEGER, PRIMARY KEY(at, server))
     """,
+    """
+    CREATE TABLE IF NOT EXISTS admin_log(
+        id INTEGER PRIMARY KEY, at INTEGER NOT NULL, admin TEXT NOT NULL, ip TEXT NOT NULL DEFAULT '', method TEXT NOT NULL,
+        path TEXT NOT NULL, status INTEGER NOT NULL, page TEXT NOT NULL DEFAULT '', label TEXT NOT NULL, detail TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS admin_log_at ON admin_log(at);
+    """,
 )
 
 

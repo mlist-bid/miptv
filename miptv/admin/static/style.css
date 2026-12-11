@@ -633,3 +633,23 @@ details.kit-group[open] > summary::before { content: '▾'; }
 .nov-acts { display: flex; flex-wrap: wrap; gap: 4px; }
 .nov-acts .button, .nov-acts button { padding: 3px 8px; font-size: 12px; min-height: 0; }
 .nov-search { min-width: 240px; }
+
+.pulse-chip.load { font-variant-numeric: tabular-nums; }
+.pulse-chip.load.good { color: #34d399; border-color: #34d39988; }
+.pulse-chip.load.warn { color: #fbbf24; border-color: #fbbf2488; background: #fbbf241a; }
+.pulse-chip.load.bad { color: #f87171; border-color: #f8717188; background: #f871711a; animation: pulse-bad 1.2s ease-in-out infinite; }
+@keyframes pulse-bad { 50% { box-shadow: 0 0 0 4px #f8717133; } }
+@media (prefers-reduced-motion: reduce) { .pulse-chip.load.bad { animation: none; } }
+.pulse-row progress.bad { accent-color: #f87171; } .pulse-row progress.warn { accent-color: #fbbf24; } .pulse-row progress.good { accent-color: #34d399; }
+.pulse-compose { display: grid; gap: .35rem; }
+.pulse-inbox { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; background: rgba(0, 0, 0, .78); }
+.pulse-inbox-card { inline-size: min(34rem, calc(100vw - 2rem)); background: var(--panel); border: 2px solid #a78bfa; border-radius: 18px; padding: 1.6rem; display: grid; gap: 1rem; box-shadow: var(--shadow); }
+.pulse-inbox-text { font-size: 1.35rem; line-height: 1.4; white-space: pre-wrap; word-break: break-word; margin: 0; }
+
+.kit-stats { display: flex; flex-wrap: wrap; gap: .5rem; }
+.kit-stat { display: grid; gap: .1rem; padding: .45rem .8rem; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); min-inline-size: 7.5rem; }
+.kit-stat b { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+.kit-stat span { font-size: .75rem; opacity: .75; }
+.kit-stat.purple { border-color: #a855f7; background: #a855f71f; box-shadow: 0 0 12px #a855f755; }
+.kit-stat.purple b { color: #e9d5ff; text-shadow: 0 0 8px #c084fc; }
+.kit-stat.live b { color: #34d399; } .kit-stat.bad b { color: #f87171; } .kit-stat.warn b { color: #fbbf24; }

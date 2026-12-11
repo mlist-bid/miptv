@@ -514,12 +514,37 @@ async function packsListView() {
       bar(action('Закрыть', () => modalHost.replaceChildren()), el('a', {href: '#epg/kit/' + p.id + '/runs', className: 'button'}, 'Все сборы'))));
   }
 
+  // сводка на главной: сколько собрано сегодня, сколько работает в Stalker, ошибки, последний сбор
+  function statsStrip(packs) {
+    const day = new Date(); day.setHours(0, 0, 0, 0);
+    const start = day.getTime() / 1000;
+    const on = packs.filter(p => p.enabled);
+    const builtToday = on.filter(p => (p.last_build_at || 0) >= start && p.last_build_ok !== 0).length;
+    const builtAny = on.filter(p => p.last_build_at).length;
+    const failed = packs.filter(p => p.status === 'fail').length, warn = packs.filter(p => p.status === 'warn').length;
+    const inStalker = packs.filter(p => usedSlugs.has(p.slug)).length;
+    const running = packs.filter(p => p.running).length;
+    const last = Math.max(0, ...packs.map(p => p.last_build_at || 0));
+    const totalCh = packs.reduce((a, p) => a + (p.channels_count || 0), 0), totalPr = packs.reduce((a, p) => a + (p.programmes_count || 0), 0);
+    const stat = (value, label, hint = '', kind = '') => el('div', {className: 'kit-stat ' + kind, title: hint}, el('b', {}, value), el('span', {}, label));
+    return el('div', {className: 'kit-stats', role: 'group', 'aria-label': 'Сводка EPG KIT'},
+      stat(builtToday + ' из ' + on.length, 'собрано сегодня', 'Включённые наборы, успешно собранные с 00:00'),
+      stat(builtAny + ' из ' + on.length, 'хоть раз собрано'),
+      stat(inStalker + ' из ' + packs.length, 'используется в Stalker', 'Адрес набора прописан в источниках ЭПГ портала вместо localhost', 'purple'),
+      stat(String(running), 'собирается сейчас', '', running ? 'live' : ''),
+      stat(String(failed), 'с ошибкой', '', failed ? 'bad' : ''),
+      stat(String(warn), 'с предупреждением', '', warn ? 'warn' : ''),
+      stat(num(totalCh), 'каналов всего'),
+      stat(num(totalPr), 'передач всего'),
+      stat(last ? stamp(last) : '—', 'последний сбор'));
+  }
+
   function paint() {
     const packs = data.packs || [];
     if (!packs.length) {
       holder.replaceChildren(card(el('p', {className: 'empty'}, 'Наборов пока нет. Нажмите «Импорт KIT» или «Новый набор».')));
     } else {
-      holder.replaceChildren(...groupSections(packs));
+      holder.replaceChildren(statsStrip(packs), ...groupSections(packs));
     }
     paintBatch();
     clearInterval(timer);

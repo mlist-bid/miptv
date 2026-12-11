@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 from threading import Event, Thread
 
+from . import actionlog
 from .epgauto import AutoUpdate
 from .extepg import ExtEpg
 from .epgx import FIXED as EPGX_FIXED, Epgx
@@ -314,6 +315,17 @@ def create_app(root="/opt/miptv", services=None):
     async def headers(request: Request, call_next):
         response = await call_next(request)
         path = request.url.path
+        admin = getattr(request.state, "admin", None)
+        if admin and request.method in ("POST", "PUT", "PATCH", "DELETE") and path.startswith("/api/admin/"):
+            sub_path = path[len("/api/admin"):]
+            if not actionlog.SKIP.match(sub_path):
+                try:
+                    label, detail = actionlog.describe(request.method, sub_path, s.kit)
+                    ip = request.headers.get("X-Forwarded-For", "").split(",")[0].strip() or (request.client.host if request.client else "")
+                    actionlog.record(s.db, admin, ip, request.method, sub_path, response.status_code,
+                                     request.headers.get("X-Panel-Page", ""), label, detail)
+                except Exception:  # noqa: BLE001 — журнал не должен ломать работу панели
+                    pass
         if path.startswith(("/api/", "/admin")):
             response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
@@ -347,7 +359,7 @@ def create_app(root="/opt/miptv", services=None):
     @app.get("/admin/static/{asset}")
     def static(asset: str, request: Request):
         if asset not in {"logo.jpg", "app.js", "common.js", "login.js", "style.css", "hls.min.js", "hls.LICENSE", "player.js",
-                         "playlists.js", "countries.js", "channels.js", "viewers.js", "tvsettings.js", "series.js", "epgimport.js", "newfilms.js", "journal.js", "changelog.js", "stalker.js", "fleet.js", "pulse.js", "epgsite.js", "stalkeredit.js", "epg.js", "kit.js", "health.js", "shell.js", "icons.svg", "i18n.js", "uk.json"}:
+                         "playlists.js", "countries.js", "channels.js", "viewers.js", "tvsettings.js", "series.js", "epgimport.js", "newfilms.js", "journal.js", "changelog.js", "stalker.js", "fleet.js", "pulse.js", "epgsettings.js", "actions.js", "epgsite.js", "stalkeredit.js", "epg.js", "kit.js", "health.js", "shell.js", "icons.svg", "i18n.js", "uk.json"}:
             return Response(status_code=404)
         return serve(asset, request)
 

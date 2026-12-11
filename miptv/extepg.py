@@ -298,10 +298,8 @@ class ExtEpg:
 
     def work(self, group, name, scheduled, only_groups=None):
         try:
-            try:
-                os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 15)
-            except (AttributeError, OSError):
-                pass
+            from .kit import lowprio
+            lowprio.enter()  # самый низкий приоритет процессора и диска: эфир каналов важнее
             jobs = []
             for g, info in GROUPS.items():
                 if group not in (None, g) or (g == "iptvx" and group is None and not self.key) or (only_groups and g not in only_groups):

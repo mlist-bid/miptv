@@ -6,6 +6,7 @@ import threading
 from time import time, sleep
 
 from .. import __version__
+from . import lowprio
 from .collect import BuildControl, explain_error, PoliteFetcher, collect_pack, collect_source, has_own_schedule, last_pack_slot
 from .dsl import KitScriptRunner
 from .importer import import_directory, import_zip
@@ -173,7 +174,7 @@ class KitService:
 
         if not background:
             return run()
-        t = threading.Thread(target=run, daemon=True, name=f"kit-build-{pack_id}")
+        t = threading.Thread(target=lowprio.wrap(run), daemon=True, name=f"kit-build-{pack_id}")
         t.start()
         return True
 
@@ -216,7 +217,7 @@ class KitService:
 
         if not background:
             return run()
-        t = threading.Thread(target=run, daemon=True, name=f"kit-src-{source_id}")
+        t = threading.Thread(target=lowprio.wrap(run), daemon=True, name=f"kit-src-{source_id}")
         t.start()
         return True
 
@@ -264,7 +265,7 @@ class KitService:
 
         if not background:
             return run()
-        threading.Thread(target=run, daemon=True, name=f"kit-chan-{channel_id}").start()
+        threading.Thread(target=lowprio.wrap(run), daemon=True, name=f"kit-chan-{channel_id}").start()
         return True
 
     def channel_state(self, channel_id: int) -> dict:
@@ -298,7 +299,7 @@ class KitService:
                     if src["kind"] == "kit" and src["enabled"]:
                         todo.append((pack, src))
             self._scan = {"running": True, "started_at": time(), "total": len(todo), "done": 0, "current": "", "rows": []}
-        threading.Thread(target=self._run_scan_all, args=(todo,), daemon=True, name="kit-scan-all").start()
+        threading.Thread(target=lowprio.wrap(self._run_scan_all), args=(todo,), daemon=True, name="kit-scan-all").start()
         return True
 
     def _run_scan_all(self, todo):
@@ -423,7 +424,7 @@ class KitService:
             self._batch = {"running": True, "total": len(queue), "done": 0, "failed": 0, "parallel": parallel,
                            "started_at": time(), "current": [], "cancel": False,
                            "rows": [{"id": i, "title": (self.store.get_pack(i) or {}).get("title", str(i)), "state": "wait"} for i in queue]}
-        threading.Thread(target=self._run_batch, args=(queue, parallel), daemon=True, name="kit-batch").start()
+        threading.Thread(target=lowprio.wrap(self._run_batch), args=(queue, parallel), daemon=True, name="kit-batch").start()
         return True
 
     def cancel_batch(self) -> bool:

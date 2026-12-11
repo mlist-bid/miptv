@@ -4,7 +4,7 @@ let noticeTimer;
 export function setCsrf(value) { csrf = value; }
 
 export async function api(path, method = 'GET', body) {
-  const headers = {};
+  const headers = {'X-Panel-Page': (location.hash || '#').slice(1, 80)};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (method !== 'GET' && csrf) headers['X-CSRF-Token'] = csrf;
   const response = await fetch('/api/admin' + path, {

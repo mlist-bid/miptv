@@ -196,6 +196,7 @@ def admin_routes(services):
             supplied = request.headers.get("X-CSRF-Token", "")
             if not supplied.isascii() or not compare_digest(supplied, session["csrf"]):
                 raise HTTPException(403, "Недействительный CSRF-токен")
+        request.state.admin = session["owner"]
         return session
 
     def channel(channel_id):
@@ -1389,7 +1390,18 @@ def admin_routes(services):
         except ValueError:
             down = pct = 0
         throttle.set_limit(down * pct / 100 if down > 0 and 0 < pct < 100 else 0)
+        apply_cpu()
         return throttle.limit_mbit()
+
+    def apply_cpu():
+        """Потолок процессора для сбора EPG (процентов одного ядра; 0 — без потолка). По умолчанию 40 %."""
+        from ..kit import lowprio
+        try:
+            pct = float(cfg.get("EPG_CPU_PCT") or 40)
+        except ValueError:
+            pct = 40.0
+        lowprio.set_cpu_pct(pct)
+        return pct
 
     def apply_proxy():
         from ..kit import proxy
@@ -1487,6 +1499,34 @@ def admin_routes(services):
         cfg.update({"EPG_BW_PCT": str(pct)})
         return speed_info()
 
+    @api.get("/actions")
+    def actions_list(limit: int = 70, admin: str = "", q: str = "", failed: bool = False):
+        """Журнал действий админов: что и когда нажато (последние дни, до 200 строк)."""
+        from .. import actionlog
+        items = actionlog.listing(db, limit, admin.strip(), q.strip(), failed)
+        names = [r["admin"] for r in db.all("SELECT DISTINCT admin FROM admin_log ORDER BY admin")]
+        return {"items": items, "admins": names, "keep_days": actionlog.KEEP_DAYS}
+
+    @api.get("/system/epg-load")
+    def epg_load():
+        """Настройки нагрузки сбора EPG для страницы «Настройки EPG»: процессор, канал, параллельность, текущая загрузка."""
+        import os as _os
+        load = _os.getloadavg()
+        return {"cpu_pct": apply_cpu(), "cores": _os.cpu_count() or 1, "load1": round(load[0], 2), "load5": round(load[1], 2),
+                "speed": speed_info(), "workers": services.kit.options.get("channel_workers", 3),
+                "pause": services.kit.options.get("request_pause", 0.4)}
+
+    @api.put("/system/epg-load/cpu")
+    def epg_load_cpu(body: dict):
+        try:
+            pct = int(body.get("pct"))
+        except (TypeError, ValueError):
+            raise HTTPException(422, "Укажите число от 10 до 400") from None
+        if not 10 <= pct <= 400:
+            raise HTTPException(422, "Допустимо от 10 до 400 процентов одного ядра (100 = одно ядро целиком)")
+        cfg.update({"EPG_CPU_PCT": str(pct)})
+        return epg_load()
+
     @api.post("/pulse")
     def pulse(body: PulseInput, request: Request):
         """Пульс открытой панели: кто онлайн (IP, раздел) и что сейчас обновляется — для значков в шапке."""
@@ -1494,7 +1534,32 @@ def admin_routes(services):
         if not client:
             raise HTTPException(422, "Нет идентификатора вкладки")
         online = services.presence.beat(client, peer(request), clean(body.page, 80), clean(body.title, 80), body.hidden)
-        return {"online": online, "busy": busy(services), "at": int(time())}
+        from .. import livestat
+        try:
+            load = livestat.read(cfg.root, float(cfg.get("NET_DOWN_MBIT") or 0), float(cfg.get("NET_UP_MBIT") or 0), apply_cpu())
+        except Exception:  # noqa: BLE001 — не Linux или нет /proc
+            load = None
+        inbox, sent = services.presence.mailbox(client)
+        return {"online": online, "busy": busy(services), "at": int(time()), "load": load, "inbox": inbox, "sent": sent}
+
+    class MessageInput(BaseModel):
+        client: str = Field(max_length=40)
+        to: str = Field(max_length=12)
+        text: str = Field(min_length=1, max_length=500)
+
+    @api.post("/admin-message")
+    def admin_message(body: MessageInput, request: Request):
+        """Сообщение другому человеку, который сейчас работает в панели: у него оно появится на весь экран."""
+        who = getattr(request.state, "admin", "") + " (" + peer(request) + ")"
+        msg_id = services.presence.send(clean(body.client, 40), clean(body.to, 12), who, body.text)
+        if not msg_id:
+            raise HTTPException(404, "Этого человека уже нет в панели")
+        return {"id": msg_id}
+
+    @api.post("/admin-message/seen")
+    def admin_message_seen(body: dict):
+        services.presence.mark_seen(clean(body.get("client"), 40), int(body.get("id") or 0))
+        return {"ok": True}
 
     @api.get("/system/fleet")
     def fleet_info():

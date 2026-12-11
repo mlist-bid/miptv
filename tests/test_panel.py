@@ -303,7 +303,7 @@ def test_scan_mac_cannot_be_pinned_to_channel(authorized):
 def test_health_reports_version(authorized):
     client, _ = authorized
     data = client.get("/api/health").json()
-    assert data["status"] == "ok" and data["version"] == "1.169.7"
+    assert data["status"] == "ok" and data["version"] == "1.170"
 
 
 def test_channel_identifier_is_normalized_and_errors_are_specific(authorized):
@@ -659,3 +659,31 @@ def test_fleet_monitoring_rates_key_line_and_endpoints(authorized, monkeypatch):
     assert round(view["rx"]) == 1_000_000 and round(view["tx"]) == 200_000 and view["net"]["eth0"]["rxp"] == 100
     point = fleet.Fleet.point(view)
     assert point["rx"] == 1_000_000 and 0 <= point["mem"] <= 100
+
+
+def test_admin_actions_are_logged_with_page_and_result(authorized):
+    client, headers = authorized
+    r = client.put("/api/admin/system/epg-load/cpu", json={"pct": 55}, headers=headers | {"X-Panel-Page": "epg/settings"})
+    assert r.status_code == 200 and r.json()["cpu_pct"] == 55
+    items = client.get("/api/admin/actions").json()["items"]
+    row = next(i for i in items if i["path"] == "/system/epg-load/cpu")
+    assert row["label"] == "Настройки EPG: потолок процессора" and row["page"] == "epg/settings" and row["status"] == 200 and row["admin"] == "operator"
+    bad = client.put("/api/admin/system/epg-load/cpu", json={"pct": 1}, headers=headers)
+    assert bad.status_code == 422
+    failed = client.get("/api/admin/actions?failed=true").json()["items"]
+    assert failed and failed[0]["status"] == 422
+
+
+def test_pulse_returns_load_and_admin_messages(authorized):
+    client, headers = authorized
+    a = client.post("/api/admin/pulse", json={"client": "aaaaaa111111", "page": "epg/kit", "title": "EPG KIT", "hidden": False}, headers=headers).json()
+    assert "load" in a and a["inbox"] == []
+    client.post("/api/admin/pulse", json={"client": "bbbbbb222222", "page": "overview", "title": "Обзор", "hidden": False}, headers=headers)
+    sent = client.post("/api/admin/admin-message", json={"client": "aaaaaa111111", "to": "bbbbbb", "text": "Не нажимай «Обновить»"}, headers=headers)
+    assert sent.status_code == 200
+    got = client.post("/api/admin/pulse", json={"client": "bbbbbb222222", "page": "overview", "title": "Обзор", "hidden": False}, headers=headers).json()
+    assert got["inbox"][0]["text"].startswith("Не нажимай")
+    client.post("/api/admin/admin-message/seen", json={"client": "bbbbbb222222", "id": got["inbox"][0]["id"]}, headers=headers)
+    mine = client.post("/api/admin/pulse", json={"client": "aaaaaa111111", "page": "epg/kit", "title": "EPG KIT", "hidden": False}, headers=headers).json()
+    assert mine["sent"][0]["seen_at"] > 0
+    assert client.post("/api/admin/admin-message", json={"client": "aaaaaa111111", "to": "zzzzzz", "text": "x"}, headers=headers).status_code == 404

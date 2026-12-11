@@ -16,6 +16,8 @@ import {fleetSection} from './fleet.js';
 import {startPulse} from './pulse.js';
 import {epgView} from './epg.js';
 import {auditTabs, brokenView, collectView, healthView, incidentsView} from './health.js';
+import {proxyCard, speedCard} from './epgsettings.js';
+import {actionsView} from './actions.js';
 
 const main = document.querySelector('#main');
 const keysOfRules = ['min_year', 'max_year', 'min_minutes', 'max_minutes', 'min_rating', 'max_rating'];
@@ -858,65 +860,6 @@ async function logsView() {
     card(el('p', {className: 'muted'}, 'Сюда приходят журналы ошибок из приложения: абонент нажимает «Отправить оператору» в «Журнале ошибок». Пароли и адреса в журнале скрыты.'), tabs, list, viewer))};
 }
 
-async function speedCard() {
-  let sp = await api('/system/speed');
-  const body = el('div', {});
-  const draw = () => {
-    const label = sp.down_mbit ? `Скачивание ${sp.down_mbit} Мбит/с, отдача ${sp.up_mbit} Мбит/с (замер ${new Date(Number(sp.at) * 1000).toLocaleString('ru-RU')}).` : 'Замера ещё не было.';
-    const pct = el('input', {type: 'number', min: '5', max: '100', value: sp.pct, 'aria-label': 'Процент канала под EPG', style: 'width:5em'});
-    const status = el('p', {className: 'muted', role: 'status'}, '');
-    body.replaceChildren(
-      el('p', {}, label),
-      el('p', {className: 'muted'}, sp.limit_mbit ? `Сбор EPG сейчас ограничен: не быстрее ${sp.limit_mbit.toFixed(1)} Мбит/с.` : 'Сбор EPG не ограничен.'),
-      bar(action('Замерить скорость (около 10 секунд)', async () => { status.textContent = 'Идёт замер… каналы на сервере могут на секунды притормозить.'; try { sp = await api('/system/speed/test', 'POST', {}); draw(); } catch (e) { status.textContent = 'Замер не удался: ' + e.message; } }, true)),
-      el('p', {}, 'Отдавать сбору EPG не больше ', pct, ' % канала (100 — без ограничения). ',
-        action('Сохранить', async () => { try { sp = await api('/system/speed/percent', 'PUT', {pct: Number(pct.value)}); draw(); } catch (e) { status.textContent = e.message; } })),
-      status);
-  };
-  draw();
-  return card(el('h2', {}, 'Скорость канала в интернет'), body,
-    el('p', {className: 'muted'}, 'Замер идёт через speed.cloudflare.com. Лимит считается от замеренной скорости скачивания: например, 1000 Мбит/с и 20 % — сбор EPG не быстрее 200 Мбит/с, остальное остаётся каналам.'));
-}
-
-async function proxyCard() {
-  let px = await api('/system/proxy');
-  const body = el('div', {});
-  const draw = () => {
-    const url = el('input', {type: 'text', placeholder: px.url_set ? px.url_masked + ' (сохранён; введите новый, чтобы заменить)' : 'http://логин:пароль@хост:порт', 'aria-label': 'Адрес прокси', style: 'width:100%'});
-    const hosts = el('textarea', {rows: '4', 'aria-label': 'Сайты через прокси', style: 'width:100%', placeholder: 'bnt.bg\npinkx.eu'}, px.hosts);
-    const status = el('pre', {className: 'muted', role: 'status', style: 'white-space:pre-wrap'}, '');
-    body.replaceChildren(
-      el('p', {}, px.url_set ? 'Прокси сохранён: ' + px.url_masked : 'Прокси не задан — все сайты качаются напрямую.'),
-      el('label', {}, 'Адрес прокси', url),
-      el('label', {}, 'Какие сайты качать через прокси (по одному в строке; «*» — все)', hosts),
-      bar(
-        action('Сохранить', async () => { try { px = await api('/system/proxy', 'PUT', {url: url.value, hosts: hosts.value}); draw(); } catch (e) { status.textContent = e.message; } }, true),
-        action('Проверить', async () => { status.textContent = 'Проверяю…'; try { const r = await api('/system/proxy/test', 'POST', {}); status.textContent = 'Без прокси: ' + JSON.stringify(r.direct) + '\nЧерез прокси: ' + JSON.stringify(r.proxy) + '\n(должны быть разные IP-адреса)'; } catch (e) { status.textContent = e.message; } }),
-        action('Убрать прокси', async () => { try { px = await api('/system/proxy', 'PUT', {url: '', clear: true, hosts: ''}); draw(); } catch (e) { status.textContent = e.message; } })),
-      status);
-  };
-  draw();
-  const ua = el('div', {});
-  const drawUa = () => {
-    const urls = el('textarea', {rows: '3', 'aria-label': 'Украинские прокси', style: 'width:100%', placeholder: px.ua_urls_masked?.length ? px.ua_urls_masked.join('\n') + '\n(сохранены; введите новые, чтобы заменить)' : 'http://логин:пароль@195.234.6.153:18888\nhttp://логин:пароль@195.234.6.155:18888'});
-    const hosts = el('textarea', {rows: '3', 'aria-label': 'Сайты через украинские прокси', style: 'width:100%', placeholder: 'api-prosto-player.prosto.tv'}, px.ua_hosts || '');
-    const status = el('pre', {className: 'muted', role: 'status', style: 'white-space:pre-wrap'}, '');
-    const state = (px.ua_urls_masked || []).map((u, i) => u + (px.ua_alive?.[i] ? ' — отвечает' : ' — НЕ отвечает')).join('\n');
-    ua.replaceChildren(el('h3', {}, 'Прокси с украинским IP (два сервера, запасной включается сам)'),
-      el('pre', {className: 'muted', style: 'white-space:pre-wrap'}, state || 'Не заданы.'),
-      el('label', {}, 'Адреса (по одному в строке: сначала основной, потом запасной)', urls),
-      el('label', {}, 'Какие сайты качать через них (по одному в строке)', hosts),
-      bar(
-        action('Сохранить', async () => { try { px = await api('/system/proxy', 'PUT', {ua_urls: urls.value, ua_hosts: hosts.value}); drawUa(); } catch (e) { status.textContent = e.message; } }, true),
-        action('Проверить оба', async () => { status.textContent = 'Проверяю…'; try { const r = await api('/system/proxy/test', 'POST', {ua: true}); status.textContent = Object.entries(r).map(([k, v]) => k + ': ' + JSON.stringify(v)).join('\n') + '\n(IP должны быть украинскими и разными)'; } catch (e) { status.textContent = e.message; } }),
-        action('Убрать', async () => { try { px = await api('/system/proxy', 'PUT', {ua_urls: '', ua_hosts: '', ua_clear: true}); drawUa(); } catch (e) { status.textContent = e.message; } })),
-      status);
-  };
-  drawUa();
-  return card(el('h2', {}, 'Прокси для EPG'), body, ua,
-    el('p', {className: 'muted'}, 'Для сайтов, которые не открываются с IP сервера (бан хостинга, «недоступно в вашей стране»): bnt.bg, pinkx.eu. Нужен HTTP-прокси на сервере в стране, где сайт открывается. Остальные сайты идут напрямую.'));
-}
-
 async function serverView() {
   const info = await api('/system');
   const used = info.disk.percent;
@@ -984,7 +927,8 @@ async function render() {
         card(channels.length ? channels.map(channel => el('a', {href: '#schedule/' + encodeURIComponent(channel.id)}, channel.name))
           : el('p', {className: 'empty'}, 'ТВ-каналов пока нет')))};
     } else if (page === 'overview') view = await overview();
-    else if (page === 'audit') { view = await auditView(); view.node.insertBefore(auditTabs('audit'), view.node.children[1]); }
+    else if (page === 'audit') { view = await actionsView(); view.node.insertBefore(auditTabs('audit'), view.node.children[1]); }
+    else if (page === 'audit/playlists') { view = await auditView(); view.node.insertBefore(auditTabs('audit/playlists'), view.node.children[1]); }
     else if (page === 'audit/health' || page === 'health') view = await healthView();
     else if (page === 'audit/incidents') view = await incidentsView();
     else if (page === 'audit/broken') view = await brokenView();
