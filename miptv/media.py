@@ -128,16 +128,23 @@ class Media:
         # источник (портал) нередко закрывает соединение посреди фильма — за сутки ~100 «обрывов» по всем каналам, каждый давал
         # перезапуск мультиплексора и зависание картинки у зрителей. ffmpeg сам переподключается с того же байта (Range);
         # если сервер Range не поддерживает, ffmpeg завершается как раньше, и канал продолжает «с этого места» по старой схеме.
-        again = ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_at_eof", "1", "-reconnect_delay_max", "8"] if str(url).startswith("http") else []
+        # ТОЛЬКО на этом сервере: на «Сталкере» принудительная команда (worker.py) пускает лишь свой список флагов и на любой другой
+        # отвечает «отказ» (код 2) — из-за этого с 1.169.6 22 канала ушли со «Сталкера» на «Оператора» и перегрузили его
+        again = ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_at_eof", "1", "-reconnect_delay_max", "8"] if str(url).startswith("http") and not remote else []
+        fix_ps = [] if remote else ["-bsf:v", "h264_mp4toannexb,dump_extra=freq=keyframe"]
         args = ["-loglevel", "info", "-nostats", "-re", *INPUT, *again, "-err_detect", "ignore_err", *start, "-i", url, *maps,
                 "-c:v", "copy",
                 # SPS/PPS в каждый ключевой кадр: у фильмов с «плавным обновлением» (intra-refresh, нет IDR) и после перехода на
                 # середину фильма (-ss) параметры кадра были только в самом первом пакете, и плеер, подключившийся позже, писал
                 # «non-existing PPS 0 referenced» — ни картинки, ни звука (11.12 ShowTime APOCALYPSE, «Земля будущего»)
-                "-bsf:v", "h264_mp4toannexb,dump_extra=freq=keyframe", *sound, "-disposition:a:0", "default", "-disposition:a:1", "0",
+                *fix_ps, *sound, "-disposition:a:0", "default", "-disposition:a:1", "0",
                 "-sn", "-dn", "-muxdelay", "0", "-muxpreload", "0",
                 "-output_ts_offset", f"{offset + 1.4:.3f}", "-f", "mpegts", "pipe:1"]
         if remote:
+            bad = [a for a in args if a.startswith("-") and not a.lstrip("-").replace(".", "").isdigit()
+                   and a not in WORKER_FLAGS and not re.match(r"^-metadata:s:a:\d$", a)]
+            if bad:  # не отправлять на «Сталкер» то, что его worker.py отклонит: лучше идти здесь, чем падать там
+                raise MediaError("Флаги не разрешены на сервере эфира: " + " ".join(bad))
             # тяжёлая часть (чтение фильма и перекодирование звука) идёт на другом сервере; сюда приходит готовый
             # MPEG-TS через ssh, а HLS-мультиплексор (копирование, дёшево) и отдача потока остаются здесь
             return self.remote(remote, args, stdout=output, stderr=self.errors(name, "film"))
@@ -186,6 +193,10 @@ class Media:
             raise MediaError("Не удалось запустить ffmpeg") from None
 
 
+# флаги, которые пропускает worker.py на «Сталкере» (копия его FLAGS; менять только вместе с ним, см. tests/test_v1169.py)
+WORKER_FLAGS = {"-loglevel", "-nostats", "-re", "-rw_timeout", "-protocol_whitelist", "-user_agent", "-err_detect", "-ss", "-i",
+                "-map", "-c:v", "-c:a", "-aac_coder", "-b:a", "-ac", "-ar", "-disposition:a:0", "-disposition:a:1", "-sn", "-dn",
+                "-muxdelay", "-muxpreload", "-output_ts_offset", "-f", "-fflags"}
 WORKERS = {"stalker": {"title": "Сталкер", "host": "5.9.79.186", "port": "8439"}}
 
 

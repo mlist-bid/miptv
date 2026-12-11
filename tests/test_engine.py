@@ -378,3 +378,21 @@ def test_mux_dying_right_after_start_four_times_skips_film(services, channel, fi
     finally:
         runner.stop.set()
         runner.thread.join(8)
+
+
+def test_remote_film_uses_only_flags_allowed_by_stalker_worker(services):
+    """1.169.6–1.170: новые флаги (-reconnect*, -bsf:v) worker.py на «Сталкере» отклонял (код 2) — 22 канала ушли на «Оператора»."""
+    import re
+    from miptv.media import WORKER_FLAGS
+    info = select_streams(PROBE)
+    got = {}
+    media = Media(services.config, run=lambda *a, **k: SimpleNamespace(stdout=json.dumps(PROBE)), spawn=lambda *a, **k: SimpleNamespace())
+    media.remote = lambda server, args, **streams: got.setdefault("args", args)
+    media.film("https://video.invalid/demo", info, 10, subprocess.DEVNULL, 120, name="x", remote="stalker")
+    flags = [a for a in got["args"] if a.startswith("-") and not a.lstrip("-").replace(".", "").isdigit() and not re.match(r"^-metadata:s:a:\d$", a)]
+    assert set(flags) <= WORKER_FLAGS, set(flags) - WORKER_FLAGS
+    assert "-bsf:v" not in got["args"] and "-reconnect" not in got["args"]
+    local = []
+    media2 = Media(services.config, run=lambda *a, **k: SimpleNamespace(stdout=json.dumps(PROBE)), spawn=lambda args, **k: local.append(args))
+    media2.film("https://video.invalid/demo", info, 10, subprocess.DEVNULL)
+    assert "-bsf:v" in local[0] and "-reconnect" in local[0]

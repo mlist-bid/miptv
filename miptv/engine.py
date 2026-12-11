@@ -72,6 +72,8 @@ class Channel:
         self.running_on = None
         self.remote_note = None        # почему канал, назначенный на сервер эфира, сейчас идёт здесь
         self.film_process = None
+        self.return_wait = 300.0       # через сколько секунд снова пробовать вернуться на сервер эфира (растёт при неудачах до 30 мин)
+        self.return_at = 0.0
         self.hopping = False           # канал переносят на другой сервер: текущий фильм продолжится с того же места
         self.thread = Thread(target=self.run, daemon=True, name=f"channel-{channel}")
         self.lock = RLock()
@@ -99,6 +101,26 @@ class Channel:
             return None
         from .media import worker_ready
         return wanted if worker_ready(self.config, wanted) else None
+
+    def back_to_server_due(self, began):
+        """Пора ли вернуть канал на назначенный сервер эфира (проверка раз в ~20 с, попытки с нарастающей паузой 5→10→20→30 мин)."""
+        now = monotonic()
+        if now < self.remote_down_until or now < self.return_at or now - began < 30:
+            return False
+        self.return_at = now + 20      # саму базу читаем редко
+        record = self.db.one("SELECT rules FROM channels WHERE id=?", (self.id,))
+        try:
+            wanted = json.loads(record["rules"]).get("server") if record else None
+        except (ValueError, TypeError):
+            wanted = None
+        if not wanted or wanted == "operator":
+            return False
+        from .media import worker_ready
+        if not worker_ready(self.config, wanted):
+            return False
+        self.return_at = now + self.return_wait
+        self.log(f"Канал назначен на сервер «{wanted}», но идёт здесь — переношу обратно с этого же места")
+        return True
 
     def status(self):
         next_film = self.schedule.peek(self.id)
@@ -343,6 +365,12 @@ class Channel:
                         end_process(process)
                         break
                     elapsed = monotonic() - began
+                    if not where and self.back_to_server_due(began):
+                        # канал назначен на сервер эфира, но идёт здесь (тот не ответил раньше): не ждать конца фильма (до 2–3 часов),
+                        # а при первой возможности перенести с этого же места — иначе «Оператор» тащит чужую нагрузку
+                        self.hopping = True
+                        end_process(process)
+                        break
                     if elapsed > remaining + 90:
                         end_process(process)
                         break
@@ -360,6 +388,8 @@ class Channel:
                         on_air()
                     if survived and monotonic() - survived >= 120:
                         self.healthy = True
+                        if where:
+                            self.return_wait = 300.0   # сервер эфира снова работает — паузу возврата сбрасываем
                     if future is None and remaining - elapsed <= PREFETCH_SECONDS:
                         pending = self.schedule.peek(self.id)
                         if pending:
@@ -381,7 +411,9 @@ class Channel:
                     offset += min(info.duration, elapsed) + 0.15
                 elif where and code != 0 and elapsed < 30 and not stalled:
                     # ssh до сервера эфира не прошёл: фильм не пропускаем, 5 минут канал идёт здесь, потом снова пробует туда
-                    self.remote_down_until = monotonic() + 300
+                    self.remote_down_until = monotonic() + self.return_wait
+                    self.return_at = self.remote_down_until
+                    self.return_wait = min(self.return_wait * 2, 1800.0)
                     tail = self.errors_text()
                     self.remote_note = ("нет связи с хранилищем фильмов" if re.search(r"Connection|timed out|refused|Network", tail)
                                         else "ssh до сервера не прошёл" if code == 255 else f"ffmpeg там завершился с кодом {code}")

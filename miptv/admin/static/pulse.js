@@ -68,7 +68,6 @@ export function startPulse() {
     done.addEventListener('click', async () => { box.remove(); document.title = origTitle; try { await api('/admin-message/seen', 'POST', {client: id, id: msg.id}); } catch { /* повторим на следующем пульсе */ } beat(); });
     document.body.append(box);
     done.focus();
-    try { if ('Notification' in window && Notification.permission === 'granted') new Notification('Сообщение в панели miptv', {body: msg.who + ': ' + msg.text}); } catch { /* уведомления недоступны */ }
     document.title = '✉ Новое сообщение — miptv';
   }
 
@@ -106,7 +105,7 @@ export function startPulse() {
           send.addEventListener('click', () => draft.trim() && sendMessage(p.client, draft.trim()));
           setTimeout(() => area.focus(), 0);
           return el('div', {className: 'pulse-compose'}, area, send);
-        })() : (() => { const b = el('button', {type: 'button'}, 'Отправить сообщение'); b.addEventListener('click', () => { composeTo = p.client; try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch { /* ок */ } draw(); }); return b; })()))),
+        })() : (() => { const b = el('button', {type: 'button'}, 'Отправить сообщение'); b.addEventListener('click', () => { composeTo = p.client; draw(); }); return b; })()))),
       ...(data.sent?.length ? [el('strong', {}, 'Ваши сообщения'), ...data.sent.map(m => el('small', {className: m.seen_at ? 'ok' : 'muted'}, '«' + m.text.slice(0, 60) + '» — ' + (m.seen_at ? 'прочитано в ' + new Date(m.seen_at * 1000).toLocaleTimeString('ru-RU') : 'доставлено, ещё не прочитано')))] : []),
       people.length > 1 ? el('small', {className: 'muted'}, 'Вы работаете под одним логином вдвоём: смотрите раздел соседа, чтобы не менять одно и то же.') : null);
     }

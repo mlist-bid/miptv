@@ -347,3 +347,9 @@
 - Настройки EPG: `#epg/settings` (`epgsettings.js`; speedCard/proxyCard перенесены туда из app.js, остались и в Сервере), API `/system/epg-load`, `/system/epg-load/cpu`.
 - Журнал действий: таблица admin_log (миграция), `miptv/actionlog.py` + middleware в server.py (все POST/PUT/PATCH/DELETE админа; тела не пишутся), заголовок X-Panel-Page из common.js `api()`, `GET /actions`, вид `actions.js`; старый журнал плейлистов — вкладка audit/playlists.
 - Шапка: `livestat.py` (cpu/сеть/память/диск из /proc), chip «⚙», сообщения между админами (Presence.send/mailbox, /admin-message, /admin-message/seen), оверлей на весь экран. Сводка EPG KIT (statsStrip в kit.js). Откат: вернуть 1.169.7 (tar).
+
+## 1.170.1 (11.12)
+- 19:13 каналы на «Сталкере» падают «ffmpeg там завершился с кодом 2», идут на Операторе (22 шт., CPU 94%). Причина: `worker.py` на Сталкере — allowlist флагов; мои `-reconnect*` (1.169.6) и `-bsf:v` (1.169.7) → deny → exit 2. Фикс: в `media.film` для `remote` эти флаги не добавляются; `WORKER_FLAGS` (копия allowlist) + проверка перед `self.remote(...)` (MediaError); тест `test_remote_film_uses_only_flags_allowed_by_stalker_worker`. SPS/PPS-фикс для Сталкера требует правки worker.py (бэкап + rollback-stalker.sh) — не сделано, ждёт «да».
+- Автовозврат: `ChannelRunner.back_to_server_due` — если канал назначен на сервер эфира, но идёт на Операторе, а `remote_down_until` истёк и worker жив, фильм прерывается (hopping) и продолжается на сервере с того же места; паузы 5→10→20→30 мин (`return_wait`), сброс после 120 с успешной работы на сервере.
+- pulse.js: убраны Notification.requestPermission / new Notification (только оверлей в окне).
+- Откат: вернуть 1.170 (tar).
