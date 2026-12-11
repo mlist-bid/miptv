@@ -1508,6 +1508,21 @@ def _extract_series_and_category(title: str, title_sec: IniSection | None) -> tu
     return title, series, category
 
 
+def _category_from_text(category_sec: IniSection | None, title: str, desc: str) -> str:
+    """Категория по строкам «category <тип> = "слово"» в секции [category]: ищем слово в названии и в начале описания
+    (сайты вроде тв-програма.bg пишут жанр первым словом описания: «Филм, САЩ, 2003.», «Новинарска, информационна емисия…»)."""
+    if category_sec is None:
+        return ""
+    hay = (title + " | " + desc[:90]).casefold()
+    for _, k, expr in category_sec.lines:
+        if k.startswith("category ") and expr:
+            needle = str(parse_expr(expr)[1]).casefold()
+            if needle and needle in hay:
+                cat_key = k.split(None, 1)[1]
+                return CATEGORY_NAMES.get(cat_key, cat_key)
+    return ""
+
+
 class KitScriptRunner:
     """Выполняет KIT-скрипты провайдера с заданным HTTP-загрузчиком и локальными файлами провайдера."""
 
@@ -2212,6 +2227,8 @@ class KitScriptRunner:
                 cctx.series_val = series
                 category = self._eval_result(category_sec, cctx).strip() or auto_cat
                 desc = self._eval_result(desc_sec, cctx).strip()
+                if not category:
+                    category = _category_from_text(category_sec, raw_title, desc)
                 country = self._eval_result(country_sec, cctx).strip()
                 rating = ""
                 year_val = None

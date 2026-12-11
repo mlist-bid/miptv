@@ -1999,3 +1999,36 @@ def test_dir_bg_style_days_get_their_own_dates():
     assert when["D13"].startswith("13.12")
     night = next(p.start_utc for p in items if p.title == "TODAY-NIGHT")
     assert night > next(p.start_utc for p in items if p.title == "TODAY")  # 00:30 после 20:20 — уже следующие сутки
+
+
+def test_tv_programa_bg_rebuilt_script_reads_titles_desc_and_category():
+    """тв-програма.bg: абсолютные ссылки /predavane/, «Название - описание», жанр из начала описания, месяц в подписи даты — с маленькой буквы."""
+    from datetime import date
+    from miptv.kit.fixes import REPLACE_FILES, apply_fixes, virtual_file
+    old = 'version="2.00"\r\n[container] var[title]\r\n\t!begin = "<a href=\\"/predavane/"\r\n'
+    fixed, changed = apply_fixes("tv-programa-bg", {"schedule.ini": old})
+    assert changed and "/predavane/" in fixed["schedule.ini"]
+    again, changed2 = apply_fixes("tv-programa-bg", fixed)
+    assert not changed2  # повторно не трогаем
+    dates = virtual_file("dates.txt")
+    t = date.today()
+    assert f"site3={t.day} " in dates and "Декември" not in dates and "декември" in dates.lower()
+    page = (Path(__file__).parent / "fixtures/tv_programa_bg_bnt.html").read_text(encoding="utf-8")
+    # страница сохранена за 11.12.2026 — подставим эту дату в dates.txt
+    dates = '["%s">|url=Петък|]\n["%s">|site3=11 декември 2026|]' % (t.isoformat(), t.isoformat())
+
+    class Fake:
+        def fetch(self, url, **kw):
+            return dates if "dates.txt" in url else page
+    runner = KitScriptRunner("tv-programa-bg", {"schedule.ini": fixed["schedule.ini"], "provider.ini": 'version="2.02"\n[settings]\n',
+                                                "dates.txt": dates}, fetcher=Fake(), tz_name="Europe/Sofia")
+    items = runner.run_schedule(channel={"number": "https://www.xn----8sbafg9clhjcp.bg/tv/bnt/", "name": "BNT", "region": "1"}, days=1)
+    by = {p.title: p for p in items}
+    assert len(items) >= 35
+    assert "Сляп хоризонт" in by and by["Сляп хоризонт"].category == "Фильмы"
+    assert by["Сляп хоризонт"].description.startswith("Филм, САЩ, 2003")
+    assert by["По света и у нас"].category == "Новости"
+    assert by["Спортни новини"].category == "Спорт"
+    assert by["Купичката на дядо"].category == "Детские"
+    assert by["Телепазарен прозорец"].description == ""
+    assert "100% будни" in by  # вложенный <strong> внутри названия не режет его
