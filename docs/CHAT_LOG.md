@@ -366,3 +366,7 @@
 - 21:42 источник «tv-programa-bg» (тв-програма.bg): ошибка на всех каналах. Причины: абсолютные ссылки `/predavane/` (старый скрипт искал `<a href="/predavane/`) и месяц в подписи даты теперь строчными («11 декември») — `dates.txt` (fixes.virtual_file) генерировал с заглавной. Скрипт пересобран целиком (`fixes._TVP_BG_SCHEDULE`, подмена через REPLACE_FILES по маркеру старого скрипта): title/desc из одного `<a>` (`Название - описание`), категория из начала описания (новая функция `_category_from_text` в dsl.py для строк `category … =` в секции [category]).
 - Тест `test_tv_programa_bg_rebuilt_script_reads_titles_desc_and_category` (фикстура tests/fixtures/tv_programa_bg_bnt.html).
 - Откат: вернуть 1.170.3 (tar).
+
+## 1.170.5 (12.12)
+- 23:58 Израиль, источник yes-ru.co.il-(UTC)-2026-var: у всех каналов одна программа (канала 0). Причина: `[global] name[global]` (target_kind=name) не попадал в список сужающих global в `run_schedule` (dsl.py ~2084–2096). Теперь `target_kind in (None, "name")`. Тест `test_global_name_block_narrows_page_to_channel_yes_ru`. Проверено на живой странице: канал 81 = «Глазки закрывай… - 8» как в КИТ.
+- Откат: вернуть 1.170.4 (tar).

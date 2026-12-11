@@ -2081,19 +2081,20 @@ class KitScriptRunner:
         base_date_dt = pctx.current_dt
         # Выполним [global] var[...] которые стоят ДО [global] all turn, если есть
         global_all_sec = next((s for s in sections if s.kind == "global" and "all" in s.flags and s.target_kind is None), None)
-        single_globals = [s for s in sections if s.kind == "global" and s.target_kind is None and "all" not in s.flags]
+        single_globals = [s for s in sections if s.kind == "global" and s.target_kind in (None, "name") and "all" not in s.flags]
         global_vars = [s for s in sections if s.kind == "global" and s.target_kind in ("var", "arr")]
 
         # Применяем одиночный [global] (start/finish сужение страницы)
         scope = page_text
         # [global] var[...] читается с того места страницы, где он стоит в файле: если ниже ещё есть сужающие [global],
         # переменную считаем сразу на текущем (шире) тексте — иначе её данные (напр. дата в шапке) уже отрезаны.
-        glob_order = [s for s in sections if s.kind == "global" and s.target_kind is None and "all" not in s.flags]
+        glob_order = [s for s in sections if s.kind == "global" and s.target_kind in (None, "name") and "all" not in s.flags]
         last_narrow_pos = max((sections.index(g) for g in glob_order), default=-1)
         for sec_g in sections:
             if sec_g.kind != "global":
                 continue
-            if sec_g.target_kind is None and "all" not in sec_g.flags:
+            # «[global] name[имя]» (yes-ru.co.il) — такой же сужающий блок, имя только метка; раньше игнорировался и у всех каналов была одна программа
+            if sec_g.target_kind in (None, "name") and "all" not in sec_g.flags:
                 scope = self._apply_single_global(sec_g, scope, pctx)
             elif sec_g.target_kind in ("var", "arr") and sections.index(sec_g) < last_narrow_pos:
                 val_g = _run_var_block(sec_g, scope, pctx)

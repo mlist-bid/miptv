@@ -2032,3 +2032,27 @@ def test_tv_programa_bg_rebuilt_script_reads_titles_desc_and_category():
     assert by["Купичката на дядо"].category == "Детские"
     assert by["Телепазарен прозорец"].description == ""
     assert "100% будни" in by  # вложенный <strong> внутри названия не режет его
+
+
+def test_global_name_block_narrows_page_to_channel_yes_ru():
+    """yes-ru.co.il: «[global] name[global]» — сужающий блок; раньше его игнорировали и у всех каналов была программа первого."""
+    def ul(n, titles, active=""):
+        li = "".join(f'<li><div class="tvguide-schedule-text"><div class="tvguide-schedule-time">{10+i}:00 - 11:00</div>'
+                     f'<div class="tvguide-schedule-title">{t}</div></div></li>' for i, t in enumerate(titles))
+        return f'<ul class="tvguide-schedule{active}" id="tvguide-schedule-{n}">{li}</ul>'
+    page = ul(0, ["ZERO"], " active") + ul(1, ["ONE-A", "ONE-B"]) + ul(2, ["TWO-A"])
+    sched = ('version="2.00"\n[settings]\n\tchar set = "utf-8"\n[url]\n\turl = "https://x.test/g"\n'
+             '[global] name[global]\n\t!start = "<ul class=\\"tvguide-schedule\\" id=\\"tvguide-schedule-" + Channel.Number + "\\""\n\t!finish = "</ul>"\n'
+             '[container] all turn\n\tstart = "<div class=\\"tvguide-schedule-text\\""\n'
+             '[container] var[time]\n\t!begin = "class=\\"tvguide-schedule-time\\""\n\t!end = "</div>"\n\tremove after = " -"\n\tremove xml tags\n\ttrim spaces\n'
+             '[time]\n\tresult = Date.Parse(Var[time], "HH:mm")\n'
+             '[container] var[title]\n\t!begin = "div class=\\"tvguide-schedule-title\\""\n\t!end = "</div>"\n\tremove xml tags\n\ttrim spaces\n'
+             '[title]\n\tresult = Var[title]\n')
+
+    class Fake:
+        def fetch(self, url, **kw):
+            return page
+    r = KitScriptRunner("t", {"schedule.ini": sched, "provider.ini": 'version="2.02"\n[settings]\n'}, fetcher=Fake(), tz_name="Europe/Kyiv")
+    one = [p.title for p in r.run_schedule(channel={"number": "1", "name": "a", "region": "1"}, days=1)]
+    two = [p.title for p in r.run_schedule(channel={"number": "2", "name": "b", "region": "1"}, days=1)]
+    assert one == ["ONE-A", "ONE-B"] and two == ["TWO-A"]
