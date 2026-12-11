@@ -125,7 +125,11 @@ class Media:
             tags += [f"-metadata:s:a:{number}", f"language={code}", f"-metadata:s:a:{number}", f"title={title}"]
         sound = ["-c:a", "aac", "-aac_coder", "fast", "-b:a", "128k", "-ac", "2", "-ar", "48000", *tags]
         start = ["-ss", f"{seek:.0f}"] if seek and seek > 0 else []
-        args = ["-loglevel", "info", "-nostats", "-re", *INPUT, "-err_detect", "ignore_err", *start, "-i", url, *maps,
+        # источник (портал) нередко закрывает соединение посреди фильма — за сутки ~100 «обрывов» по всем каналам, каждый давал
+        # перезапуск мультиплексора и зависание картинки у зрителей. ffmpeg сам переподключается с того же байта (Range);
+        # если сервер Range не поддерживает, ffmpeg завершается как раньше, и канал продолжает «с этого места» по старой схеме.
+        again = ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_at_eof", "1", "-reconnect_delay_max", "8"] if str(url).startswith("http") else []
+        args = ["-loglevel", "info", "-nostats", "-re", *INPUT, *again, "-err_detect", "ignore_err", *start, "-i", url, *maps,
                 "-c:v", "copy", *sound, "-disposition:a:0", "default", "-disposition:a:1", "0",
                 "-sn", "-dn", "-muxdelay", "0", "-muxpreload", "0",
                 "-output_ts_offset", f"{offset + 1.4:.3f}", "-f", "mpegts", "pipe:1"]
