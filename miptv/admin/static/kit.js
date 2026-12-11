@@ -102,7 +102,11 @@ const DAY_NAMES = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 function scheduleText(days, hours) {
   const set = String(days || '').split(',').map(x => Number(x)).filter(x => x >= 1 && x <= 7);
   const d = set.length && set.length < 7 ? set.map(x => DAY_NAMES[x - 1]).join(', ') : 'ежедневно';
-  return d + ' в ' + (hours || '9') + ':00';
+  const times = String(hours || '9').split(/[,;]/).map(x => x.trim()).filter(Boolean).map(x => {
+    const m = x.match(/^(\d{1,2})(?:\s*[:.]\s*(\d{1,2}))?$/);
+    return m ? m[1] + ':' + String(m[2] || 0).padStart(2, '0') : x;
+  });
+  return d + ' в ' + times.join(', ');
 }
 
 // Окно выбора дней недели и часов (общее для набора и источника). onSave получает {schedule_days, schedule_hours}.
@@ -112,13 +116,13 @@ function scheduleDialog(host, title, days, hours, onSave, allowEmptyHours = fals
     const input = el('input', {type: 'checkbox', checked: !chosen.size || chosen.has(i + 1)});
     return {i: i + 1, input, node: el('label', {className: 'kit-day'}, input, n)};
   });
-  const hoursInput = el('input', {value: hours || '', placeholder: allowEmptyHours ? 'как у набора' : '9'});
+  const hoursInput = el('input', {value: hours || '', placeholder: allowEmptyHours ? 'как у набора' : '9 или 7:30'});
   setTimeout(() => host.scrollIntoView({block: 'center', behavior: 'smooth'}), 30);
   host.replaceChildren(card(
     el('h2', {}, title),
-    muted('Отметьте дни недели, когда обновлять, и часы (0–23, можно несколько через запятую: 4,16). Все дни отмечены = каждый день. Время — по часовому поясу набора.'),
+    muted('Отметьте дни недели, когда обновлять, и время: часы и минуты (например 9 или 7:30; можно несколько через запятую: 4:15, 16:30). Все дни отмечены = каждый день. Время — по часовому поясу набора.'),
     el('div', {className: 'bar'}, boxes.map(b => b.node)),
-    el('label', {}, 'Часы', hoursInput),
+    el('label', {}, 'Время (часы:минуты)', hoursInput),
     bar(
       action('Сохранить', async () => {
         const picked = boxes.filter(b => b.input.checked).map(b => b.i);
@@ -220,7 +224,7 @@ async function packsListView() {
       el('h3', {}, 'Для новых наборов'),
       grid(
         select('Часовой пояс (по умолчанию)', 'default_tz', tzOptions(o.default_tz), o.default_tz),
-        field('Час автосбора (0–23, можно несколько через запятую)', 'default_hours', o.default_hours),
+        field('Время автосбора (часы:минуты, например 9 или 7:30; несколько через запятую)', 'default_hours', o.default_hours),
       ),
       el('div', {className: 'bar'}, el('span', {}, 'Дни автосбора:'), dayBoxes.map(b => el('label', {className: 'kit-day'}, b.input, b.name))),
       el('h3', {}, 'Сбор'),
@@ -773,7 +777,7 @@ function howItWorks(open) {
         li(el('strong', {}, 'Собрать источник'), ' (вкладка «Источники») — пересобрать только этот источник, остальные источники набора не трогаются; готовый файл набора обновится. Ошибка пишется рядом.'),
         li(el('strong', {}, 'Включить/выключить все, Сбросить ошибки'), ' — массовые кнопки на странице «EPG KIT» (все наборы) и на вкладке «Источники» (все источники набора). «Собрать все включённые (по 2)» и «Включить все и собрать» — наборы идут по очереди, по 2 одновременно (как только один закончился, стартует следующий). «Скрыть ошибки» рядом с «Собрать» убирает красное у набора. Галочка «отметить» + «Собрать отмеченные (по 2)» — пачка из выбранных; «Расписание…» — день недели и час сразу всем (или только отмеченным).'),
         li(el('strong', {}, 'Каналы с сайта'), ' — подтянуть с сайта весь список его каналов и добавить новые в набор (так находятся новые каналы). Уже добавленные не дублируются.'),
-        li(el('strong', {}, 'Ежедневное обновление'), ' — «Настройки набора» → «Час автосбора» (например 9 или 4,16) и галка «Включён автосбор по расписанию» → «Сохранить». Раз в сутки панель сама пересоберёт набор в этот час.'),
+        li(el('strong', {}, 'Ежедневное обновление'), ' — «Настройки набора» → «Время автосбора» (например 9, 7:30 или 4,16:30) и галка «Включён автосбор по расписанию» → «Сохранить». Раз в сутки панель сама пересоберёт набор в этот час.'),
         li('Каналы красным — у них нет программы или она короче 3 суток; «Показать только красные» (вкладка «Каналы»).')),
       el('p', {}, el('strong', {}, 'Что на выходе и где готовый файл:'), ' вкладка «Файл» — адрес вида https://panel.mlist.bid/kit/<slug>.xml.gz (и .xml). Его и берёт Сталкер/плеер. Пока набор не собран — «файл ещё не сформирован». Неудачный сбор не стирает прежний готовый файл.'),
       el('p', {}, el('strong', {}, 'Сколько собирается:'), ' зависит от числа каналов и сайтов (ориентир — минуты на набор). Каждый сбор записывается во вкладке «Сборы»: начало, длительность, ошибки. По первому сбору видно, сколько занимает ваш набор.'))));
@@ -855,7 +859,7 @@ async function packDetailView(packId, initialTab = 'guide', extra = []) {
           field('Название', 'title', pack.title, {required: true}),
           field('Slug файла', 'slug', pack.slug, {required: true}),
           select('Часовой пояс', 'tz', tzOptions(pack.tz), pack.tz),
-          field('Час автосбора (0–23, можно несколько через запятую)', 'schedule_hours', pack.schedule_hours),
+          field('Время автосбора (часы:минуты, например 9 или 7:30; несколько через запятую)', 'schedule_hours', pack.schedule_hours),
           field('Префикс ID каналов на выходе (добавляется к каждому каналу в XML, например UA_; пусто — без префикса)', 'stalker_prefix', pack.stalker_prefix || ''),
           field('Группа (папка) на главной странице', 'group_name', pack.group_name || ''),
         ),

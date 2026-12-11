@@ -151,3 +151,29 @@ def test_novelties_pages_and_filters(tmp_path):
     assert store.novelties_page(page=3, size=50)["items"].__len__() == 20
     assert store.novelties_page(q="chan 77")["total"] == 1
     assert store.novelties_page(typ="renamed")["total"] == 0
+
+
+def test_schedule_minutes(tmp_path):
+    import datetime as dt
+    import pytest
+    from miptv.kit import KitStore
+    from miptv.kit.collect import last_pack_slot
+    from miptv.kit.store import normalize_schedule_times, parse_schedule_times, resolve_zone
+    assert parse_schedule_times("7:30, 16") == [(7, 30), (16, 0)]
+    assert parse_schedule_times("9.05") == [(9, 5)]
+    assert normalize_schedule_times("7:30 , 16:00, 4") == "4,7:30,16"
+    for bad in ("25", "7:75", "abc", ""):
+        with pytest.raises(ValueError):
+            normalize_schedule_times(bad)
+    assert normalize_schedule_times("", allow_empty=True) == ""
+    tz = resolve_zone("Europe/Kyiv")
+    now = dt.datetime(2026, 12, 11, 7, 45, tzinfo=tz).timestamp()           # пятница 07:45
+    slot = last_pack_slot(now, "Europe/Kyiv", "7:30", "")
+    assert dt.datetime.fromtimestamp(slot, tz).strftime("%H:%M") == "07:30"
+    before = dt.datetime(2026, 12, 11, 7, 29, tzinfo=tz).timestamp()
+    assert dt.datetime.fromtimestamp(last_pack_slot(before, "Europe/Kyiv", "7:30", ""), tz).strftime("%d %H:%M") == "10 07:30"
+    store = KitStore(tmp_path / "s.db")
+    pack = store.create_pack("RO", tz="Europe/Kyiv")
+    assert store.update_pack(pack["id"], schedule_hours="9:30")["schedule_hours"] == "9:30"
+    with pytest.raises(ValueError):
+        store.update_pack(pack["id"], schedule_hours="9:99")

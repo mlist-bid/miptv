@@ -281,6 +281,31 @@ def resolve_zone(tz_name: str):
         return ZoneInfo("UTC")
 
 
+def parse_schedule_times(raw: str, default: str = "9") -> list[tuple[int, int]]:
+    """Время автосбора: «9», «7:30», «7.30», «4,16:15» → [(часы, минуты)]. Нечитаемое пропускается (для пустого — default)."""
+    out = set()
+    for part in str(raw if raw is not None else "").replace(";", ",").split(","):
+        m = re.fullmatch(r"\s*(\d{1,2})(?:\s*[:.]\s*(\d{1,2}))?\s*", part)
+        if m and 0 <= int(m.group(1)) <= 23 and (m.group(2) is None or 0 <= int(m.group(2)) <= 59):
+            out.add((int(m.group(1)), int(m.group(2) or 0)))
+    return sorted(out) or ([] if default == "" else parse_schedule_times(default, "9"))
+
+
+def normalize_schedule_times(raw, allow_empty: bool = False) -> str:
+    """Для сохранения: «7:30, 16» → «7:30,16»; ошибка ввода — понятное сообщение, а не тихая замена на 9:00."""
+    text = str(raw or "").strip()
+    if not text:
+        if allow_empty:
+            return ""
+        raise ValueError("Укажите время обновления, например 9 или 7:30 (можно несколько через запятую: 4,16:30)")
+    parts = [x for x in re.split(r"[,;]", text) if x.strip()]
+    times = parse_schedule_times(text, "")
+    bad = [x.strip() for x in parts if not parse_schedule_times(x, "")]
+    if bad or not times:
+        raise ValueError("Не понял время «" + (bad[0] if bad else text) + "». Пишите часы 0–23 и минуты 0–59 так: 9 или 7:30")
+    return ",".join(str(h) if m == 0 else f"{h}:{m:02d}" for h, m in times)
+
+
 def _norm_name(x: str) -> str:
     return re.sub(r"[\W_]+", "", (x or "").casefold())
 
@@ -459,7 +484,7 @@ class KitStore:
         if "tz" in fields and fields["tz"] is not None:
             updates["tz"] = str(fields["tz"]).strip() or "Europe/Kyiv"
         if "schedule_hours" in fields and fields["schedule_hours"] is not None:
-            updates["schedule_hours"] = str(fields["schedule_hours"]).strip()
+            updates["schedule_hours"] = normalize_schedule_times(fields["schedule_hours"])
         if "group_name" in fields and fields["group_name"] is not None:
             updates["group_name"] = str(fields["group_name"]).strip()[:80]
         if "schedule_days" in fields and fields["schedule_days"] is not None:
@@ -572,7 +597,7 @@ class KitStore:
         if "schedule_days" in fields and fields["schedule_days"] is not None:
             updates["schedule_days"] = normalize_days(fields["schedule_days"])
         if "schedule_hours" in fields and fields["schedule_hours"] is not None:
-            updates["schedule_hours"] = str(fields["schedule_hours"]).strip()
+            updates["schedule_hours"] = normalize_schedule_times(fields["schedule_hours"], allow_empty=True)
         for col in ("last_run_at", "last_ok", "last_error", "last_channels", "last_programmes"):
             if col in fields:
                 updates[col] = fields[col]
@@ -688,7 +713,7 @@ class KitStore:
         marks = ",".join("?" for _ in packs)
         with self.write() as db:
             if action == "schedule":  # одно расписание сразу всем (или отмеченным) наборам
-                hours = str(schedule_hours or "").strip() or "9"
+                hours = normalize_schedule_times(schedule_hours or "9")
                 return db.execute(f"UPDATE packs SET schedule_days=?, schedule_hours=? WHERE id IN ({marks})",
                                   (normalize_days(schedule_days), hours, *packs)).rowcount
             if action == "weekly":  # «обновлять только по понедельникам в 9:00» (отдельные наборы потом можно вернуть на каждый день)

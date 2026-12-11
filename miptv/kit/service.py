@@ -41,9 +41,11 @@ def clean_options(raw: dict | None, base: dict | None = None) -> dict:
     num("request_pause", 0.1, 10.0, float)
     num("channel_workers", 1, 6, int)
     num("desc_chars", 0, 5000, int)
-    for key in ("default_tz", "default_hours"):
-        if key in raw and str(raw[key]).strip():
-            out[key] = str(raw[key]).strip()[:64]
+    if "default_tz" in raw and str(raw["default_tz"]).strip():
+        out["default_tz"] = str(raw["default_tz"]).strip()[:64]
+    if "default_hours" in raw and str(raw["default_hours"]).strip():
+        from .store import normalize_schedule_times
+        out["default_hours"] = normalize_schedule_times(raw["default_hours"])
     if "default_days" in raw:
         from .store import normalize_days
         out["default_days"] = normalize_days(raw["default_days"])

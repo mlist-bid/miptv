@@ -329,3 +329,6 @@
 
 ## 1.169.3 (10.12)
 - Ложные «переименованные» (9759): в catalog.name/prev_name остались `\\uXXXX`/U+FFFD от старого сбора. `real_rename()` (игнор кракозябр, регистра, знаков), `_clean_false_renames()` при старте (снимает метки, чинит `\\u` в catalog.name). Список новинок — серверная пагинация `novelties_page` (type/pack_id/q/page/size, counts, packs), `?count_only=true` для плитки, dismiss по фильтру одной транзакцией. UI компактный (`.nov-*` в style.css).
+
+## 1.169.4 (11.12)
+- Баг расписания: `parse_schedule_hours` принимал только цифры → «7:30» отбрасывалось → default 9 → сбор в 9:00. Теперь `store.parse_schedule_times/normalize_schedule_times` (H, H:MM, H.MM; ошибка → 422), `last_pack_slot` считает слоты с минутами, `scheduleText` показывает H:MM, подсказки в диалоге/настройках. Старые сохранённые «7:30» заработают сразу после обновления.

@@ -508,7 +508,10 @@ def kit_router(services, require):
     @router.post("/packs/bulk")
     def bulk_packs(body: BulkPacks):
         """Все наборы сразу (или выбранные): включить, выключить, сбросить ошибки."""
-        return {"changed": store.bulk_packs(body.action, body.ids, body.schedule_days, body.schedule_hours)}
+        try:
+            return {"changed": store.bulk_packs(body.action, body.ids, body.schedule_days, body.schedule_hours)}
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
 
     @router.get("/errors")
     def errors_journal():
