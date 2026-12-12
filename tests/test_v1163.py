@@ -101,10 +101,10 @@ def test_hub_disabled_source_and_schedule(authorized, services):
 
 def test_message_reaches_all_tabs_of_one_person_with_status():
     p = Presence()
-    p.beat("me-tab", "9.9.9.9", "kit", "KIT", False)
+    p.beat("me-tab", "127.0.0.1", "kit", "KIT", False, "my-browser")
     for tab in ("guest-a", "guest-b", "guest-c"):
-        p.beat(tab, "1.2.3.4", "kit", "KIT", False)
-    p.beat("other-person", "5.5.5.5", "kit", "KIT", False)
+        p.beat(tab, "127.0.0.1", "kit", "KIT", False, "guest-browser")
+    p.beat("other-person", "127.0.0.1", "kit", "KIT", False, "third-browser")
     people = p.snapshot("me-tab")
     assert sorted(r["tabs"] for r in people) == [1, 1, 3] and people[0]["me"]   # три вкладки гостя — одна строка
     gid = p.send("me-tab", "guest-a"[:6], "admin", "Привет")

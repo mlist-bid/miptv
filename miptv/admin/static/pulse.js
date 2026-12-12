@@ -9,6 +9,14 @@ const id = (() => {
   } catch { return Math.random().toString(36).slice(2); }
 })();
 
+const browserId = (() => {   // общий для всех вкладок одного браузера: так вкладки одного человека склеиваются в одну строку
+  try {
+    let value = localStorage.getItem('miptv-browser');
+    if (!value) { value = Math.random().toString(36).slice(2) + Date.now().toString(36); localStorage.setItem('miptv-browser', value); }
+    return value;
+  } catch { return id; }
+})();
+
 const since = t => { const s = Math.max(0, Math.round(Date.now() / 1000 - t)); return s < 90 ? s + ' с' : s < 5400 ? Math.round(s / 60) + ' мин' : Math.round(s / 3600) + ' ч'; };
 
 export function startPulse() {
@@ -143,7 +151,7 @@ export function startPulse() {
           return el('div', {className: 'pulse-compose'}, area, send);
         })() : (() => { const b = el('button', {type: 'button'}, 'Отправить сообщение'); b.addEventListener('click', () => { composeTo = p.client; draw(); }); return b; })()))),
       ...(data.sent?.length ? [el('strong', {}, 'Ваши сообщения'), ...data.sent.map(m => el('small', {className: m.seen_at ? 'ok' : 'muted'}, '«' + m.text.slice(0, 60) + '» — ' + sentStatus(m)))] : []),
-      people.length > 1 ? el('small', {className: 'muted'}, 'Вы работаете под одним логином вдвоём: смотрите раздел соседа, чтобы не менять одно и то же.') : null);
+      ...(people.length > 1 ? [el('small', {className: 'muted'}, 'Вы работаете под одним логином вдвоём: смотрите раздел соседа, чтобы не менять одно и то же.')] : []));
     }
   }
 
@@ -159,7 +167,7 @@ export function startPulse() {
     const link = document.querySelector('nav a[aria-current=page] span');
     try {
       if (open === 'online' && composeTo) { clearTimeout(timer); timer = setTimeout(beat, 5000); }
-      data = await api('/pulse', 'POST', {client: id, page: location.hash.replace(/^#/, ''), title: (link?.textContent || document.querySelector('h1')?.textContent || '').trim().slice(0, 80), hidden: document.hidden});
+      data = await api('/pulse', 'POST', {client: id, browser: browserId, page: location.hash.replace(/^#/, ''), title: (link?.textContent || document.querySelector('h1')?.textContent || '').trim().slice(0, 80), hidden: document.hidden});
       draw();
     } catch { /* панель на секунду недоступна — следующий пульс подхватит */ }
     clearTimeout(timer);

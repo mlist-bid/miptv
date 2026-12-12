@@ -58,6 +58,7 @@ class PulseInput(BaseModel):
     page: str = Field(default="", max_length=120)
     title: str = Field(default="", max_length=120)
     hidden: bool = False
+    browser: str = Field(default="", max_length=40)
 
 
 class RenameInput(BaseModel):
@@ -1533,7 +1534,7 @@ def admin_routes(services):
         client = clean(body.client, 40)
         if not client:
             raise HTTPException(422, "Нет идентификатора вкладки")
-        online = services.presence.beat(client, peer(request), clean(body.page, 80), clean(body.title, 80), body.hidden)
+        online = services.presence.beat(client, peer(request), clean(body.page, 80), clean(body.title, 80), body.hidden, clean(body.browser, 40))
         from .. import livestat
         try:
             load = livestat.read(cfg.root, float(cfg.get("NET_DOWN_MBIT") or 0), float(cfg.get("NET_UP_MBIT") or 0), apply_cpu())

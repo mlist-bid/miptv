@@ -930,7 +930,7 @@ async function packDetailView(packId, initialTab = 'guide', extra = []) {
           paintHeader(); paintTab();
         }),
         el('a', {href: '#epg/kit', className: 'button'}, '← Все наборы')),
-      pack.running && pack.progress ? card(liveLine(pack.progress)) : null,
+      ...(pack.running && pack.progress ? [card(liveLine(pack.progress))] : []),
       bar(
         el('code', {}, pack.slug),
         pack.stalker_prefix ? el('span', {className: 'muted'}, 'префикс в XML: ' + pack.stalker_prefix) : null,

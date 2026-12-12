@@ -24,8 +24,8 @@ class Presence:
             target = next((k for k in live if k.startswith(to_prefix)), None)
             if not target:
                 return None
-            ip = live[target].get("ip")
-            tabs = [k for k, v in live.items() if k != from_client and (k == target or (ip and v.get("ip") == ip))]
+            person = live[target].get("person") or target
+            tabs = [k for k, v in live.items() if k != from_client and (k == target or (v.get("person") or k) == person)]
             gid = self.next_id
             for tab in tabs:
                 self.messages.append({"id": self.next_id, "group": gid, "from": from_client, "to": tab, "who": who, "text": clean(text, 500),
@@ -69,23 +69,23 @@ class Presence:
                 g["seen_at"] = max(g["seen_at"], m["seen_at"])
         return inbox, list(groups.values())[-5:]
 
-    def beat(self, client, ip, page, title, hidden):
+    def beat(self, client, ip, page, title, hidden, browser=""):
         now = time()
         with self.lock:
             row = self.clients.setdefault(client, {"since": now})
-            row.update(ip=ip, page=page, title=title, hidden=bool(hidden), seen=now)
+            row.update(ip=ip, page=page, title=title, hidden=bool(hidden), seen=now, person=browser or client)
             for key in [k for k, v in self.clients.items() if now - v["seen"] > ONLINE_SECONDS * 4]:
                 del self.clients[key]
             return self.snapshot(client, now)
 
     def snapshot(self, me, now=None):
-        """Кто в панели. Один человек = один IP: все его вкладки сливаются в одну строку («вкладок: N»)."""
+        """Кто в панели. Один человек = один браузер: все его вкладки сливаются в одну строку («вкладок: N»)."""
         now = now or time()
         live = [(k, v) for k, v in self.clients.items() if now - v["seen"] <= ONLINE_SECONDS]
-        my_ip = self.clients.get(me, {}).get("ip")
+        my_person = self.clients.get(me, {}).get("person") or me
         people: dict[str, dict] = {}
         for k, v in sorted(live, key=lambda kv: (kv[0] != me, kv[1]["hidden"], -kv[1]["seen"])):
-            who = my_ip if (my_ip and v.get("ip") == my_ip) else (v.get("ip") or k)   # свои вкладки — одна строка «Вы»
+            who = v.get("person") or k      # один человек = один браузер (общий код в localStorage): все его вкладки — одна строка
             row = people.get(who)
             if row:
                 row["tabs"] += 1

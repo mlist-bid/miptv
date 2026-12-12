@@ -391,3 +391,7 @@
 - Импорт KIT: выбор папки в браузере (сборка ZIP в JS), importer принимает папки только со скриптами, pack=None если набор не просили.
 - Presence: сообщения на все вкладки одного IP, /admin-message/shown, статусы, звук; snapshot слит по IP.
 - Откат: вернуть 1.170.8 (tar).
+
+## 1.171.1 (12.12)
+- Presence: человек = browser id (localStorage miptv-browser), не IP (за прокси у всех 127.0.0.1). Убран «null» (replaceChildren(null)) в pulse.js и в шапке набора kit.js.
+- Откат: вернуть 1.171.0 (tar).
