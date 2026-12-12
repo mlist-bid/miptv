@@ -379,3 +379,7 @@
 - 14:54 tvarenasport.hr-ba-(UTC): в наборе только «Arena Sport 1», а в КИТ — Bosnia и Croatia отдельно. Причина: `store.upsert_channel`, `list_catalog`, `novelties`, `add_novelties`, `accept_catalog_renames` искали канал по (source_id, number) без региона → одинаковые номера разных регионов склеивались. Теперь учитывается region (пустой регион совместим со старыми строками). Плюс fixes: id arena4premium/arena5premium/arenasport7 → нормальные имена. Тест `test_same_number_in_two_regions_are_two_channels`.
 - После обновления: «Каналы сайта» источника → скан регионов hr и ba → добавить все; существующие 11 каналов переименовать (Croatia/Bosnia).
 - Откат: вернуть 1.170.6 (tar).
+
+## 1.170.8 (12.12)
+- 15:10 после 1.170.7 GET /kit/sources/{id}/catalog → 500 на сервере (SQLite 3.45): подзапрос с ORDER BY (c.region=k.region) заменён на MIN(c.id); upsert_channel выбирает точное совпадение региона в Python.
+- Откат: вернуть 1.170.7 (tar).

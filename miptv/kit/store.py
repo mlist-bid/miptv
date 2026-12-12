@@ -839,11 +839,11 @@ class KitStore:
             existing = None
             if source_number:
                 # один и тот же номер бывает в разных регионах (Arena Sport 1 Croatia / Bosnia) — это РАЗНЫЕ каналы
-                existing = db.execute(
-                    "SELECT * FROM channels WHERE pack_id=? AND source_id=? AND source_number=? AND (region=? OR region='' OR ?='') "
-                    "ORDER BY (region=?) DESC LIMIT 1",
-                    (pack_id, source_id, source_number, str(region or ""), str(region or ""), str(region or "")),
-                ).fetchone()
+                rows = db.execute(
+                    "SELECT * FROM channels WHERE pack_id=? AND source_id=? AND source_number=? AND (region=? OR region='' OR ?='')",
+                    (pack_id, source_id, source_number, str(region or ""), str(region or "")),
+                ).fetchall()
+                existing = next((r for r in rows if r["region"] == str(region or "")), rows[0] if rows else None)
             else:
                 existing = db.execute(
                     "SELECT * FROM channels WHERE pack_id=? AND source_id=? AND name=?",
@@ -1041,7 +1041,7 @@ class KitStore:
 
     def list_catalog(self, source_id: int) -> list[dict]:
         rows = self.all(
-            """SELECT k.*, (SELECT c.id FROM channels c WHERE c.source_id=k.source_id AND c.source_number=k.number AND (c.region=k.region OR c.region='' OR k.region='') ORDER BY (c.region=k.region) DESC LIMIT 1) AS channel_id,
+            """SELECT k.*, (SELECT MIN(c.id) FROM channels c WHERE c.source_id=k.source_id AND c.source_number=k.number AND (c.region=k.region OR c.region='' OR k.region='')) AS channel_id,
                       (k.last_seen < (SELECT MAX(last_seen) FROM catalog m WHERE m.source_id=k.source_id)) AS gone
                FROM catalog k WHERE k.source_id=? ORDER BY k.name COLLATE NOCASE""", (source_id,))
         for r in rows:
@@ -1054,8 +1054,8 @@ class KitStore:
         out = []
         base = """SELECT k.id, k.number, k.name, k.region, k.first_seen, k.renamed_at, k.changed_at, k.prev_name, k.prev_number,
                       s.id AS source_id, s.name AS source, p.id AS pack_id, p.title AS pack, p.group_name AS grp,
-                      (SELECT c.id FROM channels c WHERE c.source_id=k.source_id AND c.source_number=k.number AND (c.region=k.region OR c.region='' OR k.region='') ORDER BY (c.region=k.region) DESC LIMIT 1) AS channel_id,
-                      (SELECT c.enabled FROM channels c WHERE c.source_id=k.source_id AND c.source_number=k.number AND (c.region=k.region OR c.region='' OR k.region='') ORDER BY (c.region=k.region) DESC LIMIT 1) AS ch_enabled,
+                      (SELECT MIN(c.id) FROM channels c WHERE c.source_id=k.source_id AND c.source_number=k.number AND (c.region=k.region OR c.region='' OR k.region='')) AS channel_id,
+                      (SELECT c.enabled FROM channels c WHERE c.id=(SELECT MIN(c2.id) FROM channels c2 WHERE c2.source_id=k.source_id AND c2.source_number=k.number AND (c2.region=k.region OR c2.region='' OR k.region=''))) AS ch_enabled,
                       (SELECT c.id FROM channels c WHERE c.source_id=k.source_id AND c.source_number=k.prev_number AND k.prev_number<>'' LIMIT 1) AS old_channel_id
                FROM catalog k JOIN sources s ON s.id=k.source_id JOIN packs p ON p.id=s.pack_id """
         def row(r, typ, at, extra=None):
@@ -1131,10 +1131,10 @@ class KitStore:
                         db.execute("UPDATE catalog SET id_changed=0 WHERE id=?", (k["id"],))
                     done += 1
                     continue
-                ch = self.one("SELECT id FROM channels WHERE source_id=? AND source_number=? AND (region=? OR region='' OR ?='') ORDER BY (region=?) DESC", (k["source_id"], k["number"], k["region"], k["region"], k["region"]))
+                ch = self.one("SELECT id FROM channels WHERE source_id=? AND source_number=? AND (region=? OR region='' OR ?='') ORDER BY id", (k["source_id"], k["number"], k["region"], k["region"]))
                 if ch is None:
                     self.add_catalog_channels(k["source_id"], [k["id"]])
-                    ch = self.one("SELECT id FROM channels WHERE source_id=? AND source_number=? AND (region=? OR region='' OR ?='') ORDER BY (region=?) DESC", (k["source_id"], k["number"], k["region"], k["region"], k["region"]))
+                    ch = self.one("SELECT id FROM channels WHERE source_id=? AND source_number=? AND (region=? OR region='' OR ?='') ORDER BY id", (k["source_id"], k["number"], k["region"], k["region"]))
                 if ch:
                     with self.write() as db:
                         db.execute("UPDATE channels SET enabled=1, is_new=1, new_at=? WHERE id=?", (now, ch["id"]))
