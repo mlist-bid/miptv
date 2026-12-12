@@ -88,6 +88,7 @@ class Services:
         self.fleet = Fleet(cfg, self.db, self.stalker)
         self.extepg.fleet = self.fleet
         self.stalker.epgsite = StalkerEpgSite(self.stalker, self.kit.store)
+        self.stalker.epgsite.kit = self.kit
         self.stalker.edit = StalkerEdit(self.stalker)
         self.stalker.backup = StalkerBackup(self.stalker)
         self.stalker.backup.enable()      # любая запись в базу портала сначала снимает резервную копию

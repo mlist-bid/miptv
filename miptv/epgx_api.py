@@ -253,7 +253,8 @@ def public_routes(services):
             prefix = next((u for k, _, u in HUBS if k == group), "")
             rows[group].append({"id": src["id"], "name": src["name"], "live": bool(meta), "updated": (meta or {}).get("updated"),
                                 "channels": (meta or {}).get("channels", 0), "file": name if prefix else "", "url": prefix + name})
-        body = ["<p class=dim>Все списки телепрограммы панели в одном месте. Зайдите в нужный раздел: у каждого источника есть список каналов, "
+        body = ["<form class=bar action='/epgx/view/search' method=get><input name=q size=40 placeholder='Найти канал по названию или ID во всех источниках'> <button>Найти везде</button></form>",
+                "<p class=dim>Все списки телепрограммы панели в одном месте. Зайдите в нужный раздел: у каждого источника есть список каналов, "
                 "программа и файлы XML/GZ, а у IPTVX и EPG.one ещё и разбивка по первой цифре/букве ID.</p>"]
         for key, title, _ in HUBS:
             if rows[key]:
@@ -275,6 +276,28 @@ def public_routes(services):
             body.append("<h2 id='other'>Остальные источники</h2>" + hub_table(rows["rest"], tz))
         body.append("<p class=dim>Машинный список: <a href='/epgx/index.json'>/epgx/index.json</a></p>")
         return page("EPG-центр", "".join(body))
+
+    @router.get("/epgx/view/search")
+    @router.get("/epgx/view/search/")
+    def view_search(q: str = ""):
+        """Общий поиск канала по названию или ID — по всем источникам сразу (наборы KIT, IPTVX, IPTVX Free, EPG.one…)."""
+        from . import chsearch
+        tz = zone(cfg.get("EPG_TIMEZONE", "Europe/Berlin"))
+        form = (f"<form class=bar action='/epgx/view/search' method=get><input name=q value='{html.escape(q, quote=True)}' size=40 "
+                "placeholder='Название или ID канала, например 1+1' autofocus> <button>Найти везде</button></form>")
+        if len(q.strip()) < 2:
+            return page("Поиск канала", form + "<p class=dim>Введите хотя бы 2 символа. Поиск идёт по всем источникам сразу.</p>")
+        res = chsearch.search(services, q)
+        rows = []
+        for r in res["rows"]:
+            link = html.escape(r["view"], quote=True)
+            src = f" · <a href='{html.escape(r['source_view'], quote=True)}'>открыть источник</a>" if r.get("source_view") else ""
+            rows.append(f"<tr><td><a href='{link}'>{html.escape(r['name'])}</a>" + (f"<div class=dim>{html.escape(r['region'])}</div>" if r["region"] else "")
+                        + f"</td><td><code>{html.escape(r['id'])}</code></td><td>{html.escape(r['source'])}<div class=dim>{html.escape(r['group'])}{src}</div></td>"
+                        f"<td class=t>{stamp(r['updated'], tz)}</td><td class=t>{stamp(r['last_programme'], tz)}</td></tr>")
+        head = f"<p class=dim>Найдено: {res['total']}" + (f" (показаны первые {len(res['rows'])})" if res["truncated"] else "") + "</p>"
+        table = ("<table><tr><th>Канал</th><th>ID</th><th>Источник</th><th>Источник обновлён</th><th>Программа до</th></tr>" + "".join(rows) + "</table>") if rows else "<p>Ничего не найдено.</p>"
+        return page("Поиск канала", form + head + table)
 
     @router.get("/epgx/view/{source}")
     @router.get("/epgx/view/{source}/")

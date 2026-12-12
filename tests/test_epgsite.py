@@ -15,6 +15,9 @@ class Local:
         v = self.settings.get(args[0])
         return {"value": v} if v is not None else None
 
+    def all(self, sql, args=()):
+        return [{"key": k, "value": v} for k, v in self.settings.items() if k.startswith("STALKER_EPG_PEND_")]
+
     def write(self):
         outer = self
 
@@ -26,7 +29,10 @@ class Local:
                 return False
 
             def execute(self, sql, args=()):
-                outer.settings[args[0]] = args[1]
+                if sql.startswith("DELETE"):
+                    outer.settings.pop(args[0], None)
+                else:
+                    outer.settings[args[0]] = args[1]
         return Ctx()
 
 
@@ -185,3 +191,47 @@ def test_draft_roundtrip(site):
     saved = site.save_draft("a", 7, {"pack": 1, "prefix": "armenia_", "fmt": "xml", "ids": {"1": "armenia_armenia1", "2": "bad id"}})
     assert saved["fmt"] == "xml" and saved["ids"] == {"1": "armenia_armenia1"} and saved["saved_at"]
     assert site.draft(7)["pack"] == 1
+
+
+def test_kit_build_triggers_stalker_refresh_then_switches_source_off(tmp_path):
+    """Набор перестроен → источник включён, etag сброшен; Stalker перечитал (updated сменился) → источник выключен."""
+    import os
+    svc = Service()
+    state = {"status": 1, "etag": "abc", "updated": "2026-12-12 05:00:00"}
+    svc.db.sources = [{"id": 7, "uri": "https://panel.example/kit/armenia.xml.gz", "id_prefix": "armenia_"}]
+    svc.db.configured = True
+    sqls = []
+
+    def all_(sql, args=()):
+        return [{"id": 7, "uri": "https://panel.example/kit/armenia.xml.gz", "status": state["status"], "updated": state["updated"]}] if "FROM epg_setting" in sql and "status, COUNT" not in sql else [{"status": 0, "n": 1}]
+
+    def one(sql, args=()):
+        return {"id": 7, "status": state["status"], "etag": state["etag"], "updated": state["updated"], "uri": "https://panel.example/kit/armenia.xml.gz"}
+
+    def execute(sql, args=()):
+        sqls.append((sql, args))
+        if sql.startswith("UPDATE epg_setting SET status"):
+            state["status"] = args[0]
+        if sql.startswith("UPDATE epg_setting SET etag"):
+            state["etag"] = None
+        return None, 1
+    svc.db.all, svc.db.one, svc.db.execute = all_, one, execute
+    xml = tmp_path / "armenia.xml"
+    xml.write_text("<tv/>")
+
+    class Kit:
+        def xml_path(self, slug, gz):
+            return xml
+    site = StalkerEpgSite(svc, Store())
+    site.kit = Kit()
+    assert site.kit_tick(1000.0) == 0                      # первый запуск только запоминает файл
+    assert site.pending() == {}
+    os.utime(xml, (xml.stat().st_atime, xml.stat().st_mtime + 100))
+    assert site.kit_tick(1100.0) == 1                      # файл набора стал новее → просим Stalker
+    assert state["etag"] is None and state["status"] == 0  # источник был выключен (on_value=0 → «включён» = 0)
+    assert 7 in site.pending()
+    assert site.kit_tick(1160.0) == 0 and state["status"] == 0   # Stalker ещё не перечитал — ничего не трогаем
+    state["updated"] = "2026-12-12 06:00:00"               # Stalker перечитал
+    state["status"] = 0
+    assert site.kit_tick(1220.0) == 1
+    assert state["status"] == 1 and site.pending() == {}   # выключен до следующего обновления

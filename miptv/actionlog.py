@@ -9,7 +9,7 @@ import re
 from time import time
 
 KEEP_DAYS = 14
-SKIP = re.compile(r"^/(pulse|logout|login|admin-message/seen|messages/seen|system/speed/test|system/fleet/[^/]+/speed)$")
+SKIP = re.compile(r"^/(pulse|logout|login|admin-message/seen|admin-message/shown|messages/seen|system/speed/test|system/fleet/[^/]+/speed)$")
 
 # (метод или «*», шаблон пути без /api/admin, метка). Первое совпадение выигрывает.
 LABELS = [

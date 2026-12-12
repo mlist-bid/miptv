@@ -114,7 +114,9 @@ class StalkerEpgSite:
             rows.append({"id": s["id"], "uri": s["uri"], "prefix": s["id_prefix"] or "", "channels": s["channels"], "updated": s["updated"],
                          "age_hours": None if age is None else round(age, 1), "state": state, "disabled": s["disabled"],
                          "local": host in ("localhost", "127.0.0.1", "::1")})
+        pend = self.pending()
         for r in rows:
+            r["pending"] = bool(pend.get(r["id"]))
             r["schedule"] = self.schedule(r["id"])
             m = re.search(r"/kit/([^/?#]+?)\.xml(?:\.gz)?(?:[?#]|$)", r["uri"])
             r["kit_slug"] = m.group(1) if m else ""
@@ -128,7 +130,7 @@ class StalkerEpgSite:
         packs = self.packs()
         for p in packs:
             p["used"] = p["slug"] in used
-        return {"sources": rows, "write": self.write_enabled(), "coverage": data["coverage"], "packs": packs}
+        return {"sources": rows, "write": self.write_enabled(), "coverage": data["coverage"], "packs": packs, "auto": self.auto()}
 
     def stalker_channels(self, source):
         prefix = source["id_prefix"] or ""
@@ -293,7 +295,7 @@ class StalkerEpgSite:
         """Раз в минуту: у источников с расписанием наступил слот — просим Stalker перечитать файл."""
         if not self.service.db.configured or not self.write_enabled():
             return 0
-        done = 0
+        done = self.kit_tick(now)
         for s in self.service.epg()["sources"]:
             plan = self.schedule(s["id"])
             if not plan["auto"] or s["disabled"]:
@@ -304,6 +306,140 @@ class StalkerEpgSite:
                 self._put_schedule(s["id"], {**plan, "last": now})
                 done += 1
         return done
+
+    # ---------- авто-обновление Stalker после сборки набора EPG KIT ----------
+    AUTO_KEY = "STALKER_EPG_AUTO"
+
+    def auto(self):
+        """Общие настройки: on_build — после выпуска набора сразу просить Stalker перечитать его источник;
+        auto_off — после того как Stalker перечитал, выключать источник в Stalker (до следующего обновления)."""
+        row = self.service.local.one("SELECT value FROM settings WHERE key=?", (self.AUTO_KEY,))
+        try:
+            saved = json.loads(row["value"]) if row else {}
+        except ValueError:
+            saved = {}
+        return {"on_build": bool(saved.get("on_build", True)), "auto_off": bool(saved.get("auto_off", True))}
+
+    def save_auto(self, admin, on_build, auto_off):
+        value = {"on_build": bool(on_build), "auto_off": bool(auto_off)}
+        with self.service.local.write() as db:
+            db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (self.AUTO_KEY, json.dumps(value)))
+        self.service.log(admin, "settings", "epgsite_auto", "auto", f"Авто-обновление Stalker после сборки: {'вкл' if on_build else 'выкл'}, "
+                         f"выключать источник после обновления: {'да' if auto_off else 'нет'}", None, value)
+        return value
+
+    def _kv_get(self, key):
+        row = self.service.local.one("SELECT value FROM settings WHERE key=?", (key,))
+        try:
+            return json.loads(row["value"]) if row else None
+        except ValueError:
+            return None
+
+    def _kv_put(self, key, value):
+        with self.service.local.write() as db:
+            db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(value)))
+
+    def _kv_del(self, key):
+        with self.service.local.write() as db:
+            db.execute("DELETE FROM settings WHERE key=?", (key,))
+
+    def _light_toggle(self, who, row, on):
+        """Включить/выключить источник в Stalker без тяжёлых запросов (то же, что set_enabled, запись в журнал и откат те же)."""
+        want = self.on_value() if on else (1 if self.on_value() == 0 else 0)
+        before = self.service.db.one("SELECT id, status FROM epg_setting WHERE id=%s", (row["id"],))
+        self.service.db.execute("UPDATE epg_setting SET status=%s WHERE id=%s", (want, row["id"]))
+        self.service.log(who, "update", "epgtoggle", row["id"], f"Источник ЭПГ {'включён' if on else 'выключен'}: {row['uri']}", {"rows": [before]}, {"status": want})
+        self.service.forget()
+
+    def _light_refresh(self, who, row):
+        before = self.service.db.one("SELECT id, etag FROM epg_setting WHERE id=%s", (row["id"],))
+        self.service.db.execute("UPDATE epg_setting SET etag=NULL WHERE id=%s", (row["id"],))
+        self.service.log(who, "update", "epgrefresh", row["id"], f"Перечитать источник ЭПГ: {row['uri']}", {"rows": [before]}, None)
+        self.service.forget()
+
+    def pending(self):
+        """Источники, которые мы попросили перечитать и ещё не выключили: {id: {...}}."""
+        rows = self.service.local.all("SELECT key, value FROM settings WHERE key LIKE 'STALKER_EPG_PEND_%'")
+        out = {}
+        for r in rows:
+            try:
+                out[int(r["key"].rsplit("_", 1)[1])] = json.loads(r["value"])
+            except (ValueError, TypeError):
+                continue
+        return out
+
+    def kit_sources(self, slug):
+        """Источники Stalker, которые читают набор EPG KIT <slug> (лёгкий запрос к одной таблице)."""
+        out = []
+        for r in self.service.db.all("SELECT id, uri, status, updated FROM epg_setting"):
+            uri = r["uri"] or ""
+            if uri.startswith("-"):
+                continue
+            m = re.search(r"/kit/([^/?#]+?)\.xml(?:\.gz)?(?:[?#]|$)", uri)
+            if m and m.group(1) == slug:
+                out.append(r)
+        return out
+
+    def sync_pack(self, slug, now):
+        """Набор перестроен: включаем его источник в Stalker (если выключен), сбрасываем etag — Stalker скачает файл заново.
+        Перед любой записью панель сама снимает копию базы портала (StalkerBackup); не вышло — изменение не выполняется."""
+        cfg = self.auto()
+        done = []
+        for src in self.kit_sources(slug):
+            was_on = int(src["status"] or 0) == self.on_value()
+            if self.pending().get(int(src["id"])):
+                continue    # прошлую просьбу Stalker ещё не выполнил
+            if cfg["auto_off"] and not was_on:
+                self._light_toggle("авто после сборки", src, True)
+            self._light_refresh("авто после сборки", src)
+            self._kv_put(f"STALKER_EPG_PEND_{int(src['id'])}", {"since": now, "updated": str(src["updated"] or ""), "slug": slug, "was_on": was_on,
+                                                                "auto_off": cfg["auto_off"]})
+            done.append(int(src["id"]))
+        return done
+
+    def finish_pending(self, now):
+        """Stalker перечитал источник (поле updated изменилось) — выключаем его до следующего обновления (если так настроено)."""
+        pend = self.pending()
+        if not pend:
+            return 0
+        done = 0
+        for sid, info in pend.items():
+            row = self.service.db.one("SELECT id, updated, status, uri FROM epg_setting WHERE id=%s", (sid,))
+            if not row:
+                self._kv_del(f"STALKER_EPG_PEND_{sid}")
+                continue
+            if str(row["updated"] or "") == info.get("updated", ""):
+                continue
+            if info.get("auto_off") and int(row["status"] or 0) == self.on_value():
+                self._light_toggle("авто после обновления", row, False)
+            self._kv_del(f"STALKER_EPG_PEND_{sid}")
+            done += 1
+        return done
+
+    def kit_tick(self, now):
+        """Раз в минуту: у набора появился новый файл XMLTV → просим Stalker перечитать; Stalker перечитал → выключаем источник."""
+        if not self.service.db.configured or not self.write_enabled():
+            return 0
+        n = self.finish_pending(now)
+        if not self.auto()["on_build"] or getattr(self, "kit", None) is None:
+            return n
+        for pack in self.store.list_packs():
+            if not pack.get("enabled"):
+                continue
+            path = self.kit.xml_path(pack["slug"], False)
+            if not path or not path.is_file():
+                continue
+            mtime = path.stat().st_mtime
+            key = f"STALKER_EPG_KITSYNC_{pack['slug']}"
+            seen = self._kv_get(key)
+            if seen is None:                      # первый запуск: запоминаем, ничего не трогаем
+                self._kv_put(key, mtime)
+                continue
+            if mtime > float(seen) + 1:
+                if self.sync_pack(pack["slug"], now) or not self.kit_sources(pack["slug"]):
+                    self._kv_put(key, mtime)
+                    n += 1
+        return n
 
     # ---------- черновик переноса (хранится в панели, в Stalker не пишется) ----------
     def draft(self, source_id):

@@ -2096,3 +2096,22 @@ def test_same_number_in_two_regions_are_two_channels(tmp_path):
     old = '[container] var[name]\r\n\treplace words() = Arr.New ["chanel-a3p" ]\r\n\treplace to() = Arr.New ["Arena 3 Premium" ]\r\n'
     fixed, changed = apply_fixes("tvarenasport.hr-ba-(UTC)", {"channels.ini": old})
     assert changed and "arenasport7" in fixed["channels.ini"] and '" 7"' in fixed["channels.ini"]
+
+
+def test_import_only_site_scripts_without_pack(tmp_path):
+    """ZIP с папкой одного сайта (schedule.ini + channels.ini) — скрипт появляется в «Скриптах сайтов», набор не создаётся."""
+    store = KitStore(tmp_path / "epgkit.db")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("tv.mail.example/schedule.ini", '[global]\nversion = "1.0"\n')
+        zf.writestr("tv.mail.example/channels.ini", "[url]\nurl = \"https://example.com\"\n")
+        zf.writestr("readme.txt", "не скрипт")
+    res = import_zip(store, buf.getvalue())
+    assert res["pack"] is None and res["providers"] == ["tv.mail.example"] and res["providers_imported"] == 1
+    assert store.get_provider("tv.mail.example")["files"]["schedule.ini"].startswith("[global]")
+    assert store.list_packs() == []
+    # та же папка внутри Providers/ (как в программе KIT) тоже читается, набор — только если его просили назвать
+    buf2 = io.BytesIO()
+    with zipfile.ZipFile(buf2, "w") as zf:
+        zf.writestr("Providers/tv.two.example/schedule.ini", "[global]\n")
+    assert import_zip(store, buf2.getvalue())["providers"] == ["tv.two.example"]

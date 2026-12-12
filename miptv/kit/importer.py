@@ -59,6 +59,18 @@ def _parse_settings_xml(raw: bytes, hint: str = "") -> dict:
     return out
 
 
+SCRIPT_MARKS = ("schedule.ini", "channels.ini")
+
+
+def _is_script_dir(path: Path) -> bool:
+    """Папка одного скрипта сайта: внутри лежат schedule.ini и/или channels.ini."""
+    return path.is_dir() and any((path / m).is_file() for m in SCRIPT_MARKS)
+
+
+def _has_script_children(path: Path) -> bool:
+    return path.is_dir() and any(_is_script_dir(c) for c in path.iterdir() if c.is_dir())
+
+
 def _find_kit_root(base: Path) -> Path:
     if (base / "epg.db").is_file() or (base / "Providers").is_dir() or (base / "settings.xml").is_file():
         return base
@@ -69,7 +81,26 @@ def _find_kit_root(base: Path) -> Path:
             for sub in sorted(child.iterdir()):
                 if sub.is_dir() and ((sub / "epg.db").is_file() or (sub / "Providers").is_dir()):
                     return sub
+    # просто папка(и) со скриптами сайтов, без epg.db и Providers
+    if _is_script_dir(base) or _has_script_children(base):
+        return base
+    for child in sorted(base.iterdir()):
+        if child.is_dir() and (_is_script_dir(child) or _has_script_children(child)):
+            return child
     return base
+
+
+def _script_dirs(root: Path, fallback_key: str) -> list[tuple[str, Path]]:
+    """Где лежат скрипты сайтов: Providers/<сайт>/…, либо папки <сайт>/… прямо в корне, либо сама папка одного сайта."""
+    providers = root / "Providers"
+    if providers.is_dir():
+        return [(d.name, d) for d in sorted(providers.iterdir()) if d.is_dir()]
+    kids = [(d.name, d) for d in sorted(root.iterdir()) if _is_script_dir(d)] if root.is_dir() else []
+    if kids:
+        return kids
+    if _is_script_dir(root):
+        return [(fallback_key, root)]
+    return []
 
 
 def _read_region_map(db_path: Path) -> dict[str, str]:
@@ -122,26 +153,27 @@ def import_directory(store: KitStore, directory: str | Path, title: str | None =
 
     # 1. Импорт провайдеров из Providers/*
     imported_providers = []
-    providers_dir = root / "Providers"
-    if providers_dir.is_dir():
-        for pdir in sorted(providers_dir.iterdir()):
-            if not pdir.is_dir():
-                continue
-            files = {}
-            for f in sorted(pdir.iterdir()):
-                if f.is_file() and f.suffix.lower() in (".ini", ".txt"):
-                    files[f.name] = _read_text_smart(f.read_bytes())
-            if not files:
-                continue
-            key = pdir.name
-            version = _extract_version(files)
-            # provider.db KIT хранит регионы провайдера: id_region у каналов — это id из этой таблицы, а в адрес сайта
-            # подставляется number региона («ru», «hy», «2»…). Без этой таблицы канал уходит на неверный адрес.
-            regmap = _read_region_map(pdir / "provider.db")
-            if regmap:
-                files["regions.map"] = json.dumps(regmap, ensure_ascii=False)
-            store.upsert_provider(key, key, files, version=version)
-            imported_providers.append(key)
+    fallback_key = transliterate_slug(slug or title or raw_path.name, fallback="provider")
+    for key, pdir in _script_dirs(root, fallback_key):
+        files = {}
+        for f in sorted(pdir.iterdir()):
+            if f.is_file() and f.suffix.lower() in (".ini", ".txt"):
+                files[f.name] = _read_text_smart(f.read_bytes())
+        if not files:
+            continue
+        version = _extract_version(files)
+        # provider.db KIT хранит регионы провайдера: id_region у каналов — это id из этой таблицы, а в адрес сайта
+        # подставляется number региона («ru», «hy», «2»…). Без этой таблицы канал уходит на неверный адрес.
+        regmap = _read_region_map(pdir / "provider.db")
+        if regmap:
+            files["regions.map"] = json.dumps(regmap, ensure_ascii=False)
+        store.upsert_provider(key, key, files, version=version)
+        imported_providers.append(key)
+
+    # Только скрипты сайтов (нет epg.db и не просили набор): набор не создаём — скрипты появятся в «Скрипты сайтов»
+    if imported_providers and pack_id is None and not (root / "epg.db").is_file() and not title and not slug:
+        return {"restored": None, "pack": None, "providers_imported": len(imported_providers), "providers": imported_providers,
+                "sources_count": 0, "channels_processed": 0}
 
     # 2. Создаём или находим набор
     pack = None
@@ -265,7 +297,8 @@ def import_zip(store: KitStore, payload: bytes, title: str | None = None,
                 if not (
                     low.endswith("/settings.xml") or low == "settings.xml"
                     or low.endswith("/epg.db") or low == "epg.db"
-                    or ("/providers/" in f"/{low}" and (low.endswith(".ini") or low.endswith(".txt") or low.endswith("/provider.db")))
+                    or low.endswith(".ini") or low.endswith(".txt")
+                    or ("/providers/" in f"/{low}" and low.endswith("/provider.db"))
                 ):
                     continue
                 total += info.file_size

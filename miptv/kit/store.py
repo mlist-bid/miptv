@@ -291,9 +291,48 @@ def parse_schedule_times(raw: str, default: str = "9") -> list[tuple[int, int]]:
     return sorted(out) or ([] if default == "" else parse_schedule_times(default, "9"))
 
 
+def parse_day_times(raw: str) -> dict[int, list[tuple[int, int]]] | None:
+    """Своё время на каждый день недели: «1=9:30|2+5=10:30,16» → {1: [(9,30)], 2: [(10,30),(16,0)], 5: [...]}.
+    Без знака «=» — обычное расписание, возвращает None."""
+    text = str(raw or "")
+    if "=" not in text:
+        return None
+    out: dict[int, list[tuple[int, int]]] = {}
+    for group in text.split("|"):
+        if "=" not in group:
+            continue
+        days_part, times_part = group.split("=", 1)
+        times = parse_schedule_times(times_part, "")
+        for d in re.split(r"[+,;\s]+", days_part):
+            if d.isdigit() and 1 <= int(d) <= 7 and times:
+                out[int(d)] = times
+    return out
+
+
+def _normalize_day_times(text: str) -> str:
+    groups, seen = [], set()
+    for group in [g for g in text.split("|") if g.strip()]:
+        if "=" not in group:
+            raise ValueError("Не понял расписание по дням «" + group.strip() + "». Пишите так: 1=9:30|2+5=10:30 (1 — понедельник … 7 — воскресенье)")
+        days_part, times_part = group.split("=", 1)
+        days = sorted({int(d) for d in re.split(r"[+,;\s]+", days_part) if d.isdigit() and 1 <= int(d) <= 7})
+        if not days:
+            raise ValueError("В расписании по дням не указан день недели: «" + group.strip() + "»")
+        if seen & set(days):
+            raise ValueError("У одного дня недели два разных времени в расписании — оставьте одно")
+        seen |= set(days)
+        groups.append("+".join(map(str, days)) + "=" + normalize_schedule_times(times_part))
+    if not groups:
+        raise ValueError("Пустое расписание по дням")
+    return "|".join(groups)
+
+
 def normalize_schedule_times(raw, allow_empty: bool = False) -> str:
-    """Для сохранения: «7:30, 16» → «7:30,16»; ошибка ввода — понятное сообщение, а не тихая замена на 9:00."""
+    """Для сохранения: «7:30, 16» → «7:30,16»; ошибка ввода — понятное сообщение, а не тихая замена на 9:00.
+    Расписание «своё время на день недели»: «1=9:30|2+5=10:30»."""
     text = str(raw or "").strip()
+    if "=" in text:
+        return _normalize_day_times(text)
     if not text:
         if allow_empty:
             return ""

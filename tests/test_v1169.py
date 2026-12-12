@@ -205,3 +205,25 @@ def test_actionlog_describe_and_listing():
     assert actionlog.describe("POST", "/channels/showtime-apocalypse/control/restart")[1].startswith("канал showtime-apocalypse")
     assert actionlog.describe("DELETE", "/что-то/новое")[0].startswith("Удаление")
     assert actionlog.SKIP.match("/pulse") and not actionlog.SKIP.match("/kit/packs")
+
+
+def test_per_weekday_schedule_times():
+    from datetime import datetime
+    from miptv.kit.collect import last_pack_slot
+    from miptv.kit.store import normalize_schedule_times, parse_day_times, resolve_zone
+    assert normalize_schedule_times("2+5=10:30|1=9:30") == "2+5=10:30|1=9:30"
+    assert parse_day_times("1=9:30|2+5=10:30,16") == {1: [(9, 30)], 2: [(10, 30), (16, 0)], 5: [(10, 30), (16, 0)]}
+    assert parse_day_times("9") is None
+    for bad in ("1=25", "x=9", "1=9|1=10", "=9"):
+        with pytest.raises(ValueError):
+            normalize_schedule_times(bad)
+    tz = resolve_zone("Europe/Kyiv")
+    sched = "1=9:30|2+5=10:30"
+    # вторник 2026-12-08 10:00: вторничное время 10:30 ещё не пришло → последний слот понедельник 9:30
+    at = datetime(2026, 12, 8, 10, 0, tzinfo=tz).timestamp()
+    assert datetime.fromtimestamp(last_pack_slot(at, "Europe/Kyiv", sched), tz).strftime("%a %H:%M") == "Mon 09:30"
+    at = datetime(2026, 12, 8, 10, 45, tzinfo=tz).timestamp()
+    assert datetime.fromtimestamp(last_pack_slot(at, "Europe/Kyiv", sched), tz).strftime("%a %H:%M") == "Tue 10:30"
+    # среда: в этот день обновления нет — слот остаётся вторничным
+    at = datetime(2026, 12, 9, 15, 0, tzinfo=tz).timestamp()
+    assert datetime.fromtimestamp(last_pack_slot(at, "Europe/Kyiv", sched), tz).strftime("%a %H:%M") == "Tue 10:30"

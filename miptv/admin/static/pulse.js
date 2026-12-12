@@ -51,6 +51,40 @@ export function startPulse() {
       el('small', {className: 'muted'}, 'Сбору EPG разрешено не больше ' + l.epg_cpu_cap + '% одного ядра (меняется в EPG → Настройки EPG).')];
   }
 
+  // статус для отправителя: на скольких вкладках получателя сообщение показано и закрыто ли оно кнопкой «Прочитал»
+  const tabsWord = n => n + (n % 10 === 1 && n % 100 !== 11 ? ' вкладке' : ' вкладках');
+  function sentStatus(m) {
+    if (m.seen_at) return '✓✓ прочитано в ' + new Date(m.seen_at * 1000).toLocaleTimeString('ru-RU') + ' (нажали «Прочитал»)';
+    if (m.shown) return '✓ увидели на ' + tabsWord(m.shown) + ' из ' + m.tabs + ', ещё не закрыли';
+    return 'отправлено на ' + tabsWord(m.tabs) + ', на экране ещё не показано';
+  }
+
+  // Звук нового сообщения (как в мессенджерах): два тона, повторяется, пока сообщение не закрыто. Браузер разрешает звук
+  // только после первого клика на странице — поэтому слушаем первый клик/клавишу и «будим» звук заранее.
+  let audio = null, chimeTimer = 0, chimes = 0;
+  const wake = () => {
+    try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); if (audio.state === 'suspended') audio.resume(); } catch { /* звука нет */ }
+  };
+  ['pointerdown', 'keydown', 'touchstart'].forEach(ev => document.addEventListener(ev, wake, {passive: true}));
+  function chime() {
+    wake();
+    if (!audio || audio.state !== 'running') return false;
+    const t0 = audio.currentTime;
+    [[880, 0], [1320, 0.18], [1760, 0.36]].forEach(([freq, at]) => {
+      const osc = audio.createOscillator(), gain = audio.createGain();
+      osc.type = 'sine'; osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, t0 + at); gain.gain.exponentialRampToValueAtTime(0.35, t0 + at + 0.02); gain.gain.exponentialRampToValueAtTime(0.0001, t0 + at + 0.5);
+      osc.connect(gain).connect(audio.destination); osc.start(t0 + at); osc.stop(t0 + at + 0.55);
+    });
+    return true;
+  }
+  function startAlert() {
+    stopAlert(); chimes = 0;
+    const tick = () => { chime(); if (++chimes >= 8) stopAlert(); };
+    tick(); chimeTimer = setInterval(tick, 7000);
+  }
+  function stopAlert() { clearInterval(chimeTimer); chimeTimer = 0; }
+
   async function sendMessage(to, text) {
     try { await api('/admin-message', 'POST', {client: id, to, text}); composeTo = ''; draft = ''; beat(); }
     catch (e) { alert(e.message); }
@@ -59,16 +93,18 @@ export function startPulse() {
   function inboxOverlay() {
     let box = document.getElementById('pulse-inbox');
     const msg = data.inbox?.[0];
-    if (!msg) { box?.remove(); return; }
+    if (!msg) { box?.remove(); stopAlert(); if (document.title.startsWith('✉')) document.title = origTitle; return; }
     if (box?.dataset.id === String(msg.id)) return;
     box?.remove();
     const done = el('button', {type: 'button', className: 'primary'}, 'Прочитал');
     box = el('div', {id: 'pulse-inbox', className: 'pulse-inbox', role: 'alertdialog', 'aria-modal': 'true', 'aria-label': 'Сообщение от администратора', 'data-id': String(msg.id)},
       el('div', {className: 'pulse-inbox-card'}, el('h2', {}, 'Сообщение от ' + msg.who), el('p', {className: 'pulse-inbox-text'}, msg.text), done));
-    done.addEventListener('click', async () => { box.remove(); document.title = origTitle; try { await api('/admin-message/seen', 'POST', {client: id, id: msg.id}); } catch { /* повторим на следующем пульсе */ } beat(); });
+    done.addEventListener('click', async () => { box.remove(); stopAlert(); document.title = origTitle; try { await api('/admin-message/seen', 'POST', {client: id, id: msg.id}); } catch { /* повторим на следующем пульсе */ } beat(); });
     document.body.append(box);
     done.focus();
     document.title = '✉ Новое сообщение — miptv';
+    startAlert();
+    api('/admin-message/shown', 'POST', {client: id, id: msg.id}).catch(() => { /* отметим при следующем показе */ });
   }
 
   function draw() {
@@ -97,16 +133,16 @@ export function startPulse() {
     } else {
       pop.replaceChildren(el('strong', {}, 'Сейчас в панели: ' + people.length), ...people.map(p => el('div', {className: 'pulse-row'},
         el('b', {}, (p.me ? 'Вы' : 'Другой человек') + ' · ' + (p.ip || 'IP неизвестен')),
-        el('small', {className: 'muted'}, (p.title || p.page || 'раздел не определён') + (p.hidden ? ' (вкладка в фоне)' : '') + ' · в панели ' + since(p.since)),
+        el('small', {className: 'muted'}, (p.title || p.page || 'раздел не определён') + (p.hidden ? ' (вкладка в фоне)' : '') + (p.tabs > 1 ? ' · вкладок: ' + p.tabs : '') + ' · в панели ' + since(p.since)),
         p.me ? null : (composeTo === p.client ? (() => {
-          const area = el('textarea', {rows: '3', maxlength: '500', 'aria-label': 'Сообщение', placeholder: 'Что передать этому человеку?'}, draft);
+          const area = el('textarea', {rows: '3', maxlength: '500', 'aria-label': 'Сообщение', placeholder: 'Что передать этому человеку? Сообщение появится на всех его открытых вкладках со звуком.'}, draft);
           area.addEventListener('input', () => { draft = area.value; });
           const send = el('button', {type: 'button', className: 'primary'}, 'Отправить');
           send.addEventListener('click', () => draft.trim() && sendMessage(p.client, draft.trim()));
           setTimeout(() => area.focus(), 0);
           return el('div', {className: 'pulse-compose'}, area, send);
         })() : (() => { const b = el('button', {type: 'button'}, 'Отправить сообщение'); b.addEventListener('click', () => { composeTo = p.client; draw(); }); return b; })()))),
-      ...(data.sent?.length ? [el('strong', {}, 'Ваши сообщения'), ...data.sent.map(m => el('small', {className: m.seen_at ? 'ok' : 'muted'}, '«' + m.text.slice(0, 60) + '» — ' + (m.seen_at ? 'прочитано в ' + new Date(m.seen_at * 1000).toLocaleTimeString('ru-RU') : 'доставлено, ещё не прочитано')))] : []),
+      ...(data.sent?.length ? [el('strong', {}, 'Ваши сообщения'), ...data.sent.map(m => el('small', {className: m.seen_at ? 'ok' : 'muted'}, '«' + m.text.slice(0, 60) + '» — ' + sentStatus(m)))] : []),
       people.length > 1 ? el('small', {className: 'muted'}, 'Вы работаете под одним логином вдвоём: смотрите раздел соседа, чтобы не менять одно и то же.') : null);
     }
   }

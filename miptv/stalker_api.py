@@ -122,6 +122,11 @@ class BulkChannels(BaseModel):
     enabled: bool | None = None
 
 
+class EpgAuto(BaseModel):
+    on_build: bool = True
+    auto_off: bool = True
+
+
 class EpgToggle(BaseModel):
     on: bool
 
@@ -306,6 +311,10 @@ def stalker_router(service, require):
     @router.get("/epgsite")
     def epgsite(refresh: bool = False):
         return service.epgsite.sources(refresh)
+
+    @router.put("/epgsite/auto")
+    def epgsite_auto(body: EpgAuto, session=Depends(require)):
+        return service.epgsite.save_auto(admin(session), body.on_build, body.auto_off)
 
     @router.put("/epgsite/write")
     def epgsite_write(body: EpgWrite, session=Depends(require)):

@@ -114,6 +114,11 @@ def test_http_public_and_admin(authorized, services):
     assert "Утро" in client.get("/epgx/view/own/1-2").text and "Фильм" in client.get("/epgx/view/own/" + quote("a/b", safe="")).text
     assert "Первый" in client.get("/epgx/view/own/?q=перв").text
     assert client.get("/epgx/view/style.css").status_code == 200
+    found = client.get("/epgx/view/search?q=перв")
+    assert found.status_code == 200 and "Первый" in found.text and "/epgx/view/own/" in found.text
+    assert "Найти везде" in client.get("/epgx/view/search").text
+    api_found = client.get("/api/admin/kit/search?q=1%2B2")
+    assert api_found.status_code == 200 and any(r["kind"] == "epgx" and r["id"] == "1-2" for r in api_found.json()["rows"])
     # выключение убирает раздачу
     client.put("/api/admin/epgx/source", json={"id": "own", "enabled": False}, headers=csrf)
     assert client.get("/epgx/own/channels.json").status_code == 404 and client.get("/epgx/index.json").json() == []

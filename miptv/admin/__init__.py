@@ -1556,6 +1556,11 @@ def admin_routes(services):
             raise HTTPException(404, "Этого человека уже нет в панели")
         return {"id": msg_id}
 
+    @api.post("/admin-message/shown")
+    def admin_message_shown(body: dict):
+        services.presence.mark_shown(clean(body.get("client"), 40), int(body.get("id") or 0))
+        return {"ok": True}
+
     @api.post("/admin-message/seen")
     def admin_message_seen(body: dict):
         services.presence.mark_seen(clean(body.get("client"), 40), int(body.get("id") or 0))

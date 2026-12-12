@@ -16,32 +16,58 @@ class Presence:
         self.next_id = 1
 
     def send(self, from_client, to_prefix, who, text):
-        """Сообщение человеку, который сейчас в панели (по короткому коду вкладки). Показывается у него на весь экран."""
+        """Сообщение человеку, который сейчас в панели. Человек = все открытые вкладки с его IP: сообщение уходит на ВСЕ его вкладки сразу
+        и показывается на весь экран; «Прочитал» в любой вкладке закрывает его во всех."""
         now = time()
         with self.lock:
-            target = next((k for k in self.clients if k.startswith(to_prefix) and now - self.clients[k]["seen"] <= ONLINE_SECONDS * 4), None)
+            live = {k: v for k, v in self.clients.items() if now - v["seen"] <= ONLINE_SECONDS * 4}
+            target = next((k for k in live if k.startswith(to_prefix)), None)
             if not target:
                 return None
-            msg = {"id": self.next_id, "from": from_client, "to": target, "who": who, "text": clean(text, 500), "at": int(now), "seen_at": 0}
-            self.next_id += 1
-            self.messages.append(msg)
-            del self.messages[:-100]
-            return msg["id"]
+            ip = live[target].get("ip")
+            tabs = [k for k, v in live.items() if k != from_client and (k == target or (ip and v.get("ip") == ip))]
+            gid = self.next_id
+            for tab in tabs:
+                self.messages.append({"id": self.next_id, "group": gid, "from": from_client, "to": tab, "who": who, "text": clean(text, 500),
+                                      "at": int(now), "shown_at": 0, "seen_at": 0})
+                self.next_id += 1
+            del self.messages[:-300]
+            return gid
 
-    def mark_seen(self, client, msg_id):
+    def mark_shown(self, client, msg_id):
+        """Вкладка показала сообщение на экране (доставлено)."""
         with self.lock:
             for m in self.messages:
-                if m["id"] == msg_id and m["to"] == client and not m["seen_at"]:
-                    m["seen_at"] = int(time())
+                if m["id"] == msg_id and m["to"] == client and not m["shown_at"]:
+                    m["shown_at"] = int(time())
+
+    def mark_seen(self, client, msg_id):
+        """«Прочитал» нажато в одной вкладке — сообщение закрывается во всех вкладках этого человека."""
+        with self.lock:
+            now = int(time())
+            mine = next((m for m in self.messages if m["id"] == msg_id and m["to"] == client), None)
+            if not mine:
+                return
+            for m in self.messages:
+                if m["group"] == mine["group"] and not m["seen_at"]:
+                    m["seen_at"] = now
+                    m["closed_by"] = client if m is mine else m.get("closed_by", "")
+                    m["shown_at"] = m["shown_at"] or now
 
     def mailbox(self, client):
-        """(мне пришло и ещё не прочитано, мои отправленные за последние 10 минут со статусом)."""
+        """(мне пришло и ещё не прочитано, мои отправленные за последние 10 минут со статусом по каждому сообщению)."""
         now = time()
         with self.lock:
             inbox = [dict(m) for m in self.messages if m["to"] == client and not m["seen_at"]]
-            sent = [{"id": m["id"], "text": m["text"], "at": m["at"], "seen_at": m["seen_at"]} for m in self.messages
-                    if m["from"] == client and now - m["at"] < 600]
-        return inbox, sent[-5:]
+            groups: dict[int, dict] = {}
+            for m in self.messages:
+                if m["from"] != client or now - m["at"] >= 600:
+                    continue
+                g = groups.setdefault(m["group"], {"id": m["group"], "text": m["text"], "at": m["at"], "tabs": 0, "shown": 0, "seen_at": 0})
+                g["tabs"] += 1
+                g["shown"] += 1 if m["shown_at"] else 0
+                g["seen_at"] = max(g["seen_at"], m["seen_at"])
+        return inbox, list(groups.values())[-5:]
 
     def beat(self, client, ip, page, title, hidden):
         now = time()
@@ -53,10 +79,22 @@ class Presence:
             return self.snapshot(client, now)
 
     def snapshot(self, me, now=None):
+        """Кто в панели. Один человек = один IP: все его вкладки сливаются в одну строку («вкладок: N»)."""
         now = now or time()
-        rows = [{"client": k[:6], "me": k == me, "ip": v["ip"], "page": v["page"], "title": v["title"], "hidden": v["hidden"],
-                 "since": int(v["since"]), "idle": int(now - v["seen"])} for k, v in self.clients.items() if now - v["seen"] <= ONLINE_SECONDS]
-        return sorted(rows, key=lambda r: (not r["me"], r["since"]))
+        live = [(k, v) for k, v in self.clients.items() if now - v["seen"] <= ONLINE_SECONDS]
+        my_ip = self.clients.get(me, {}).get("ip")
+        people: dict[str, dict] = {}
+        for k, v in sorted(live, key=lambda kv: (kv[0] != me, kv[1]["hidden"], -kv[1]["seen"])):
+            who = my_ip if (my_ip and v.get("ip") == my_ip) else (v.get("ip") or k)   # свои вкладки — одна строка «Вы»
+            row = people.get(who)
+            if row:
+                row["tabs"] += 1
+                row["hidden"] = row["hidden"] and v["hidden"]
+                row["since"] = min(row["since"], int(v["since"]))
+                continue
+            people[who] = {"client": k[:6], "me": k == me, "ip": v["ip"], "page": v["page"], "title": v["title"], "hidden": v["hidden"],
+                           "since": int(v["since"]), "idle": int(now - v["seen"]), "tabs": 1}
+        return sorted(people.values(), key=lambda r: (not r["me"], r["since"]))
 
 
 def busy(services):

@@ -97,3 +97,25 @@ def test_hub_disabled_source_and_schedule(authorized, services):
     client.put("/api/admin/extepg/schedule", json={"group": "epgone", "serve": False}, headers=csrf)
     assert client.get("/epgone/epg2.xml.gz").status_code == 404
     assert client.put("/api/admin/extepg/via", json={"via": "astra"}, headers=csrf).status_code == 422  # ключ ssh не настроен
+
+
+def test_message_reaches_all_tabs_of_one_person_with_status():
+    p = Presence()
+    p.beat("me-tab", "9.9.9.9", "kit", "KIT", False)
+    for tab in ("guest-a", "guest-b", "guest-c"):
+        p.beat(tab, "1.2.3.4", "kit", "KIT", False)
+    p.beat("other-person", "5.5.5.5", "kit", "KIT", False)
+    people = p.snapshot("me-tab")
+    assert sorted(r["tabs"] for r in people) == [1, 1, 3] and people[0]["me"]   # три вкладки гостя — одна строка
+    gid = p.send("me-tab", "guest-a"[:6], "admin", "Привет")
+    assert gid
+    for tab in ("guest-a", "guest-b", "guest-c"):
+        assert len(p.mailbox(tab)[0]) == 1                        # сообщение пришло на каждую вкладку
+    assert p.mailbox("other-person")[0] == []
+    ids = {tab: p.mailbox(tab)[0][0]["id"] for tab in ("guest-a", "guest-b", "guest-c")}
+    p.mark_shown("guest-b", ids["guest-b"])
+    st = p.mailbox("me-tab")[1][0]
+    assert st["tabs"] == 3 and st["shown"] == 1 and not st["seen_at"]
+    p.mark_seen("guest-c", ids["guest-c"])                          # «Прочитал» в одной вкладке закрывает во всех
+    assert all(p.mailbox(tab)[0] == [] for tab in ("guest-a", "guest-b", "guest-c"))
+    assert p.mailbox("me-tab")[1][0]["seen_at"]

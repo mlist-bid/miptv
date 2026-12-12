@@ -13,7 +13,7 @@ from xml.etree import ElementTree as ET
 
 from . import lowprio
 from .dsl import DslError, HttpxFetcher, KitScriptRunner, UnsupportedProviderError, clean_text, fix_unicode_escapes, is_chromium_provider
-from .store import KEEP_FUTURE_DAYS, KEEP_PAST_DAYS, KitStore, parse_schedule_times, resolve_zone
+from .store import KEEP_FUTURE_DAYS, KEEP_PAST_DAYS, KitStore, parse_day_times, parse_schedule_times, resolve_zone
 from .xmltv import write_pack_xmltv
 
 try:
@@ -805,6 +805,9 @@ def collect_pack(store: KitStore, pack_id: int, out_dir, fetcher=None,
 
 
 def parse_schedule_hours(raw: str) -> list[int]:
+    per_day = parse_day_times(raw)
+    if per_day is not None:
+        return sorted({h for v in per_day.values() for h, _ in v})
     return sorted({h for h, _ in parse_schedule_times(raw)})
 
 
@@ -817,14 +820,15 @@ def last_pack_slot(now: float, tz_name: str, schedule_hours: str, schedule_days:
     """Последний наступивший момент расписания (часы + дни недели 1=пн…7=вс; пусто = каждый день)."""
     tz = resolve_zone(tz_name)
     local = datetime.fromtimestamp(now, tz)
-    times = parse_schedule_times(schedule_hours)
-    days = parse_schedule_days(schedule_days)
+    per_day = parse_day_times(schedule_hours)  # «1=9:30|2+5=10:30»: у каждого дня недели своё время
+    times = parse_schedule_times(schedule_hours) if per_day is None else []
+    days = parse_schedule_days(schedule_days) if per_day is None else set(per_day)
     slots = []
     for d in range(-7, 1):
         day = local.date() + timedelta(days=d)
         if day.isoweekday() not in days:
             continue
-        for h, mi in times:
+        for h, mi in (per_day[day.isoweekday()] if per_day is not None else times):
             slots.append(datetime.combine(day, datetime.min.time(), tz).replace(hour=h, minute=mi))
     past = [x for x in slots if x <= local]
     return max(past).timestamp() if past else 0.0

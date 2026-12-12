@@ -168,7 +168,7 @@ class PackCreate(BaseModel):
     slug: str | None = Field(default=None, max_length=64)
     tz: str = Field(default="Europe/Kyiv", max_length=64)
     enabled: bool = True
-    schedule_hours: str = Field(default="9", max_length=32)
+    schedule_hours: str = Field(default="9", max_length=160)
     stalker_prefix: str = Field(default="", max_length=41)
     group_name: str = Field(default="", max_length=80)
 
@@ -178,7 +178,7 @@ class PackUpdate(BaseModel):
     slug: str | None = Field(default=None, max_length=64)
     tz: str | None = Field(default=None, max_length=64)
     enabled: bool | None = None
-    schedule_hours: str | None = Field(default=None, max_length=32)
+    schedule_hours: str | None = Field(default=None, max_length=160)
     stalker_prefix: str | None = Field(default=None, max_length=41)
     group_name: str | None = Field(default=None, max_length=80)
     schedule_days: str | None = Field(default=None, max_length=20)
@@ -200,7 +200,7 @@ class SourceUpdate(BaseModel):
     provider_key: str | None = Field(default=None, max_length=120)
     config: dict | None = None
     schedule_days: str | None = Field(default=None, max_length=20)
-    schedule_hours: str | None = Field(default=None, max_length=32)
+    schedule_hours: str | None = Field(default=None, max_length=160)
     hide_errors: bool | None = None
     time_shift: float | None = Field(default=None, ge=-24, le=24)
 
@@ -246,7 +246,7 @@ class BulkPacks(BaseModel):
     action: Literal["enable", "disable", "clear_errors", "hide_errors", "show_errors", "weekly", "schedule"]
     ids: list[int] | None = Field(default=None, max_length=2000)
     schedule_days: str | None = Field(default=None, max_length=20)
-    schedule_hours: str | None = Field(default=None, max_length=32)
+    schedule_hours: str | None = Field(default=None, max_length=160)
 
 
 class BatchBuild(BaseModel):
@@ -293,6 +293,12 @@ def kit_router(services, require):
     kit = services.kit
     store = kit.store
     cfg = services.config
+
+    @router.get("/search")
+    def search_channels(q: str = ""):
+        """Глобальный поиск канала по названию/ID по всем источникам (наборы KIT, IPTVX, EPG.one…)."""
+        from .. import chsearch
+        return chsearch.search(services, q)
 
     @router.get("/options")
     def get_options():

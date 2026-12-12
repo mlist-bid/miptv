@@ -240,11 +240,18 @@ export function epgSiteView() {
       if (!d.write && !confirm('Включить запись в Stalker?\n\nКнопки «Сохранить в Stalker» и «Добавить источник» начнут менять базу портала (только ID ЭПГ каналов и список источников). Всё пишется в журнал с откатом.')) return;
       try { await api(base + '/write', 'PUT', {on: !d.write}); await load(); } catch (e) { tell(e.message, true); }
     }}, el('span', {}, ''), d.write ? 'Запись в Stalker: ВКЛ' : 'Запись в Stalker: выкл');
+    const auto = d.auto || {on_build: true, auto_off: true};
+    const autoBox = (label, key, hint) => el('label', {className: 'es-auto', title: hint}, el('input', {type: 'checkbox', checked: !!auto[key], onchange: async e => {
+      try { await api(base + '/auto', 'PUT', {...auto, [key]: e.target.checked}); await load(); tell('Сохранено'); } catch (err) { tell(err.message, true); e.target.checked = !e.target.checked; }
+    }}), ' ' + label);
+    const autoBar = el('div', {className: 'bar'},
+      autoBox('Сразу обновлять Stalker после сборки набора', 'on_build', 'Когда набор EPG KIT собран заново, панель включает его источник в Stalker (если выключен) и просит Stalker скачать файл. Перед любой записью панель сама делает резервную копию базы портала.'),
+      autoBox('Выключать источник в Stalker после обновления', 'auto_off', 'Когда Stalker перечитал источник, панель выключает его в Stalker и ждёт следующего обновления набора.'));
     const keep = lower;
     lower = el('div', {className: 'es-lower'});
     root.replaceChildren(el('div', {className: 'es-hero'}, el('h1', {}, 'Сайт ЭПГ портала'), el('p', {className: 'muted'}, 'Все источники телепрограммы Stalker. Нажмите на заголовок колонки — сортировка, на источник — его каналы; меняется только ID ЭПГ.')),
       chips(), el('div', {className: 'es-src stack'}, el('div', {className: 'es-tools'}, q, action('⟳ Обновить список', async () => { await load(true); tell('Список перечитан из Stalker'); }),
-        el('button', {type: 'button', className: 'primary', onclick: addSource}, '+ Добавить источник'), sw), sourcesTable()), lower);
+        el('button', {type: 'button', className: 'primary', onclick: addSource}, '+ Добавить источник'), sw), autoBar, sourcesTable()), lower);
     void keep;
     if (st.open) drawLower();
   }

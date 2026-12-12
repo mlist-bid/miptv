@@ -383,3 +383,11 @@
 ## 1.170.8 (12.12)
 - 15:10 после 1.170.7 GET /kit/sources/{id}/catalog → 500 на сервере (SQLite 3.45): подзапрос с ORDER BY (c.region=k.region) заменён на MIN(c.id); upsert_channel выбирает точное совпадение региона в Python.
 - Откат: вернуть 1.170.7 (tar).
+
+## 1.171.0 (12.12)
+- chsearch.py + GET /api/admin/kit/search и /epgx/view/search: глобальный поиск канала; UI #epg/kit/search.
+- Расписание по дням недели: формат schedule_hours «1=9:30|2+5=10:30» (store.parse_day_times, collect.last_pack_slot).
+- stalker_epg.kit_tick: файл набора новее → источник включить + etag=NULL (pending), Stalker обновил (updated сменился) → выключить; настройки STALKER_EPG_AUTO (on_build/auto_off), PUT /stalker/epgsite/auto. Бэкап базы портала делает StalkerBackup перед каждой записью. Саму cron-задачу Stalker панель не запускает (нет SSH).
+- Импорт KIT: выбор папки в браузере (сборка ZIP в JS), importer принимает папки только со скриптами, pack=None если набор не просили.
+- Presence: сообщения на все вкладки одного IP, /admin-message/shown, статусы, звук; snapshot слит по IP.
+- Откат: вернуть 1.170.8 (tar).

@@ -99,35 +99,66 @@ function utcOffsetLabel(tz) {
 }
 
 const DAY_NAMES = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+// «1=9:30|2+5=10:30» — своё время на каждый день недели (1=пн … 7=вс)
+function parseDayTimes(hours) {
+  const out = {};
+  const text = String(hours || '');
+  if (!text.includes('=')) return null;
+  text.split('|').forEach(g => {
+    const [d, t] = g.split('=');
+    String(d || '').split(/[+,;\s]+/).map(Number).filter(x => x >= 1 && x <= 7).forEach(x => { out[x] = (t || '').trim(); });
+  });
+  return out;
+}
+const fmtTimes = hours => String(hours || '9').split(/[,;]/).map(x => x.trim()).filter(Boolean).map(x => {
+  const m = x.match(/^(\d{1,2})(?:\s*[:.]\s*(\d{1,2}))?$/);
+  return m ? m[1] + ':' + String(m[2] || 0).padStart(2, '0') : x;
+}).join(', ');
 function scheduleText(days, hours) {
+  const per = parseDayTimes(hours);
+  if (per) {
+    return Object.keys(per).map(Number).sort((a, b) => a - b).map(d => DAY_NAMES[d - 1] + ' в ' + fmtTimes(per[d])).join(', ');
+  }
   const set = String(days || '').split(',').map(x => Number(x)).filter(x => x >= 1 && x <= 7);
   const d = set.length && set.length < 7 ? set.map(x => DAY_NAMES[x - 1]).join(', ') : 'ежедневно';
-  const times = String(hours || '9').split(/[,;]/).map(x => x.trim()).filter(Boolean).map(x => {
-    const m = x.match(/^(\d{1,2})(?:\s*[:.]\s*(\d{1,2}))?$/);
-    return m ? m[1] + ':' + String(m[2] || 0).padStart(2, '0') : x;
-  });
-  return d + ' в ' + times.join(', ');
+  return d + ' в ' + fmtTimes(hours);
 }
 
 // Окно выбора дней недели и часов (общее для набора и источника). onSave получает {schedule_days, schedule_hours}.
+// Два режима: одно время для всех выбранных дней или своё время у каждого дня (Пн 9:30, Вт/Пт 10:30).
 function scheduleDialog(host, title, days, hours, onSave, allowEmptyHours = false) {
-  const chosen = new Set(String(days || '').split(',').map(x => Number(x)).filter(Boolean));
+  const perInit = parseDayTimes(hours);
+  const chosen = new Set(perInit ? Object.keys(perInit).map(Number) : String(days || '').split(',').map(x => Number(x)).filter(Boolean));
   const boxes = DAY_NAMES.map((n, i) => {
-    const input = el('input', {type: 'checkbox', checked: !chosen.size || chosen.has(i + 1)});
-    return {i: i + 1, input, node: el('label', {className: 'kit-day'}, input, n)};
+    const input = el('input', {type: 'checkbox', checked: perInit ? chosen.has(i + 1) : (!chosen.size || chosen.has(i + 1))});
+    const time = el('input', {value: perInit ? (perInit[i + 1] || '') : '', placeholder: 'напр. 9:30', size: 9, style: 'width:90px'});
+    return {i: i + 1, input, time, node: el('label', {className: 'kit-day'}, input, n), row: el('div', {className: 'bar'}, el('b', {style: 'min-width:34px'}, n), time)};
   });
-  const hoursInput = el('input', {value: hours || '', placeholder: allowEmptyHours ? 'как у набора' : '9 или 7:30'});
+  const hoursInput = el('input', {value: perInit ? '' : (hours || ''), placeholder: allowEmptyHours ? 'как у набора' : '9 или 7:30'});
+  const perBox = el('input', {type: 'checkbox', checked: !!perInit});
+  const simple = el('div', {}, el('div', {className: 'bar'}, boxes.map(b => b.node)), el('label', {}, 'Время (часы:минуты)', hoursInput));
+  const perDay = el('div', {}, muted('У каждого дня своё время. Пустое время = в этот день не обновлять.'), ...boxes.map(b => b.row));
+  const sync = () => { simple.hidden = perBox.checked; perDay.hidden = !perBox.checked; };
+  perBox.addEventListener('change', sync); sync();
   setTimeout(() => host.scrollIntoView({block: 'center', behavior: 'smooth'}), 30);
   host.replaceChildren(card(
     el('h2', {}, title),
     muted('Отметьте дни недели, когда обновлять, и время: часы и минуты (например 9 или 7:30; можно несколько через запятую: 4:15, 16:30). Все дни отмечены = каждый день. Время — по часовому поясу набора.'),
-    el('div', {className: 'bar'}, boxes.map(b => b.node)),
-    el('label', {}, 'Время (часы:минуты)', hoursInput),
+    el('label', {className: 'kit-day'}, perBox, 'Своё время для каждого дня недели (например Пн 9:30, Вт и Пт 10:30)'),
+    simple, perDay,
     bar(
       action('Сохранить', async () => {
-        const picked = boxes.filter(b => b.input.checked).map(b => b.i);
-        if (!picked.length) throw new Error('Отметьте хотя бы один день');
-        await onSave({schedule_days: picked.length === 7 ? '' : picked.join(','), schedule_hours: hoursInput.value.trim()});
+        if (perBox.checked) {
+          const groups = new Map();
+          boxes.forEach(b => { const t = b.time.value.trim(); if (t) groups.set(t, [...(groups.get(t) || []), b.i]); });
+          if (!groups.size) throw new Error('Впишите время хотя бы для одного дня');
+          const picked = [...groups.values()].flat().sort((a, b) => a - b);
+          await onSave({schedule_days: picked.length === 7 ? '' : picked.join(','), schedule_hours: [...groups].map(([t, ds]) => ds.join('+') + '=' + t).join('|')});
+        } else {
+          const picked = boxes.filter(b => b.input.checked).map(b => b.i);
+          if (!picked.length) throw new Error('Отметьте хотя бы один день');
+          await onSave({schedule_days: picked.length === 7 ? '' : picked.join(','), schedule_hours: hoursInput.value.trim()});
+        }
         host.replaceChildren();
       }, true),
       action('Отмена', () => host.replaceChildren()))));
@@ -271,50 +302,92 @@ async function packsListView() {
     ));
   }
 
+  // ZIP без сжатия, собранный прямо в браузере: из выбранной папки берутся только нужные файлы
+  const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+  const crc32 = u8 => { let c = 0xFFFFFFFF; for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; };
+  async function zipFiles(items) {   // items: [{name, file}]
+    const enc = new TextEncoder(), parts = [], central = [];
+    let offset = 0;
+    for (const {name, file} of items) {
+      const data = new Uint8Array(await file.arrayBuffer()), nm = enc.encode(name), crc = crc32(data);
+      const local = new DataView(new ArrayBuffer(30));
+      local.setUint32(0, 0x04034b50, true); local.setUint16(4, 20, true); local.setUint16(6, 0x0800, true); local.setUint16(8, 0, true);
+      local.setUint32(14, crc, true); local.setUint32(18, data.length, true); local.setUint32(22, data.length, true); local.setUint16(26, nm.length, true);
+      parts.push(local.buffer, nm, data);
+      const cen = new DataView(new ArrayBuffer(46));
+      cen.setUint32(0, 0x02014b50, true); cen.setUint16(4, 20, true); cen.setUint16(6, 20, true); cen.setUint16(8, 0x0800, true);
+      cen.setUint32(16, crc, true); cen.setUint32(20, data.length, true); cen.setUint32(24, data.length, true); cen.setUint16(28, nm.length, true); cen.setUint32(42, offset, true);
+      central.push(cen.buffer, nm);
+      offset += 30 + nm.length + data.length;
+    }
+    const csize = central.reduce((n, x) => n + (x.byteLength ?? x.length), 0);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true); end.setUint16(8, items.length, true); end.setUint16(10, items.length, true); end.setUint32(12, csize, true); end.setUint32(16, offset, true);
+    return new Blob([...parts, ...central, end.buffer], {type: 'application/zip'});
+  }
+  // из папки KIT нужны только settings.xml, epg.db и текстовые скрипты (.ini/.txt) + provider.db внутри Providers; Chromium и exe пропускаем
+  const wanted = path => {
+    const low = path.toLowerCase();
+    if (low.includes('chromium')) return false;
+    return /(^|\/)(settings\.xml|epg\.db)$/.test(low) || /\.(ini|txt)$/.test(low) || /(^|\/)providers\/[^/]+\/provider\.db$/.test(low);
+  };
+
   function openImport() {
+    const dirInput = el('input', {type: 'file', webkitdirectory: true, multiple: true});
     const fileInput = el('input', {type: 'file', name: 'zip', accept: '.zip'});
+    const info = el('p', {className: 'muted'}, 'Папка не выбрана.');
+    dirInput.addEventListener('change', () => {
+      const list = [...dirInput.files].filter(f => wanted(f.webkitRelativePath));
+      const root = dirInput.files[0]?.webkitRelativePath.split('/')[0] || '';
+      const mb = list.reduce((n, f) => n + f.size, 0) / 1048576;
+      info.textContent = dirInput.files.length ? `Папка «${root}»: найдено нужных файлов ${list.length} (${mb.toFixed(1)} МБ) из ${dirInput.files.length}. Остальное (Chromium, exe) загружаться не будет.` : 'Папка не выбрана.';
+    });
     const packOptions = [['', 'Создать новый набор'], ...data.packs.map(p => [String(p.id), 'Дополнить: ' + p.title])];
     modalHost.replaceChildren(card(
       el('h2', {}, 'Импорт из «КИТ Интернет телепрограмма»'),
-      muted('Загрузите ZIP-архив папки программы KIT (внутри settings.xml, epg.db и папка Providers) или укажите путь к папке на сервере. Папку Chromium.x64 и exe класть в архив не нужно — так архив в десятки раз меньше. Повторный импорт дополняет существующий набор, сохраняя адреса каналов.'),
+      el('ol', {className: 'kit-steps'}, [
+        'Нажмите «Выбрать папку KIT» и укажите на своём компьютере папку программы KIT (где лежат settings.xml, epg.db и папка Providers). Браузер спросит «Загрузить файлы?» — согласитесь: сами файлы никуда не уходят, кроме нужных.',
+        'Выберите, куда добавить: «Создать новый набор» (впишите название, например Украина) или «Дополнить: …» уже существующий.',
+        'Нажмите «Импортировать». Откроется страница набора с источниками и каналами. Затем нажмите «Собрать» у набора.'].map(t => el('li', {}, t))),
+      muted('Нет папки целиком, а есть только скрипт одного сайта (папка с schedule.ini и channels.ini, например из облака mail.ru)? Выберите её так же или упакуйте в ZIP и выберите архив ниже; название набора тогда оставьте пустым — скрипт появится в «Скрипты сайтов», а подключить его можно в наборе: «Источники» → «Тип источника: Сайт по скрипту KIT» → «Скрипт KIT».'),
       form(async fd => {
         const title = String(fd.get('title') || '').trim();
         const slug = String(fd.get('slug') || '').trim();
         const packId = String(fd.get('pack_id') || '').trim();
-        const serverPath = String(fd.get('path') || '').trim();
-        const file = fileInput.files?.[0];
-        let res;
-        if (file) {
-          const qs = new URLSearchParams();
-          if (title) qs.set('title', title);
-          if (slug) qs.set('slug', slug);
-          if (packId) qs.set('pack_id', packId);
-          const grp = String(fd.get('group') || '').trim();
-          if (grp) qs.set('group', grp);
-          res = await upload('/kit/import' + (qs.toString() ? '?' + qs : ''), file);
-        } else if (serverPath) {
-          res = await api('/kit/import', 'POST', {
-            path: serverPath,
-            ...(title ? {title} : {}),
-            ...(slug ? {slug} : {}),
-            ...(packId ? {pack_id: Number(packId)} : {}),
-            ...(String(fd.get('group') || '').trim() ? {group: String(fd.get('group')).trim()} : {}),
-          });
-        } else {
-          throw new Error('Выберите ZIP-архив или укажите путь к папке на сервере');
+        const grp = String(fd.get('group') || '').trim();
+        let file = fileInput.files?.[0];
+        if (!file && dirInput.files.length) {
+          const items = [...dirInput.files].filter(f => wanted(f.webkitRelativePath)).map(f => ({name: f.webkitRelativePath.split('/').slice(1).join('/'), file: f}));
+          if (!items.length) throw new Error('В выбранной папке нет settings.xml, epg.db и скриптов (.ini) — выберите папку программы KIT');
+          tell('Упаковываю нужные файлы…');
+          file = await zipFiles(items);
+        }
+        if (!file) throw new Error('Сначала выберите папку KIT (или ZIP-архив)');
+        const qs = new URLSearchParams();
+        if (title) qs.set('title', title);
+        if (slug) qs.set('slug', slug);
+        if (packId) qs.set('pack_id', packId);
+        if (grp) qs.set('group', grp);
+        const res = await upload('/kit/import' + (qs.toString() ? '?' + qs : ''), file);
+        modalHost.replaceChildren();
+        if (!res.pack) {
+          tell(`Добавлено скриптов сайтов: ${res.providers_imported} (${res.providers.join(', ')}). Набор не создан — подключите скрипт в источнике набора.`);
+          location.hash = '#epg/kit/scripts';
+          return;
         }
         tell(`Импортировано: скриптов ${res.providers_imported}, каналов ${res.channels_processed}`);
-        modalHost.replaceChildren();
         location.hash = '#epg/kit/' + res.pack.id;
       },
+      el('h3', {}, 'Шаг 1. Что импортировать'),
+      el('label', {}, 'Папка KIT на вашем компьютере', dirInput), info,
+      el('details', {}, el('summary', {}, 'Или выбрать готовый ZIP-архив вместо папки'), el('label', {}, 'ZIP-архив', fileInput)),
+      el('h3', {}, 'Шаг 2. Куда добавить'),
       grid(
-        select('Куда импортировать', 'pack_id', packOptions, ''),
-        field('Название нового набора (если создаётся новый)', 'title', '', {placeholder: 'Украина'}),
+        select('Набор', 'pack_id', packOptions, ''),
+        field('Название нового набора', 'title', '', {placeholder: 'Украина'}),
         field('Короткое имя файла (латиницей, необязательно)', 'slug', '', {placeholder: 'ukraine'}),
         field('Группа (папка), необязательно', 'group', '', {placeholder: 'Балканы'}),
       ),
-      el('label', {}, 'ZIP-архив папки KIT', fileInput),
-      field('Или путь к папке KIT на сервере', 'path', '', {placeholder: '/opt/kit/UKRAINE'}),
       bar(submit('Импортировать'), action('Отмена', () => modalHost.replaceChildren()))),
     ));
   }
@@ -689,7 +762,8 @@ async function packsListView() {
         }, 'stop')]},
       {title: 'Выбрать наборы', note: 'Галочки «отметить» на карточках', extra: selBox, items: [
         btn('Отметить все', 'Поставить галочку у всех наборов — для массовых действий выше и ниже.', () => { packs_all().forEach(p => selected.add(p.id)); paint(); paintSel(); }),
-        btn('Снять отметки', 'Убрать все галочки.', () => { selected.clear(); paint(); paintSel(); })]},
+        btn('Снять отметки', 'Убрать все галочки.', () => { selected.clear(); paint(); paintSel(); }),
+        link('🔎 Найти канал', '#epg/kit/search', 'Поиск канала по названию или ID сразу по всем источникам: наборы KIT, IPTVX, IPTVX Free, EPG.one. Покажет, где канал есть и когда обновлён.')]},
       {title: 'Включение и расписание', note: 'Выключенный набор не собирается сам', items: [
         btn('Включить все', 'Включить все наборы: автосбор по расписанию снова пойдёт.', () => bulkPacks('enable', 'Включено наборов')),
         btn('Выключить все', 'Выключить все наборы: автосбор и проверка перестанут идти. Данные сохранятся.', async () => { if (confirm('Выключить ВСЕ наборы? Автосбор по расписанию перестанет идти.')) await bulkPacks('disable', 'Выключено наборов'); }),
@@ -1646,6 +1720,7 @@ export function kitView(page) {
   const packId = parts[2] ? Number(parts[2]) : null;
   if (parts[2] === 'scripts') return scriptsView();
   if (parts[2] === 'errors') return errorsView();
+  if (parts[2] === 'search') return searchView();
   if (parts[2] === 'novelties') return noveltiesView();
   if (packId) return packDetailView(packId, parts[3] || 'guide', parts.slice(4));
   return packsListView();
@@ -1810,4 +1885,43 @@ async function errorsView() {
     action('Проверить данные (дубли, наложения)', checkData),
     action('Почистить кракозябры и дубли', async () => { const r = await api('/kit/data/repair', 'POST'); tell(`Исправлено \\u-кодов: ${r.escapes_fixed}, убрано битых строк: ${r.broken_removed}, дублей: ${r.duplicates_removed}`); })),
     muted('Здесь видно, какие наборы и сайты-источники собираются плохо. Если сайт уже не актуален — «Удалить насовсем»: он не вернётся при следующем импорте скриптов KIT. «Отключить» оставляет источник в наборе, но не опрашивает.'), checkBox, holder)};
+}
+
+
+// ---------- глобальный поиск канала (#epg/kit/search) ----------
+function searchView() {
+  const holder = el('div', {className: 'stack'});
+  const when = ts => ts ? new Date(ts * 1000).toLocaleString('ru-RU', {day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit'}) : '—';
+  const input = el('input', {type: 'search', placeholder: 'Название или ID канала, например 1+1', autofocus: true, style: 'min-width:320px'});
+  const out = el('div', {});
+  let timer = null, seq = 0;
+  async function run() {
+    const q = input.value.trim();
+    if (q.length < 2) { out.replaceChildren(muted('Введите хотя бы 2 символа.')); return; }
+    const my = ++seq;
+    out.replaceChildren(muted('Ищу по всем источникам…'));
+    let d;
+    try { d = await api('/kit/search?q=' + encodeURIComponent(q)); } catch (e) { out.replaceChildren(muted('Ошибка поиска: ' + e.message)); return; }
+    if (my !== seq) return;
+    if (!d.rows.length) { out.replaceChildren(muted('Ничего не найдено.')); return; }
+    const rows = d.rows.map(r => el('tr', {},
+      el('td', {}, el('b', {}, r.name), r.region ? el('div', {className: 'muted'}, r.region) : null, r.error ? el('div', {className: 'muted'}, '⚠ ' + r.error) : null),
+      el('td', {}, el('code', {}, r.id), r.number ? el('div', {className: 'muted'}, '№ ' + r.number) : null),
+      el('td', {}, r.source, el('div', {className: 'muted'}, r.group + (r.enabled ? '' : ' · выключен'))),
+      el('td', {}, when(r.updated)),
+      el('td', {}, r.last_programme ? when(r.last_programme) : '—'),
+      el('td', {}, bar(
+        r.panel ? el('a', {href: r.panel, className: 'button'}, 'Открыть в панели') : null,
+        r.view ? el('a', {href: r.view, className: 'button', target: '_blank'}, 'Программа') : null,
+        r.source_view ? el('a', {href: r.source_view, className: 'button', target: '_blank'}, 'Источник') : null))));
+    out.replaceChildren(muted('Найдено: ' + d.total + (d.truncated ? ' (показаны первые ' + d.rows.length + ')' : '')),
+      el('table', {}, el('thead', {}, el('tr', {}, ...['Канал', 'ID', 'Источник', 'Источник обновлён', 'Программа до', ''].map(t => el('th', {}, t)))), el('tbody', {}, ...rows)));
+  }
+  input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 400); });
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(timer); run(); } });
+  holder.append(heading('Найти канал по всем источникам', el('a', {href: '#epg/kit', className: 'button'}, '← К наборам')),
+    muted('Ищет по названию и ID во всех наборах EPG KIT, а также в IPTVX, IPTVX Free и EPG.one. Для каждого совпадения видно, в каком источнике канал, когда источник обновлялся и до какого числа есть программа.'),
+    el('div', {className: 'bar'}, input, el('button', {type: 'button', onclick: run}, 'Найти')), out);
+  setTimeout(() => input.focus(), 0);
+  return {node: holder, dispose: () => clearTimeout(timer)};
 }
