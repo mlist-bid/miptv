@@ -5,7 +5,8 @@
 import html
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from difflib import SequenceMatcher
 from urllib.parse import urlsplit
 
@@ -380,6 +381,50 @@ class StalkerEpgSite:
                 out.append(r)
         return out
 
+    SCHED_TZ = "Europe/Helsinki"     # часовой пояс PHP на сервере Stalker (cron портала считает минуты по нему)
+    SCHED_WAIT = 20 * 60             # столько ждём, пока Stalker выполнит запрошенное обновление; потом расписание возвращаем
+
+    def _sched_table(self):
+        try:
+            return bool(self.service.db.one("SHOW TABLES LIKE 'admin_epg_schedule'"))
+        except Exception:  # noqa: BLE001 — нет доступа/таблицы: работаем по-старому (включить + сбросить etag)
+            return False
+
+    def _plain(self, row):
+        return {k: (v if isinstance(v, (int, float, str, type(None))) else str(v)) for k, v in (row or {}).items()}
+
+    def trigger_stalker(self, who, row):
+        """Просим собственный планировщик Stalker (cron каждую минуту, run-epg-schedule.php) скачать источник через 2 минуты:
+        ставим в admin_epg_schedule ближайшую минуту. Прежнее расписание запоминаем (возвращаем в finish_pending).
+        Включать/выключать источник не нужно — планировщик Stalker сам включает его на время загрузки и возвращает статус."""
+        sid = int(row["id"])
+        at = datetime.now(ZoneInfo(self.SCHED_TZ)) + timedelta(minutes=2)
+        minute, bit = at.strftime("%H:%M"), 1 << (at.isoweekday() - 1)
+        before = self.service.db.one("SELECT * FROM admin_epg_schedule WHERE source_id=%s", (sid,))
+        if before:
+            self.service.db.execute("UPDATE admin_epg_schedule SET run_time=%s, weekdays=%s, last_run=NULL WHERE source_id=%s",
+                                    (minute, int(before.get("weekdays") or 0) | bit, sid))
+            saved = {"had": True, "run_time": before.get("run_time"), "weekdays": int(before.get("weekdays") or 0)}
+        else:
+            self.service.db.execute("INSERT INTO admin_epg_schedule (source_id, run_time, weekdays) VALUES (%s,%s,%s)", (sid, minute, bit))
+            saved = {"had": False}
+        self.service.log(who, "update", "epgschedule", sid, f"Запуск обновления ЭПГ в Stalker в {minute}: {row['uri']}", None,
+                         {"run_time": minute, "before": self._plain(before)})
+        self.service.forget()
+        return saved
+
+    def restore_schedule(self, who, sid, saved):
+        """Возвращаем расписание источника в Stalker таким, каким оно было до нашей просьбы."""
+        if not saved:
+            return
+        if saved.get("had"):
+            self.service.db.execute("UPDATE admin_epg_schedule SET run_time=%s, weekdays=%s WHERE source_id=%s",
+                                    (saved.get("run_time"), int(saved.get("weekdays") or 0), int(sid)))
+        else:
+            self.service.db.execute("DELETE FROM admin_epg_schedule WHERE source_id=%s", (int(sid),))
+        self.service.log(who, "update", "epgschedule", sid, "Расписание ЭПГ в Stalker возвращено как было", None, saved)
+        self.service.forget()
+
     def sync_pack(self, slug, now):
         """Набор перестроен: включаем его источник в Stalker (если выключен), сбрасываем etag — Stalker скачает файл заново.
         Перед любой записью панель сама снимает копию базы портала (StalkerBackup); не вышло — изменение не выполняется."""
@@ -389,11 +434,18 @@ class StalkerEpgSite:
             was_on = int(src["status"] or 0) == self.on_value()
             if self.pending().get(int(src["id"])):
                 continue    # прошлую просьбу Stalker ещё не выполнил
-            if cfg["auto_off"] and not was_on:
-                self._light_toggle("авто после сборки", src, True)
-            self._light_refresh("авто после сборки", src)
+            sched = None
+            if self._sched_table():
+                try:
+                    sched = self.trigger_stalker("авто после сборки", src)
+                except Exception:  # noqa: BLE001 — таблицу не удалось изменить: идём старым путём
+                    sched = None
+            if sched is None:
+                if cfg["auto_off"] and not was_on:
+                    self._light_toggle("авто после сборки", src, True)
+                self._light_refresh("авто после сборки", src)
             self._kv_put(f"STALKER_EPG_PEND_{int(src['id'])}", {"since": now, "updated": str(src["updated"] or ""), "slug": slug, "was_on": was_on,
-                                                                "auto_off": cfg["auto_off"]})
+                                                                "auto_off": cfg["auto_off"] and sched is None, "sched": sched})
             done.append(int(src["id"]))
         return done
 
@@ -409,7 +461,13 @@ class StalkerEpgSite:
                 self._kv_del(f"STALKER_EPG_PEND_{sid}")
                 continue
             if str(row["updated"] or "") == info.get("updated", ""):
+                if info.get("sched") and now - float(info.get("since") or now) > self.SCHED_WAIT:
+                    self.restore_schedule("авто (не дождались Stalker)", sid, info["sched"])    # Stalker не успел: расписание всё равно возвращаем
+                    info["sched"] = None
+                    self._kv_put(f"STALKER_EPG_PEND_{sid}", info)
                 continue
+            if info.get("sched"):
+                self.restore_schedule("авто после обновления", sid, info["sched"])
             if info.get("auto_off") and int(row["status"] or 0) == self.on_value():
                 self._light_toggle("авто после обновления", row, False)
             self._kv_del(f"STALKER_EPG_PEND_{sid}")

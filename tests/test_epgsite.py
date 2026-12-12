@@ -206,6 +206,8 @@ def test_kit_build_triggers_stalker_refresh_then_switches_source_off(tmp_path):
         return [{"id": 7, "uri": "https://panel.example/kit/armenia.xml.gz", "status": state["status"], "updated": state["updated"]}] if "FROM epg_setting" in sql and "status, COUNT" not in sql else [{"status": 0, "n": 1}]
 
     def one(sql, args=()):
+        if "SHOW TABLES" in sql:
+            return None                                    # нет таблицы расписания Stalker → старый путь: включить + сбросить etag
         return {"id": 7, "status": state["status"], "etag": state["etag"], "updated": state["updated"], "uri": "https://panel.example/kit/armenia.xml.gz"}
 
     def execute(sql, args=()):
@@ -235,3 +237,48 @@ def test_kit_build_triggers_stalker_refresh_then_switches_source_off(tmp_path):
     state["status"] = 0
     assert site.kit_tick(1220.0) == 1
     assert state["status"] == 1 and site.pending() == {}   # выключен до следующего обновления
+
+
+def test_kit_build_uses_stalker_own_schedule_and_restores_it(tmp_path):
+    """Есть таблица admin_epg_schedule: ставим ближайшую минуту, статус источника не трогаем; после обновления расписание возвращаем."""
+    import os
+    svc = Service()
+    state = {"updated": "2026-12-12 05:00:00", "sched": {"source_id": 7, "run_time": "06:00", "weekdays": 5, "last_run": "x"}}
+    svc.db.configured = True
+    sqls = []
+
+    def all_(sql, args=()):
+        return [{"id": 7, "uri": "https://panel.example/kit/armenia.xml.gz", "status": 0, "updated": state["updated"]}] if "FROM epg_setting" in sql and "status, COUNT" not in sql else [{"status": 0, "n": 1}]
+
+    def one(sql, args=()):
+        if "SHOW TABLES" in sql:
+            return {"t": "admin_epg_schedule"}
+        if "admin_epg_schedule" in sql:
+            return dict(state["sched"]) if state["sched"] else None
+        return {"id": 7, "status": 0, "etag": "abc", "updated": state["updated"], "uri": "https://panel.example/kit/armenia.xml.gz"}
+
+    def execute(sql, args=()):
+        sqls.append((sql, args))
+        if sql.startswith("UPDATE admin_epg_schedule SET run_time=%s, weekdays=%s, last_run"):
+            state["sched"].update(run_time=args[0], weekdays=args[1], last_run=None)
+        elif sql.startswith("UPDATE admin_epg_schedule SET run_time"):
+            state["sched"].update(run_time=args[0], weekdays=args[1])
+        return None, 1
+    svc.db.all, svc.db.one, svc.db.execute = all_, one, execute
+    xml = tmp_path / "armenia.xml"
+    xml.write_text("<tv/>")
+
+    class Kit:
+        def xml_path(self, slug, gz):
+            return xml
+    site = StalkerEpgSite(svc, Store())
+    site.kit = Kit()
+    site.kit_tick(1000.0)
+    os.utime(xml, (xml.stat().st_atime, xml.stat().st_mtime + 100))
+    assert site.kit_tick(1100.0) == 1
+    assert state["sched"]["run_time"] != "06:00" and state["sched"]["last_run"] is None and state["sched"]["weekdays"] & 5 == 5
+    assert not any("epg_setting SET" in q for q, _ in sqls)         # статус и etag источника не трогаем
+    assert site.pending()[7]["sched"] == {"had": True, "run_time": "06:00", "weekdays": 5}
+    state["updated"] = "2026-12-12 06:30:00"                        # Stalker скачал файл
+    assert site.kit_tick(1220.0) == 1
+    assert state["sched"]["run_time"] == "06:00" and state["sched"]["weekdays"] == 5 and site.pending() == {}

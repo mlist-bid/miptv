@@ -1408,6 +1408,7 @@ def admin_routes(services):
         from ..kit import proxy
         proxy.set_rules(cfg.get("EPG_PROXY_URL") or "", proxy.parse_hosts(cfg.get("EPG_PROXY_HOSTS") or ""))
         proxy.set_ua_rules(proxy.parse_urls(cfg.get("EPG_PROXY_UA_URLS") or ""), proxy.parse_hosts(cfg.get("EPG_PROXY_UA_HOSTS") or ""))
+        proxy.set_md_rules(cfg.get("EPG_PROXY_MD_URL") or "", proxy.parse_hosts(cfg.get("EPG_PROXY_MD_HOSTS") or ""))
 
     def proxy_info():
         from ..kit import proxy
@@ -1417,7 +1418,10 @@ def admin_routes(services):
         ua = proxy.parse_urls(cfg.get("EPG_PROXY_UA_URLS") or "")
         return {"url_set": bool(url), "url_masked": shown, "hosts": cfg.get("EPG_PROXY_HOSTS") or "",
                 "ua_urls_masked": [re.sub(r"//[^@/]*@", "//***@", u) for u in ua], "ua_alive": [proxy.alive(u, 0) for u in ua],
-                "ua_hosts": cfg.get("EPG_PROXY_UA_HOSTS") or ""}
+                "ua_hosts": cfg.get("EPG_PROXY_UA_HOSTS") or "",
+                "md_url_set": bool(cfg.get("EPG_PROXY_MD_URL")), "md_url_masked": re.sub(r"//[^@/]*@", "//***@", cfg.get("EPG_PROXY_MD_URL") or ""),
+                "md_alive": bool(cfg.get("EPG_PROXY_MD_URL")) and proxy.alive(cfg.get("EPG_PROXY_MD_URL"), 0),
+                "md_hosts": cfg.get("EPG_PROXY_MD_HOSTS") or ""}
 
     @api.get("/system/proxy")
     def proxy_get():
@@ -1431,7 +1435,14 @@ def admin_routes(services):
         if url and not re.match(r"^https?://[^\s]+$", url):
             raise HTTPException(422, "Адрес прокси — вида http://хост:порт или http://логин:пароль@хост:порт")
         update = {}
-        if "ua_hosts" in body or "ua_urls" in body or body.get("ua_clear"):
+        if "md_hosts" in body or "md_url" in body or body.get("md_clear"):
+            md_url = str(body.get("md_url") or "").strip()
+            if md_url and not re.match(r"^https?://[^\s]+$", md_url):
+                raise HTTPException(422, "Адрес прокси Молдовы — вида http://логин:пароль@хост:порт")
+            update["EPG_PROXY_MD_HOSTS"] = "\n".join(proxy.parse_hosts(str(body.get("md_hosts") or "")))
+            if md_url or body.get("md_clear"):
+                update["EPG_PROXY_MD_URL"] = md_url  # пустой адрес не затирает сохранённый, пока не нажата «Убрать»
+        elif "ua_hosts" in body or "ua_urls" in body or body.get("ua_clear"):
             ua_urls = proxy.parse_urls(str(body.get("ua_urls") or ""))
             if any(not re.match(r"^https?://[^\s]+$", u) for u in ua_urls):
                 raise HTTPException(422, "Адреса украинских прокси — по одному в строке, вида http://логин:пароль@хост:порт")
@@ -1449,6 +1460,17 @@ def admin_routes(services):
     def proxy_test(body: dict):
         import httpx
         from ..kit import proxy
+        if body.get("md"):  # проверка прокси Молдовы
+            md_url = cfg.get("EPG_PROXY_MD_URL") or ""
+            if not md_url:
+                raise HTTPException(409, "Сначала сохраните адрес прокси Молдовы")
+            target = str(body.get("url") or "https://api.ipify.org").strip()
+            try:
+                with httpx.Client(timeout=20, follow_redirects=True, proxy=md_url) as c:
+                    r = c.get(target)
+                    return {"md": {"status": r.status_code, "head": r.text[:120]}}
+            except Exception as exc:  # noqa: BLE001
+                return {"md": {"error": str(exc)[:200]}}
         if body.get("ua"):  # проверка украинских прокси: каждый отдельно
             target = str(body.get("url") or "https://api.ipify.org").strip()
             out = {}

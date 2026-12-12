@@ -56,7 +56,23 @@ export async function proxyCard() {
       status);
   };
   drawUa();
-  return card(el('h2', {}, 'Прокси для EPG'), body, ua,
+  const md = el('div', {});
+  const drawMd = () => {
+    const url = el('input', {type: 'text', placeholder: px.md_url_set ? px.md_url_masked + ' (сохранён; введите новый, чтобы заменить)' : 'http://логин:пароль@143.246.223.135:18888', 'aria-label': 'Адрес прокси Молдовы', style: 'width:100%'});
+    const hosts = el('textarea', {rows: '3', 'aria-label': 'Сайты через прокси Молдовы', style: 'width:100%', placeholder: 'api.okko.tv'}, px.md_hosts || '');
+    const status = el('pre', {className: 'muted', role: 'status', style: 'white-space:pre-wrap'}, '');
+    md.replaceChildren(el('h3', {}, 'Прокси «Молдова» (свой yai-proxy, 143.246.223.135)'),
+      el('p', {className: 'muted'}, px.md_url_set ? px.md_url_masked + (px.md_alive ? ' — отвечает' : ' — НЕ отвечает') : 'Не задан.'),
+      el('label', {}, 'Адрес', url),
+      el('label', {}, 'Какие сайты качать через Молдову (по одному в строке; эти сайты идут через неё в первую очередь)', hosts),
+      bar(
+        action('Сохранить', async () => { try { px = await api('/system/proxy', 'PUT', {md_url: url.value, md_hosts: hosts.value}); drawMd(); } catch (e) { status.textContent = e.message; } }, true),
+        action('Проверить', async () => { status.textContent = 'Проверяю…'; try { const r = await api('/system/proxy/test', 'POST', {md: true}); status.textContent = JSON.stringify(r.md) + '\n(IP должен быть молдавским: 143.246.223.135)'; } catch (e) { status.textContent = e.message; } }),
+        action('Убрать', async () => { try { px = await api('/system/proxy', 'PUT', {md_url: '', md_hosts: '', md_clear: true}); drawMd(); } catch (e) { status.textContent = e.message; } })),
+      status);
+  };
+  drawMd();
+  return card(el('h2', {}, 'Прокси для EPG'), body, ua, md,
     el('p', {className: 'muted'}, 'Для сайтов, которые не открываются с IP сервера (бан хостинга, «недоступно в вашей стране»): bnt.bg, pinkx.eu. Нужен HTTP-прокси на сервере в стране, где сайт открывается. Остальные сайты идут напрямую.'));
 }
 

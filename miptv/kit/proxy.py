@@ -12,7 +12,16 @@ _url = ""
 _hosts: list[str] = []
 _ua_urls: list[str] = []
 _ua_hosts: list[str] = []
+_md_url = ""
+_md_hosts: list[str] = []
 _alive_cache: dict[str, tuple[float, bool]] = {}
+
+
+def set_md_rules(url: str, hosts: list[str]) -> None:
+    """Прокси «Молдова» (свой yai-proxy на сервере в Молдове): сайты из списка качаются через него, остальные правила не меняются."""
+    global _md_url, _md_hosts
+    _md_url = (url or "").strip()
+    _md_hosts = [h.strip().lower() for h in hosts if h.strip()]
 
 
 def set_ua_rules(urls: list[str], hosts: list[str]) -> None:
@@ -65,6 +74,10 @@ def parse_hosts(text: str) -> list[str]:
 def proxy_for(host: str) -> str:
     """Адрес прокси для хоста или пустая строка (напрямую). «*» в списке — все сайты; «bnt.bg» подходит и для www.bnt.bg."""
     host = (host or "").lower()
+    if _md_url and _md_hosts:
+        for rule in _md_hosts:
+            if rule == "*" or host == rule or host.endswith("." + rule):
+                return _md_url
     if _ua_urls and _ua_hosts:
         for rule in _ua_hosts:
             if rule == "*" or host == rule or host.endswith("." + rule):
