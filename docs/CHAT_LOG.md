@@ -374,3 +374,8 @@
 ## 1.170.6 (12.12)
 - 01:43 dishtv.in_v2-(autotime) (набор India): время сдвинуто относительно КИТ на 5:30 (в панели Bigg Boss Ep.80 06:30, в КИТ 01:00 по Берлину). `start` = время Индии с пометкой Z → в `fixes.FIXES` замена `[time]`: `AddHours(Date.Parse(...), -5.5)` + `utc`. Тест `test_dishtv_times_are_ist_labelled_z_and_shifted_back`.
 - Откат: вернуть 1.170.5 (tar).
+
+## 1.170.7 (12.12)
+- 14:54 tvarenasport.hr-ba-(UTC): в наборе только «Arena Sport 1», а в КИТ — Bosnia и Croatia отдельно. Причина: `store.upsert_channel`, `list_catalog`, `novelties`, `add_novelties`, `accept_catalog_renames` искали канал по (source_id, number) без региона → одинаковые номера разных регионов склеивались. Теперь учитывается region (пустой регион совместим со старыми строками). Плюс fixes: id arena4premium/arena5premium/arenasport7 → нормальные имена. Тест `test_same_number_in_two_regions_are_two_channels`.
+- После обновления: «Каналы сайта» источника → скан регионов hr и ba → добавить все; существующие 11 каналов переименовать (Croatia/Bosnia).
+- Откат: вернуть 1.170.6 (tar).

@@ -2077,3 +2077,22 @@ def test_dishtv_times_are_ist_labelled_z_and_shifted_back():
                         fetcher=Fake(), tz_name="Europe/Kyiv")
     it = r.run_schedule(channel={"number": "1", "name": "x", "region": "r"}, days=1)
     assert datetime.fromtimestamp(it[0].start_utc, timezone.utc).strftime("%d.%m %H:%M") == "11.12 19:55"
+
+
+def test_same_number_in_two_regions_are_two_channels(tmp_path):
+    """Arena Sport 1 Croatia и Arena Sport 1 Bosnia — один номер «chanel-01», но разные регионы: два канала, а не один."""
+    from miptv.kit.fixes import apply_fixes
+    store = KitStore(tmp_path / "epgkit.db")
+    pack = store.create_pack("Arena")
+    src = store.create_source(pack["id"], "arena", "kit", provider_key="tvarenasport.hr-ba-(UTC)")
+    store.save_catalog(src["id"], [{"number": "chanel-01", "name": "Arena Sport 1 Croatia"}], region="hr")
+    store.save_catalog(src["id"], [{"number": "chanel-01", "name": "Arena Sport 1 Bosnia"}], region="ba")
+    cat = store.list_catalog(src["id"])
+    assert not any(i["added"] for i in cat)
+    store.add_catalog_channels(src["id"], [i["id"] for i in cat])
+    chans = store.all("SELECT name, region FROM channels WHERE source_id=? ORDER BY region", (src["id"],))
+    assert [(c["name"], c["region"]) for c in chans] == [("Arena Sport 1 Bosnia", "ba"), ("Arena Sport 1 Croatia", "hr")]
+    assert all(i["added"] for i in store.list_catalog(src["id"]))
+    old = '[container] var[name]\r\n\treplace words() = Arr.New ["chanel-a3p" ]\r\n\treplace to() = Arr.New ["Arena 3 Premium" ]\r\n'
+    fixed, changed = apply_fixes("tvarenasport.hr-ba-(UTC)", {"channels.ini": old})
+    assert changed and "arenasport7" in fixed["channels.ini"] and '" 7"' in fixed["channels.ini"]
