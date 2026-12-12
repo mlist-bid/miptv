@@ -400,3 +400,7 @@
 - 22:59 Stalker не обновился сразу после сборки 4ever: у источника pending, Stalker скачивает только по своему cron (`/etc/cron.d/stalker-epg`, каждую минуту `run-epg-schedule.php`, часовой пояс PHP Europe/Helsinki, таблица `admin_epg_schedule`: run_time HH:MM, weekdays-битовая маска, last_run). `stalker_epg.trigger_stalker` ставит источнику ближайшую минуту (+2 мин), прежнее расписание сохраняется в `STALKER_EPG_PEND_<id>.sched` и возвращается в `finish_pending` (или через 20 мин). Нет таблицы → старый путь (toggle + etag). Тест `test_kit_build_uses_stalker_own_schedule_and_restores_it`.
 - Прокси «Молдова»: `proxy.set_md_rules`, ключи EPG_PROXY_MD_URL/EPG_PROXY_MD_HOSTS, блок в epgsettings.js, `PUT /system/proxy {md_url, md_hosts, md_clear}`, `POST /system/proxy/test {md:true}`. На Молдове свой yai-proxy стоит с 05.12 (порт 18888, пускает только 194.26.203.2).
 - Откат: вернуть 1.171.1 (tar).
+
+## 1.172.1 (12.12)
+- 1.172.0: у 4ever висела старая pending без sched (прошлый путь) → sync_pack пропускал. Теперь пропуск только если есть sched или просьба свежая (<20 мин). refresh_now (кнопка «Обновить» источника Stalker, расписание панели) тоже идёт через trigger_stalker + pending.
+- Откат: вернуть 1.172.0 (tar).

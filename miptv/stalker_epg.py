@@ -5,6 +5,7 @@
 import html
 import json
 import re
+import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from difflib import SequenceMatcher
@@ -262,6 +263,17 @@ class StalkerEpgSite:
         """Просим Stalker перечитать источник: сбрасываем etag — при ближайшем плановом обновлении Stalker скачает файл заново."""
         self.need_write()
         source = self.source(source_id)
+        if self._sched_table():     # Stalker скачает файл сам через ~2 минуты (его планировщик), расписание потом вернём
+            try:
+                prev = self.pending().get(int(source_id)) or {}
+                if not prev.get("sched"):
+                    cur = self.service.db.one("SELECT id, uri, updated, status FROM epg_setting WHERE id=%s", (source_id,))
+                    saved = self.trigger_stalker(who or admin, {"id": source_id, "uri": source["uri"]})
+                    self._kv_put(f"STALKER_EPG_PEND_{int(source_id)}", {"since": time.time(), "updated": str((cur or {}).get("updated") or ""), "slug": "",
+                                                                       "was_on": True, "auto_off": False, "sched": saved})
+                return {"requested": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+            except Exception:  # noqa: BLE001 — не вышло: прежний способ
+                pass
         row = self.service.db.one("SELECT id, etag FROM epg_setting WHERE id=%s", (source_id,))
         self.service.db.execute("UPDATE epg_setting SET etag=NULL WHERE id=%s", (source_id,))
         self.service.log(who or admin, "update", "epgrefresh", source_id, f"Перечитать источник ЭПГ: {source['uri']}", {"rows": [row]}, None)
@@ -432,8 +444,9 @@ class StalkerEpgSite:
         done = []
         for src in self.kit_sources(slug):
             was_on = int(src["status"] or 0) == self.on_value()
-            if self.pending().get(int(src["id"])):
-                continue    # прошлую просьбу Stalker ещё не выполнил
+            prev = self.pending().get(int(src["id"]))
+            if prev and (prev.get("sched") or now - float(prev.get("since") or 0) < self.SCHED_WAIT):
+                continue    # прошлую просьбу Stalker ещё не выполнил (старую просьбу без запуска планировщика повторяем)
             sched = None
             if self._sched_table():
                 try:
