@@ -2015,7 +2015,10 @@ def test_tv_programa_bg_rebuilt_script_reads_titles_desc_and_category():
     assert f"site3={t.day} " in dates and "Декември" not in dates and "декември" in dates.lower()
     page = (Path(__file__).parent / "fixtures/tv_programa_bg_bnt.html").read_text(encoding="utf-8")
     # страница сохранена за 11.12.2026 — подставим эту дату в dates.txt
-    dates = '["%s">|url=Петък|]\n["%s">|site3=11 декември 2026|]' % (t.isoformat(), t.isoformat())
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    sofia = datetime.now(ZoneInfo("Europe/Sofia")).date()    # скрипт считает «сегодня» по Софии (после её полуночи дата отличается от UTC)
+    dates = '["%s">|url=Петък|]\n["%s">|site3=11 декември 2026|]' % (sofia.isoformat(), sofia.isoformat())
 
     class Fake:
         def fetch(self, url, **kw):
