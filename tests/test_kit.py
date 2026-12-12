@@ -2056,3 +2056,24 @@ def test_global_name_block_narrows_page_to_channel_yes_ru():
     one = [p.title for p in r.run_schedule(channel={"number": "1", "name": "a", "region": "1"}, days=1)]
     two = [p.title for p in r.run_schedule(channel={"number": "2", "name": "b", "region": "1"}, days=1)]
     assert one == ["ONE-A", "ONE-B"] and two == ["TWO-A"]
+
+
+def test_dishtv_times_are_ist_labelled_z_and_shifted_back():
+    """dishtv.in: «2026-12-12T01:25:00Z» — это время Индии (+5:30); в панели у всех каналов программа уезжала на 5:30 вперёд."""
+    import json
+    from datetime import datetime, timezone
+    from miptv.kit.fixes import apply_fixes
+    old = ('version="2.00"\r\n[settings]\r\n\tchar set = "utf-8"\r\n[url]\r\n\turl = "https://e.test/p"\r\n[container] all turn\r\n\tstart = "{\\"_id\\":"\r\n'
+           '[container] var[time]\r\n\t!begin = "\\"start\\":\\""\r\n\t!end = "\\""\r\n[time]\r\n\tresult = Date.Parse(Var[time], "yyyy-MM-ddTHH:mm:ssZ")\r\n\tincludes date\r\n'
+           '[container] var[title]\r\n\t!begin = "\\"title\\":\\""\r\n\t!end = "\\",\\"start\\""\r\n[title]\r\n\tresult = Var[title]\r\n')
+    fixed, changed = apply_fixes("dishtv.in_v2-(autotime)", {"schedule.ini": old})
+    assert changed and not apply_fixes("dishtv.in_v2-(autotime)", fixed)[1]
+    body = json.dumps([{"_id": "a", "title": "Bigg Boss", "start": "2026-12-12T01:25:00Z"}], separators=(",", ":"))
+
+    class Fake:
+        def fetch(self, url, **kw):
+            return body
+    r = KitScriptRunner("dishtv.in_v2-(autotime)", {"schedule.ini": fixed["schedule.ini"], "provider.ini": 'version="2.02"\n[settings]\n'},
+                        fetcher=Fake(), tz_name="Europe/Kyiv")
+    it = r.run_schedule(channel={"number": "1", "name": "x", "region": "r"}, days=1)
+    assert datetime.fromtimestamp(it[0].start_utc, timezone.utc).strftime("%d.%m %H:%M") == "11.12 19:55"

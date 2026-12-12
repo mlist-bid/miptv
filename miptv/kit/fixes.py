@@ -24,6 +24,9 @@ FIXES: list[tuple[str, str, str, str]] = [
     ("teleboy.ch", "schedule.ini", 'start = "{\\"subtitle\\":"', 'start = "{\\"id\\":"'),
     # hophop.tv: токен теперь отдаёт отдельный запрос, в HTML страницы его уже нет
     ("hophop.tv", "schedule.ini", 'url = "https://hophop.tv/channels/now"', _HOPHOP_TOKEN_URL),
+    # dishtv.in (autotime): в «start» стоит время Индии (UTC+5:30) с пометкой Z — как в КИТ, вычитаем 5:30 и считаем результат в UTC
+    ("dishtv.in", "schedule.ini", '\tresult = Date.Parse(Var[time], "yyyy-MM-ddTHH:mm:ssZ")\r\n\tincludes date',
+     '\tresult = AddHours(Date.Parse(Var[time], "yyyy-MM-ddTHH:mm:ssZ"), -5.5)\r\n\tincludes date\r\n\tutc'),
 ]
 
 

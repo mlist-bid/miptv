@@ -370,3 +370,7 @@
 ## 1.170.5 (12.12)
 - 23:58 Израиль, источник yes-ru.co.il-(UTC)-2026-var: у всех каналов одна программа (канала 0). Причина: `[global] name[global]` (target_kind=name) не попадал в список сужающих global в `run_schedule` (dsl.py ~2084–2096). Теперь `target_kind in (None, "name")`. Тест `test_global_name_block_narrows_page_to_channel_yes_ru`. Проверено на живой странице: канал 81 = «Глазки закрывай… - 8» как в КИТ.
 - Откат: вернуть 1.170.4 (tar).
+
+## 1.170.6 (12.12)
+- 01:43 dishtv.in_v2-(autotime) (набор India): время сдвинуто относительно КИТ на 5:30 (в панели Bigg Boss Ep.80 06:30, в КИТ 01:00 по Берлину). `start` = время Индии с пометкой Z → в `fixes.FIXES` замена `[time]`: `AddHours(Date.Parse(...), -5.5)` + `utc`. Тест `test_dishtv_times_are_ist_labelled_z_and_shifted_back`.
+- Откат: вернуть 1.170.5 (tar).
