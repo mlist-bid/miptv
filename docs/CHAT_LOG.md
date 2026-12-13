@@ -418,3 +418,7 @@
 - 15:22 Календарь: причины сбоев (`jobtrack.error_summary`, `runs.errors_json`), повтор сбора набора (`KitService._retry_after_failure`, +5/+15 мин, только если собрано <70% каналов), повтор файлов extepg (ещё 2 попытки), `stalkercron:<id>` из admin_epg_schedule (Helsinki), правка расписания Stalker (одна строка на источник), `/calendar/enabled`, `/calendar/stats`, состояния nodata/missed (журнал ведётся с первого запуска 1.173.0), ссылки `link/link2`, null-баг (`replaceChildren(null)`).
 - Каталог: сводка скана в job_runs.note (distribute теперь отдаёт free), `/catalog/series-list`, newfilms.js (категории/каналы, несколько каналов, `seriesToChannelsCard`).
 - Откат: вернуть 1.173.1 (tar).
+
+## 1.174.1 (13.12)
+- 15:49 Календарь: `center()` (EPG-центр /epgx/view/<id>/), колонки длительность/CPU, статистика в модальном окне (`/calendar/stats` без чтения Stalker, сбои с причинами), окно «Сталкер портал» (`/calendar/stalker`: все 138 источников, cron Stalker, кнопка обновить), `_clock()` для MySQL TIME (timedelta).
+- Откат: вернуть 1.174.0 (tar).

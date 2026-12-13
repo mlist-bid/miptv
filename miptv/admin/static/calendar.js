@@ -30,15 +30,15 @@ export function calendarView() {
     const parts = [];
     if (r) {
       parts.push(fmt(r.started));
-      if (r.duration != null) parts.push(dur(r.duration));
       if (r.channels != null) parts.push(num(r.channels) + ' кан.');
       if (r.programmes != null) parts.push(num(r.programmes) + ' передач');
-      if (r.cpu_avg != null) parts.push('CPU ' + Math.round(r.cpu_avg) + '%' + (r.cpu_max != null ? ' (пик ' + Math.round(r.cpu_max) + '%)' : ''));
     }
     const why = item.state === 'fail' ? (r && r.error) || 'причина не записана (запуск был до журнала причин)' : '';
     return el('span', {className: 'cal-run', title: (r && r.note) || ''}, el('span', {className: 'cal-state ' + cls, title: item.state === 'nodata' ? 'Журнал запусков ведётся с ' + JOURNAL : label}, icon + ' ' + label), parts.length ? ' ' + parts.join(' · ') : '',
       why ? el('div', {className: 'cal-why', title: why}, '⚠ ' + why) : null);
   }
+  const durCell = item => item.run && item.run.duration != null ? el('span', {className: 'cal-dur', title: 'Сколько шло обновление на сервере'}, dur(item.run.duration) || '<1 с') : el('span', {className: 'muted'}, '—');
+  const cpuCell = item => item.run && item.run.cpu_avg != null ? el('span', {title: 'Загрузка процессора сервера во время обновления: средняя (пик)'}, Math.round(item.run.cpu_avg) + '%' + (item.run.cpu_max != null ? ` (${Math.round(item.run.cpu_max)}%)` : '')) : el('span', {className: 'muted'}, '—');
 
   const iconBtn = (text, title, fn) => el('button', {type: 'button', className: 'cal-btn', title, onclick: async e => {
     e.stopPropagation(); const b = e.currentTarget; b.disabled = true;
@@ -47,6 +47,7 @@ export function calendarView() {
 
   const runNow = job => iconBtn('▶', 'Запустить обновление сейчас', async () => { await api('/calendar/run', 'POST', {job}); tell('Запущено'); setTimeout(reload, 2000); });
   const toggleBtn = (job, on) => iconBtn(on ? '⏸' : '⏵', on ? 'Выключить расписание' : 'Включить расписание', async () => { await api('/calendar/enabled', 'PUT', {job, enabled: !on}); await load(); });
+  const centerBtn = url => el('a', {href: url, target: '_blank', rel: 'noopener', className: 'cal-btn cal-link', title: 'Открыть в EPG-центре (публичная страница каналов этого источника)', onclick: e => e.stopPropagation()}, '🌐');
   const editBtn = job => iconBtn('⚙', 'Расписание и сервер', () => editDialog(job));
 
   async function showHistory(job, box) {
@@ -69,9 +70,11 @@ export function calendarView() {
       el('td', {className: 'cal-time'}, item.time),
       el('td', {className: 'cal-name'}, info.link ? el('a', {href: info.link, title: 'Открыть этот источник', onclick: e => e.stopPropagation()}, item.title) : item.title, info.link2 ? el('a', {href: info.link2, className: 'cal-mini', title: 'Журнал сборов / настройки', onclick: e => e.stopPropagation()}, ' ↗') : null, el('small', {}, item.group)),
       el('td', {}, runInfo(item)),
+      el('td', {className: 'cal-num'}, durCell(item)),
+      el('td', {className: 'cal-num'}, cpuCell(item)),
       el('td', {className: 'cal-srv'}, serverName(item.server)),
-      el('td', {className: 'cal-act'}, info.runnable ? runNow(item.job) : null, info.edit ? editBtn(item.job) : null, toggleBtn(item.job, item.enabled)));
-    return [row, el('tr', {className: 'cal-hrow'}, el('td', {colspan: 5}, hist))];
+      el('td', {className: 'cal-act'}, info.runnable ? runNow(item.job) : null, info.edit ? editBtn(item.job) : null, toggleBtn(item.job, item.enabled), info.center ? centerBtn(info.center) : null));
+    return [row, el('tr', {className: 'cal-hrow'}, el('td', {colspan: 7}, hist))];
   }
 
   function groupRows(items, dayKey) {
@@ -93,7 +96,7 @@ export function calendarView() {
         el('td', {className: 'cal-time'}, it.time),
         el('td', {className: 'cal-name'}, (open ? '▾ ' : '▸ ') + it.group, el('small', {}, `${list.length} каналов — нажмите, чтобы раскрыть`)),
         el('td', {}, el('span', {className: 'cal-run'}, sum, lastRun ? ' · последнее ' + fmt(lastRun) : '')),
-        el('td', {className: 'cal-srv'}, serverName(it.server)), el('td', {})));
+        el('td', {}), el('td', {}), el('td', {className: 'cal-srv'}, serverName(it.server)), el('td', {})));
       if (open) for (const x of list) rows.push(...itemRow(x));
     }
     return rows;
@@ -126,23 +129,64 @@ export function calendarView() {
     dialog.showModal();
   }
 
-  function statsBlock() {
-    const box = el('details', {className: 'cal-day', ontoggle: async e => {
-      if (!e.target.open || box.dataset.ready) return;
-      box.dataset.ready = '1';
-      const x = await api('/calendar/stats?days=14');
-      const max = Math.max(1, ...x.days.map(d => d.ok + d.fail));
-      const hmax = Math.max(1, ...x.hours);
-      const sec = (title, ...n) => el('div', {className: 'cal-chart'}, el('h4', {}, title), ...n);
-      box.append(el('div', {className: 'cal-stats'},
-        sec(`Обновления по дням (14 дн.): всего ${x.total}, сбоев ${x.failed}`, el('div', {className: 'cal-bars'}, ...x.days.map(d => el('div', {className: 'cal-bar', title: `${dm(d.date)}: ✓ ${d.ok}, ✕ ${d.fail}`},
-          el('div', {className: 'fail', style: `height:${d.fail / max * 100}%`}), el('div', {className: 'ok', style: `height:${d.ok / max * 100}%`}), el('span', {}, dm(d.date).slice(0, 2)))))),
-        sec('В какие часы стартуют обновления', el('div', {className: 'cal-bars hours'}, ...x.hours.map((n, h) => el('div', {className: 'cal-bar', title: `${h}:00 — запусков: ${n}`}, el('div', {className: 'ok', style: `height:${n / hmax * 100}%`}), el('span', {}, h % 3 === 0 ? String(h) : ''))))),
-        sec('Самые долгие (среднее)', ...(x.slowest.length ? x.slowest.map(r => el('div', {className: 'cal-line'}, el('span', {}, r.title), el('b', {}, dur(r.avg)), el('small', {}, `пик ${dur(r.max)}${r.cpu != null ? ' · CPU ' + Math.round(r.cpu) + '%' : ''}`))) : [el('span', {className: 'muted'}, 'Данных пока нет')])),
-        sec('Чаще всего сбоят', ...(x.failing.length ? x.failing.map(r => el('div', {className: 'cal-line'}, el('span', {}, r.title), el('b', {className: 'bad'}, `${r.fail} из ${r.runs}`))) : [el('span', {className: 'muted'}, 'Сбоев за период нет')]))));
-    }}, el('summary', {}, el('strong', {}, 'Статистика и графики'), el('span', {className: 'cal-sum'}, 'нажмите, чтобы открыть')));
-    return box;
+  function modal(title, ...body) {
+    const dialog = el('dialog', {className: 'card stack cal-modal'},
+      el('div', {className: 'bar spread'}, el('h2', {}, title), el('button', {type: 'button', onclick: () => { dialog.close(); dialog.remove(); }}, '✕ Закрыть')), ...body);
+    dialog.addEventListener('click', e => { if (e.target === dialog) { dialog.close(); dialog.remove(); } });
+    document.body.append(dialog);
+    dialog.showModal();
+    return dialog;
   }
+
+  async function openStats(days = 14) {
+    const host = el('div', {className: 'stack'}, el('p', {className: 'muted'}, 'Загрузка…'));
+    const dialog = modal('Статистика обновлений', host);
+    const x = await api('/calendar/stats?days=' + days);
+    const maxN = Math.max(1, ...x.days.map(d => d.ok + d.fail)), maxT = Math.max(1, ...x.days.map(d => d.seconds)), hmax = Math.max(1, ...x.hours);
+    const tile = (n, t, bad) => el('div', {className: 'cal-tile' + (bad ? ' bad' : '')}, el('b', {}, n), el('small', {}, t));
+    const sec = (title, ...n) => el('div', {className: 'cal-chart'}, el('h4', {}, title), ...n);
+    const period = el('select', {onchange: async e => { dialog.close(); dialog.remove(); await openStats(Number(e.target.value)); }}, ...[7, 14, 30, 60].map(n => el('option', {value: n, selected: n === days}, `за ${n} дн.`)));
+    const bars = (list, valueOf, labelOf, titleOf, cls = 'ok') => el('div', {className: 'cal-bars'}, ...list.map(d => el('div', {className: 'cal-bar', title: titleOf(d)}, el('div', {className: cls, style: `height:${valueOf(d)}%`}), el('span', {}, labelOf(d)))));
+    host.replaceChildren(
+      el('div', {className: 'bar'}, period, el('span', {className: 'muted'}, x.journal_start ? 'Журнал запусков с ' + fmt(x.journal_start) + '; запуски наборов EPG KIT — из их собственной истории.' : 'Запусков пока нет.')),
+      el('div', {className: 'cal-tiles'}, tile(x.total, 'обновлений'), tile(x.failed, 'сбоев', x.failed > 0), tile(x.total ? Math.round(100 - x.failed * 100 / x.total) + '%' : '—', 'успешных'),
+        tile(dur(x.seconds) || '0', 'всего времени сервера'), tile(x.total ? dur(x.seconds / x.total) : '—', 'в среднем на обновление'), tile(x.busiest_hour != null ? x.busiest_hour + ':00' : '—', 'самый загруженный час')),
+      el('div', {className: 'cal-stats'},
+        sec('Обновления по дням (зелёное — успех, красное — сбой)', el('div', {className: 'cal-bars'}, ...x.days.map(d => el('div', {className: 'cal-bar', title: `${dm(d.date)}: ✓ ${d.ok}, ✕ ${d.fail}`},
+          el('div', {className: 'fail', style: `height:${d.fail / maxN * 100}%`}), el('div', {className: 'ok', style: `height:${d.ok / maxN * 100}%`}), el('span', {}, dm(d.date).slice(0, 2)))))),
+        sec('Сколько времени сервер обновлял по дням', bars(x.days, d => d.seconds / maxT * 100, d => dm(d.date).slice(0, 2), d => `${dm(d.date)}: ${dur(d.seconds) || '0'}`, 'time')),
+        sec('В какие часы стартуют обновления', bars(x.hours.map((n, h) => ({n, h})), d => d.n / hmax * 100, d => d.h % 3 === 0 ? String(d.h) : '', d => `${d.h}:00 — запусков: ${d.n}`)),
+        sec('Серверы', ...x.servers.map(r => el('div', {className: 'cal-line'}, el('span', {}, serverName(r.server)), el('b', {}, r.runs + ' запусков'), el('small', {}, `${dur(r.seconds) || '0'} работы${r.cpu != null ? ' · CPU в среднем ' + Math.round(r.cpu) + '%' : ''}`))))),
+      sec('Последние сбои и их причины', ...(x.recent_failures.length ? x.recent_failures.map(f => el('div', {className: 'cal-fail'}, el('b', {}, f.title), el('small', {}, ` ${fmt(f.at)} · шло ${dur(f.duration) || '<1 с'}`), el('div', {className: 'cal-why wrap'}, '⚠ ' + f.reason))) : [el('span', {className: 'muted'}, 'Сбоев за период нет')])),
+      sec('Все задачи: время, сбои, нагрузка', el('table', {className: 'cal-table'}, el('thead', {}, el('tr', {}, ...['Задача', 'Запусков', 'Сбоев', 'Среднее', 'Самое долгое', 'Всего', 'CPU', 'Причина последнего сбоя'].map(h => el('th', {}, h)))),
+        el('tbody', {}, ...[...x.heaviest, ...x.slowest.filter(a => !x.heaviest.some(b => b.job === a.job))].map(r => el('tr', {},
+          el('td', {}, r.title), el('td', {}, r.runs), el('td', {className: r.fail ? 'bad' : ''}, r.fail), el('td', {}, dur(r.avg) || '<1 с'), el('td', {}, dur(r.max) || '<1 с'), el('td', {}, dur(r.total) || '<1 с'),
+          el('td', {}, r.cpu != null ? Math.round(r.cpu) + '%' : '—'), el('td', {className: 'cal-why wrap'}, r.reason || '')))))));
+  }
+
+  async function openStalker() {
+    const host = el('div', {className: 'stack'}, el('p', {className: 'muted'}, 'Читаю расписание Stalker…'));
+    modal('Сталкер портал: источники ЭПГ', host);
+    const x = await api('/calendar/stalker');
+    const age = r => r.updated ? fmt(r.updated) + (r.age_hours != null ? ` (${r.age_hours < 48 ? Math.round(r.age_hours) + ' ч' : Math.round(r.age_hours / 24) + ' дн'} назад)` : '') : '—';
+    const STATE_TXT = {fresh: ['свежий', 'ok'], aging: ['пора обновить', 'miss'], stale: ['давно не обновлялся', 'fail'], disabled: ['выключен', 'wait'], unknown: ['нет даты', 'wait']};
+    host.replaceChildren(
+      el('p', {className: 'muted'}, `Источников: ${x.sources.length}. Расписание Stalker (его cron, раз в минуту): ${x.table ? 'строк ' + x.cron_rows : 'таблица расписания не найдена — работает прежний способ'}. Время расписания — по времени панели.`),
+      x.error ? el('p', {className: 'cal-why wrap'}, '⚠ Stalker ответил ошибкой: ' + x.error) : null,
+      el('table', {className: 'cal-table'}, el('thead', {}, el('tr', {}, ...['Источник', 'Каналов', 'Обновлён в Stalker', 'Состояние', 'Расписание Stalker', 'Расписание панели', ''].map(h => el('th', {}, h)))),
+        el('tbody', {}, ...x.sources.map(r => {
+          const [txt, cls] = STATE_TXT[r.state] || ['—', 'wait'];
+          return el('tr', {className: 'cal-row' + (r.disabled ? ' off' : '')},
+            el('td', {className: 'cal-name'}, r.name, el('small', {}, (r.local ? 'из панели · ' : 'внешний · ') + r.uri.replace(/^https?:\/\//, '').slice(0, 60))),
+            el('td', {}, r.channels ?? '—'), el('td', {}, age(r), r.pending ? el('div', {className: 'cal-run'}, '⏳ запрос отправлен') : null),
+            el('td', {}, el('span', {className: 'cal-state ' + cls}, txt)),
+            el('td', {}, r.cron.length ? r.cron.join(', ') : '—'), el('td', {}, r.panel_when.length ? r.panel_when.join(', ') : '—'),
+            el('td', {className: 'cal-act'}, iconBtn('▶', 'Обновить источник в Stalker сейчас', async () => { await api('/calendar/run', 'POST', {job: 'stalkercron:' + r.id}); tell('Запрос отправлен — Stalker скачает файл в ближайшие 2–3 минуты'); }),
+              r.center ? centerBtn(r.center) : null));
+        }))));
+  }
+
+  function statsBlock() { return null; }
 
   function paint() {
     const d = st.data;
@@ -160,6 +204,8 @@ export function calendarView() {
       el('label', {className: 'muted'}, 'Все задачи на сервер ',
         el('select', {onchange: async e => { try { await api('/calendar/server', 'PUT', {job: '', server: e.target.value}); tell('Сервер выбран для всех задач'); await load(); } catch (x) { tell(x.message, true); } }},
           ...d.servers.map(s => el('option', {value: s.id, selected: s.id === d.default_server}, s.name + (s.active ? '' : ' (пока не подключён)'))))),
+      action('📊 Статистика', () => openStats(14), false, 'Графики, самые долгие обновления, сбои и их причины'),
+      action('🛰 Сталкер портал', openStalker, false, 'Все источники ЭПГ портала: когда обновлялись, расписание Stalker, кнопка «обновить»'),
       action('Обновить', load));
 
     const dayBlocks = week.map((day, i) => {
@@ -180,7 +226,7 @@ export function calendarView() {
     const own = d.own_epg.built_at ? `Общий EPG панели (наши каналы) собран ${fmt(d.own_epg.built_at)}${d.own_epg.error ? ' · ошибка: ' + d.own_epg.error : ''}. EPG по каждому каналу отдельно здесь не показывается.` : '';
     root.replaceChildren(el('h1', {}, 'Календарь EPG'), nav,
       el('p', {className: 'muted cal-note'}, `Время панели: ${d.tz}. Расписание общее с EPG KIT, внешними EPG, кинозалами и каталогом: правка здесь меняет сам источник и наоборот. Нажмите на строку — история запусков. «Пока не подключён»: выбор сервера запоминается, работу выполняет «Оператор». ${own}`),
-      statsBlock(), ...dayBlocks, ...(idleBlock ? [idleBlock] : []));
+      ...dayBlocks, ...(idleBlock ? [idleBlock] : []));
   }
 
   reload();

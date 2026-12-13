@@ -699,3 +699,17 @@ details.kit-group[open] > summary::before { content: '▾'; }
 .cal-line span { flex: 1; } .cal-line small { color: var(--muted); } .cal-line b.bad { color: #f87171; }
 .chan-pick { display: flex; flex-wrap: wrap; gap: .3rem; max-height: 9rem; overflow: auto; padding: .3rem 0; }
 .chan-pick .chip { font-size: .78rem; padding: .1rem .5rem; }
+
+.cal-modal { width: min(1100px, 96vw); max-height: 90vh; overflow: auto; }
+.cal-modal::backdrop { background: #0009; }
+.cal-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); gap: .5rem; }
+.cal-tile { border: 1px solid var(--line); border-radius: 10px; padding: .5rem .7rem; background: var(--input); display: grid; }
+.cal-tile b { font-size: 1.25rem; } .cal-tile small { color: var(--muted); font-size: .72rem; } .cal-tile.bad b { color: #f87171; }
+.cal-bar .time { background: #60a5fa; }
+.cal-fail { padding: .25rem 0; border-bottom: 1px solid var(--line); font-size: .78rem; }
+.cal-why.wrap { white-space: normal; max-width: none; }
+.cal-num { white-space: nowrap; text-align: right; width: 4.5rem; font-variant-numeric: tabular-nums; }
+.cal-dur { font-weight: 650; }
+.cal-link { text-decoration: none; display: inline-block; border: 1px solid var(--line); border-radius: 8px; }
+td.bad { color: #f87171; font-weight: 700; }
+.cal-table th { text-align: left; font-size: .7rem; color: var(--muted); padding: .2rem .5rem; }

@@ -94,3 +94,18 @@ def test_pack_build_failure_schedules_retry(services, monkeypatch):
     assert started == [300, 900]
     kit._retry_after_failure(pack["id"], pack, {"ok": True, "channels": 5})
     assert pack["id"] not in kit._retries
+
+
+def test_stats_stalker_overview_and_centers(authorized, services):
+    client, _ = authorized
+    pack = services.kit.store.create_pack("Страна", slug="Country_1")
+    assert services.calendar.center(f"kit:{pack['id']}") == "/epgx/view/kit-country-1/"
+    assert services.calendar.center("ext:main") == "/epgx/view/iptvx-full/" and services.calendar.center("ext:epgone") == "/epgx/view/epgone-epg2/"
+    with services.db.write() as conn:
+        conn.execute("INSERT INTO job_runs(job,title,kind,server,scheduled,started,finished,ok,note,channels,programmes) VALUES('kit:1','Набор','kit','operator',1,?,?,0,?,3,10)",
+                     (__import__("time").time() - 3600, __import__("time").time() - 3500, "ошибок 1: site.tv: HTTP 403"))
+    st = client.get("/api/admin/calendar/stats?days=7").json()
+    assert st["total"] >= 1 and st["failed"] >= 1 and st["recent_failures"][0]["reason"].endswith("HTTP 403") and st["servers"][0]["server"] == "operator"
+    ov = client.get("/api/admin/calendar/stalker")
+    assert ov.status_code == 200 and "sources" in ov.json()
+    assert services.calendar._clock(__import__("datetime").timedelta(hours=6, minutes=30)) == "06:30" and services.calendar._clock("7:05:00") == "07:05"
