@@ -149,13 +149,20 @@ class Scanner:
                 complete = self.probe_pending() if mode == "probe" else self.scan(mode)
                 jt.ok = bool(complete)
                 jt.note = "" if complete else "остановлено"
-            if complete:
-                self.update(status="done")
-                if mode != "probe" and self.on_done:
+                if complete and mode != "probe" and self.on_done:
                     try:
-                        self.on_done(mode, started)
+                        summary = self.on_done(mode, started)
                     except Exception as exc:
                         LOG.error("Сбой распределения новинок (%s)", type(exc).__name__)
+                        summary = None
+                        jt.note = "сбой распределения новинок"
+                    if isinstance(summary, dict):
+                        jt.programmes = None
+                        jt.channels = len(summary.get("channels") or {})
+                        jt.note = (f"новых фильмов: {summary['films']}; попало в каналы по правилам: {summary['films'] - summary.get('free', 0)} "
+                                   f"(каналов: {jt.channels}); ни в один канал не подошло: {summary.get('free', 0)}")
+            if complete:
+                self.update(status="done")
                 self.notify("miptv: проверка фильмов завершена" if mode == "probe" else "miptv: сканирование каталога завершено")
             else:
                 self.update(status="cancelled")

@@ -107,3 +107,9 @@ def authorized(admin_client):
     logged = client.post("/api/admin/login", json={"login": "operator", "password": password})
     assert logged.status_code == 200
     return client, {"X-CSRF-Token": logged.json()["csrf"]}
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_pauses(monkeypatch):
+    from miptv import extepg
+    monkeypatch.setattr(extepg, "RETRY_PAUSE", 0)

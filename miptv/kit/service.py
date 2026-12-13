@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 import threading
 from .. import jobtrack
+from ..jobtrack import error_summary
 from time import time, sleep
 
 from .. import __version__
@@ -139,6 +140,26 @@ class KitService:
             return None
         return self.out_dir / (slug + (".xml.gz" if compressed else ".xml"))
 
+    RETRY_DELAYS = (300, 900)    # при сбое ночного/планового сбора: ещё две попытки — через 5 и через 15 минут
+
+    def _retry_after_failure(self, pack_id, pack, result):
+        """Плановый сбор набора почти ничего не собрал — повторяем (не больше двух раз), чтобы разовый сбой сайта не оставил набор без EPG."""
+        tries = self.__dict__.setdefault("_retries", {})
+        total = int((self.store.pack_counts().get(pack_id) or {}).get("channels") or 0) or int(result.get("channels") or 0)
+        weak = (not result.get("ok", True)) and (int(result.get("channels") or 0) == 0 or int(result.get("channels") or 0) < 0.7 * max(total, 1))
+        if not weak:
+            tries.pop(pack_id, None)
+            return
+        attempt = tries.get(pack_id, 0)
+        if attempt >= len(self.RETRY_DELAYS):
+            tries.pop(pack_id, None)
+            return
+        tries[pack_id] = attempt + 1
+        import threading
+        timer = threading.Timer(self.RETRY_DELAYS[attempt], lambda: self.start_pack_build(pack_id, background=True, scheduled=True))
+        timer.daemon = True
+        timer.start()
+
     def start_pack_build(self, pack_id: int, days: int | None = None, background: bool = True, scheduled: bool = False) -> bool | dict:
         pack = self.store.get_pack(pack_id)
         if not pack:
@@ -163,7 +184,9 @@ class KitService:
                     )
                     jt.ok = bool(result.get("ok", True)) and not result.get("cancelled")
                     jt.channels, jt.programmes = result.get("channels"), result.get("programmes")
-                    jt.note = f"каналов {result.get('channels', 0)}, передач {result.get('programmes', 0)}" + (" · остановлен" if result.get("cancelled") else "")
+                    jt.note = f"каналов {result.get('channels', 0)}, передач {result.get('programmes', 0)}" + (" · остановлен" if result.get("cancelled") else "") + error_summary(result.get("errors"))
+                if scheduled and not result.get("cancelled"):
+                    self._retry_after_failure(pack_id, pack, result)
                 if scheduled and not result.get("cancelled"):  # ежедневный автосбор заодно ищет новые каналы на сайтах (метка NEW), в набор они не добавляются
                     for src in self.store.list_sources(pack_id):
                         if src["kind"] == "kit" and src["enabled"]:
@@ -211,7 +234,7 @@ class KitService:
                     )
                     jt.ok = bool(res.get("ok"))
                     jt.channels, jt.programmes = res.get("channels"), res.get("programmes")
-                    jt.note = f"каналов {res.get('channels', 0)}, передач {res.get('programmes', 0)}"
+                    jt.note = f"каналов {res.get('channels', 0)}, передач {res.get('programmes', 0)}" + error_summary(res.get("errors"))
                 self.store.finish_run(run_id, ok=res["ok"], channels=res["channels"], programmes=res["programmes"], errors=res["errors"])
                 if rebuild:
                     try:

@@ -131,6 +131,7 @@ def test_scheduled_tick_runs_once_per_slot_and_retries_after_failure(ext, servic
                       "epg.xml.gz": gzip.compress(XML), "epg_lite": gzip.compress(XML), "epg_noarch": gzip.compress(XML),
                       "epg3": gzip.compress(XML), "epg2.xml": XML, "status.json": b'{"ok": true}', "epg.one/": XML})
     extepg.PAUSE = 0
+    extepg.RETRY_PAUSE = 0
     assert ext.tick(now)
     ext.run_lock.acquire()  # дождаться фоновой работы
     ext.run_lock.release()

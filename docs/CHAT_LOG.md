@@ -413,3 +413,8 @@
 ## 1.173.1 (13.12)
 - Календарь переделан по замечаниям: компактные сворачиваемые дни с датами недели, слот сопоставляется с запуском (job_runs + runs EPG KIT, окно −10 мин…+2 ч), состояния ok/fail/running/pending/missed, каналы/передачи/CPU/сервер, кинозалы сгруппированы, серверы operator/stalker/astra/flyus/emperor (выбор в диалоге расписания и «все задачи»). `GET /calendar?week=N`. Убраны «null», большая таблица, «Событийные» (общий EPG панели — строка-примечание).
 - Откат: вернуть 1.173.0 (tar).
+
+## 1.174.0 (13.12)
+- 15:22 Календарь: причины сбоев (`jobtrack.error_summary`, `runs.errors_json`), повтор сбора набора (`KitService._retry_after_failure`, +5/+15 мин, только если собрано <70% каналов), повтор файлов extepg (ещё 2 попытки), `stalkercron:<id>` из admin_epg_schedule (Helsinki), правка расписания Stalker (одна строка на источник), `/calendar/enabled`, `/calendar/stats`, состояния nodata/missed (журнал ведётся с первого запуска 1.173.0), ссылки `link/link2`, null-баг (`replaceChildren(null)`).
+- Каталог: сводка скана в job_runs.note (distribute теперь отдаёт free), `/catalog/series-list`, newfilms.js (категории/каналы, несколько каналов, `seriesToChannelsCard`).
+- Откат: вернуть 1.173.1 (tar).

@@ -1100,6 +1100,18 @@ def admin_routes(services):
             row["channels"] = news.get(row["id"], [])
         return rows
 
+    @api.get("/catalog/series-list")
+    def catalog_series_list(q: str = Query("", max_length=100), limit: int = Query(100, ge=1, le=300)):
+        """Сериалы базы (сезоны) для добавления в обычные кинозалы: название, сезон, число серий и id серий по порядку."""
+        like = "%" + q.strip().casefold() + "%"
+        rows = db.all("SELECT series,category,season,count(*) AS episodes,min(year) AS year FROM films WHERE series IS NOT NULL AND missing=0 AND "
+                      "(?='%%' OR lower(series) LIKE ? OR lower(category) LIKE ?) GROUP BY series,category,season ORDER BY category,series,season LIMIT ?",
+                      (like, like, like, limit))
+        for row in rows:
+            row["title"] = (row["category"] or "").removeprefix("Сериал: ") or row["series"]
+            row["ids"] = [r["id"] for r in db.all("SELECT id FROM films WHERE series=? AND missing=0 AND COALESCE(season,-1)=COALESCE(?,-1) ORDER BY episode,id", (row["series"], row["season"]))]
+        return rows
+
     @api.get("/catalog/unsuitable")
     def catalog_unsuitable(limit: int = Query(500, ge=1, le=2000)):
         """Фильмы, признанные несовместимыми при проверке пригодности (не попадают ни в один канал)."""

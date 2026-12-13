@@ -29,6 +29,7 @@ SLOT_HOURS = (9, 18)  # по часовому поясу EPG_TIMEZONE панел
 RETRY_AFTER = 1800  # если за слот что-то не скачалось — повтор через 30 минут
 MAX_ATTEMPTS = 6
 PAUSE = 1.5  # секунд между файлами
+RETRY_PAUSE = 180  # пауза перед повторной попыткой упавших файлов (умножается на номер попытки)
 MAX_BYTES = 400 * 1024 * 1024
 MAX_SECONDS = 600
 MLIST_URL = "http://miptv.in.ua/xmlt/mlist_epg.xml.gz"
@@ -312,12 +313,24 @@ class ExtEpg:
             key = "ext:epgone" if (group == "epgone" or tuple(only_groups or ()) == ("epgone",)) else "ext:main"
             title = "EPG.ONE" if key == "ext:epgone" else "IPTVX и бесплатные EPG"
             with jobtrack.track(key, title, "ext", scheduled) as jt:
+                failed = []
                 for index, (g, n) in enumerate(jobs):
                     self.progress = f"{index + 1}/{len(jobs)}: {g}/{n}"
-                    ok = self.refresh_file(g, n, dead) and ok
+                    if not self.refresh_file(g, n, dead):
+                        failed.append((g, n))
                     if index + 1 < len(jobs):
                         sleep(PAUSE)
-                jt.ok, jt.note = bool(ok), f"файлов {len(jobs)}" + ("" if ok else ", часть не скачалась")
+                attempts = 1
+                while failed and attempts < 3:        # сбой скачивания: ещё две попытки только по упавшим файлам (через 3 и 6 минут)
+                    sleep(RETRY_PAUSE * attempts)
+                    attempts += 1
+                    dead.clear()
+                    failed = [(g, n) for g, n in failed if not self.refresh_file(g, n, dead)]
+                ok = not failed
+                reasons = "; ".join(f"{g}/{n}: {(self.state['files'].get(f'{g}/{n}') or {}).get('error') or 'не скачался'}" for g, n in failed)
+                jt.ok, jt.note = bool(ok), f"файлов {len(jobs)}, попыток {attempts}" + ("" if ok else " · не скачались: " + reasons[:300])
+                jt.channels = sum(int((self.state["files"].get(f"{g}/{n}") or {}).get("channels") or 0) for g, n in jobs if n == "epg.xml.gz") or None
+                jt.programmes = sum(int((self.state["files"].get(f"{g}/{n}") or {}).get("programmes") or 0) for g, n in jobs if n == "epg.xml.gz") or None
             with self.lock:
                 self.state["last_run"] = {"at": time(), "ok": ok, "scheduled": scheduled, "files": len(jobs)}
                 if scheduled:

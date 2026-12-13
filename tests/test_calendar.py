@@ -8,7 +8,7 @@ def test_calendar_lists_jobs_and_syncs_schedule_with_kit(authorized, services):
     assert f"kit:{pack['id']}" in data["jobs"] and "ext:main" in data["jobs"] and "scan" in data["jobs"]
     assert len(data["days"]) == 7 and data["days"][0]["day"] == 1
     mon = [i for i in data["days"][0]["items"] if i["job"] == "ext:main"]
-    assert sorted(i["time"] for i in mon) == ["09:00", "18:00"] and {i["state"] for i in mon} <= {"pending", "missed"}
+    assert sorted(i["time"] for i in mon) == ["09:00", "18:00"] and {i["state"] for i in mon} <= {"pending", "missed", "nodata"}
 
     saved = client.put("/api/admin/calendar/schedule", headers=headers,
                        json={"job": f"kit:{pack['id']}", "days": [2, 5], "times": "10:30", "auto": True})
@@ -64,4 +64,33 @@ def test_slot_matches_the_run_of_that_weekday(authorized, services):
     assert item["state"] == "ok" and item["run"]["channels"] == 12 and round(item["run"]["duration"]) == 120
     this_week = client.get("/api/admin/calendar?week=0").json()
     other = next(i for i in this_week["days"][0]["items"] if i["job"] == f"kit:{pack['id']}")
-    assert other["state"] in ("pending", "missed") and "run" not in other
+    assert other["state"] in ("pending", "missed", "nodata") and "run" not in other
+
+
+def test_error_summary_gives_reason_and_series_list_endpoint(authorized, services):
+    from miptv.jobtrack import error_summary
+    text = error_summary([{"url": "https://tv.example.org/x", "error": "HTTP 403"}, {"url": "https://tv.example.org/y", "error": "HTTP 403"}, {"url": "https://a.b/z", "error": "таймаут"}])
+    assert "ошибок 3" in text and "tv.example.org: HTTP 403" in text and "a.b: таймаут" in text
+    client, _ = authorized
+    assert client.get("/api/admin/catalog/series-list").status_code == 200
+
+
+def test_pack_build_failure_schedules_retry(services, monkeypatch):
+    kit = services.kit
+    pack = kit.store.create_pack("Сбой", slug="fail")
+    started = []
+
+    class FakeTimer:
+        def __init__(self, delay, fn):
+            started.append(delay)
+            self.daemon = False
+        def start(self):
+            pass
+    import threading
+    monkeypatch.setattr(threading, "Timer", FakeTimer)
+    kit._retry_after_failure(pack["id"], pack, {"ok": False, "channels": 0})
+    kit._retry_after_failure(pack["id"], pack, {"ok": False, "channels": 0})
+    kit._retry_after_failure(pack["id"], pack, {"ok": False, "channels": 0})
+    assert started == [300, 900]
+    kit._retry_after_failure(pack["id"], pack, {"ok": True, "channels": 5})
+    assert pack["id"] not in kit._retries

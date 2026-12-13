@@ -5,7 +5,8 @@ import {action, api, el, tell} from './common.js';
 const NAMES = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'];
 const SHORT = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 const WD = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
-const STATE = {ok: ['✓', 'ok', 'выполнено'], fail: ['✕', 'fail', 'сбой'], running: ['●', 'run', 'идёт'], pending: ['○', 'wait', 'ждёт'], missed: ['–', 'miss', 'запуска не было']};
+const STATE = {ok: ['✓', 'ok', 'выполнено'], fail: ['✕', 'fail', 'сбой'], running: ['●', 'run', 'идёт'], pending: ['○', 'wait', 'ждёт'], missed: ['–', 'miss', 'запуска не было'], nodata: ['·', 'wait', 'нет данных']};
+let JOURNAL = '';
 const GROUP_FROM = 4;      // одинаковые по времени строки одного раздела (например кинозалы) сворачиваются в одну
 const fmt = t => { if (!t) return '—'; const d = new Date(t * 1000); return `${WD[d.getDay()]} ${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
 const dur = s => s == null ? '' : s < 90 ? `${Math.round(s)} с` : s < 5400 ? `${Math.round(s / 60)} мин` : `${(s / 3600).toFixed(1)} ч`;
@@ -17,14 +18,15 @@ export function calendarView() {
   const root = el('div', {className: 'cal stack'});
   let timer;
 
-  async function load() { st.data = await api('/calendar?week=' + st.week); paint(); }
+  async function load() { st.data = await api('/calendar?week=' + st.week); JOURNAL = fmt(st.data.journal_start); paint(); }
   const reload = () => load().catch(e => tell(e.message, true));
 
   const serverName = id => (st.data.servers.find(s => s.id === id) || {}).name || id || '—';
 
   function runInfo(item) {
     const r = item.run;
-    const [icon, cls, label] = STATE[item.state];
+    const [icon, cls, label0] = STATE[item.state];
+    const label = item.state === 'nodata' ? 'нет данных' : label0;
     const parts = [];
     if (r) {
       parts.push(fmt(r.started));
@@ -33,7 +35,9 @@ export function calendarView() {
       if (r.programmes != null) parts.push(num(r.programmes) + ' передач');
       if (r.cpu_avg != null) parts.push('CPU ' + Math.round(r.cpu_avg) + '%' + (r.cpu_max != null ? ' (пик ' + Math.round(r.cpu_max) + '%)' : ''));
     }
-    return el('span', {className: 'cal-run', title: r && r.note || ''}, el('span', {className: 'cal-state ' + cls, title: label}, icon + ' ' + label), parts.length ? ' ' + parts.join(' · ') : '');
+    const why = item.state === 'fail' ? (r && r.error) || 'причина не записана (запуск был до журнала причин)' : '';
+    return el('span', {className: 'cal-run', title: (r && r.note) || ''}, el('span', {className: 'cal-state ' + cls, title: item.state === 'nodata' ? 'Журнал запусков ведётся с ' + JOURNAL : label}, icon + ' ' + label), parts.length ? ' ' + parts.join(' · ') : '',
+      why ? el('div', {className: 'cal-why', title: why}, '⚠ ' + why) : null);
   }
 
   const iconBtn = (text, title, fn) => el('button', {type: 'button', className: 'cal-btn', title, onclick: async e => {
@@ -42,6 +46,7 @@ export function calendarView() {
   }}, text);
 
   const runNow = job => iconBtn('▶', 'Запустить обновление сейчас', async () => { await api('/calendar/run', 'POST', {job}); tell('Запущено'); setTimeout(reload, 2000); });
+  const toggleBtn = (job, on) => iconBtn(on ? '⏸' : '⏵', on ? 'Выключить расписание' : 'Включить расписание', async () => { await api('/calendar/enabled', 'PUT', {job, enabled: !on}); await load(); });
   const editBtn = job => iconBtn('⚙', 'Расписание и сервер', () => editDialog(job));
 
   async function showHistory(job, box) {
@@ -62,10 +67,10 @@ export function calendarView() {
       hist.hidden = !hist.hidden; if (!hist.hidden) await showHistory(item.job, hist);
     }},
       el('td', {className: 'cal-time'}, item.time),
-      el('td', {className: 'cal-name'}, item.title, el('small', {}, item.group)),
+      el('td', {className: 'cal-name'}, info.link ? el('a', {href: info.link, title: 'Открыть этот источник', onclick: e => e.stopPropagation()}, item.title) : item.title, info.link2 ? el('a', {href: info.link2, className: 'cal-mini', title: 'Журнал сборов / настройки', onclick: e => e.stopPropagation()}, ' ↗') : null, el('small', {}, item.group)),
       el('td', {}, runInfo(item)),
       el('td', {className: 'cal-srv'}, serverName(item.server)),
-      el('td', {className: 'cal-act'}, info.runnable ? runNow(item.job) : null, info.edit ? editBtn(item.job) : null));
+      el('td', {className: 'cal-act'}, info.runnable ? runNow(item.job) : null, info.edit ? editBtn(item.job) : null, toggleBtn(item.job, item.enabled)));
     return [row, el('tr', {className: 'cal-hrow'}, el('td', {colspan: 5}, hist))];
   }
 
@@ -121,6 +126,24 @@ export function calendarView() {
     dialog.showModal();
   }
 
+  function statsBlock() {
+    const box = el('details', {className: 'cal-day', ontoggle: async e => {
+      if (!e.target.open || box.dataset.ready) return;
+      box.dataset.ready = '1';
+      const x = await api('/calendar/stats?days=14');
+      const max = Math.max(1, ...x.days.map(d => d.ok + d.fail));
+      const hmax = Math.max(1, ...x.hours);
+      const sec = (title, ...n) => el('div', {className: 'cal-chart'}, el('h4', {}, title), ...n);
+      box.append(el('div', {className: 'cal-stats'},
+        sec(`Обновления по дням (14 дн.): всего ${x.total}, сбоев ${x.failed}`, el('div', {className: 'cal-bars'}, ...x.days.map(d => el('div', {className: 'cal-bar', title: `${dm(d.date)}: ✓ ${d.ok}, ✕ ${d.fail}`},
+          el('div', {className: 'fail', style: `height:${d.fail / max * 100}%`}), el('div', {className: 'ok', style: `height:${d.ok / max * 100}%`}), el('span', {}, dm(d.date).slice(0, 2)))))),
+        sec('В какие часы стартуют обновления', el('div', {className: 'cal-bars hours'}, ...x.hours.map((n, h) => el('div', {className: 'cal-bar', title: `${h}:00 — запусков: ${n}`}, el('div', {className: 'ok', style: `height:${n / hmax * 100}%`}), el('span', {}, h % 3 === 0 ? String(h) : ''))))),
+        sec('Самые долгие (среднее)', ...(x.slowest.length ? x.slowest.map(r => el('div', {className: 'cal-line'}, el('span', {}, r.title), el('b', {}, dur(r.avg)), el('small', {}, `пик ${dur(r.max)}${r.cpu != null ? ' · CPU ' + Math.round(r.cpu) + '%' : ''}`))) : [el('span', {className: 'muted'}, 'Данных пока нет')])),
+        sec('Чаще всего сбоят', ...(x.failing.length ? x.failing.map(r => el('div', {className: 'cal-line'}, el('span', {}, r.title), el('b', {className: 'bad'}, `${r.fail} из ${r.runs}`))) : [el('span', {className: 'muted'}, 'Сбоев за период нет')]))));
+    }}, el('summary', {}, el('strong', {}, 'Статистика и графики'), el('span', {className: 'cal-sum'}, 'нажмите, чтобы открыть')));
+    return box;
+  }
+
   function paint() {
     const d = st.data;
     if (!d) return;
@@ -152,12 +175,12 @@ export function calendarView() {
     const idle = d.idle.filter(x => !st.group || x.group === st.group);
     const idleBlock = idle.length ? el('details', {className: 'cal-day'}, el('summary', {}, el('strong', {}, 'Без расписания или выключено'), el('span', {className: 'cal-sum'}, `${idle.length}`)),
       el('table', {className: 'cal-table'}, el('tbody', {}, ...idle.map(x => el('tr', {className: 'cal-row off'}, el('td', {className: 'cal-name'}, x.title, el('small', {}, x.group)),
-        el('td', {className: 'cal-act'}, st.data.jobs[x.job].runnable ? runNow(x.job) : null, st.data.jobs[x.job].edit ? editBtn(x.job) : null)))))) : null;
+        el('td', {className: 'cal-act'}, st.data.jobs[x.job].runnable ? runNow(x.job) : null, st.data.jobs[x.job].edit ? editBtn(x.job) : null, toggleBtn(x.job, x.enabled))))))) : null;
 
     const own = d.own_epg.built_at ? `Общий EPG панели (наши каналы) собран ${fmt(d.own_epg.built_at)}${d.own_epg.error ? ' · ошибка: ' + d.own_epg.error : ''}. EPG по каждому каналу отдельно здесь не показывается.` : '';
     root.replaceChildren(el('h1', {}, 'Календарь EPG'), nav,
       el('p', {className: 'muted cal-note'}, `Время панели: ${d.tz}. Расписание общее с EPG KIT, внешними EPG, кинозалами и каталогом: правка здесь меняет сам источник и наоборот. Нажмите на строку — история запусков. «Пока не подключён»: выбор сервера запоминается, работу выполняет «Оператор». ${own}`),
-      ...dayBlocks, idleBlock);
+      statsBlock(), ...dayBlocks, ...(idleBlock ? [idleBlock] : []));
   }
 
   reload();

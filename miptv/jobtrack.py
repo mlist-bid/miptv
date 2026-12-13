@@ -33,6 +33,24 @@ def setup(db, server_of):
     _db, _server_of = db, server_of
 
 
+def error_summary(errors, limit=3):
+    """Короткая причина сбоя для журнала: первые ошибки вида «адрес: что случилось»."""
+    items = []
+    for e in errors or []:
+        if isinstance(e, dict):
+            where = str(e.get("url") or e.get("channel") or e.get("name") or "")
+            where = where.split("//")[-1].split("/")[0] or where
+            text = f"{where}: {e.get('error') or e.get('message') or ''}".strip(": ")
+        else:
+            text = str(e)
+        if text and text not in items:
+            items.append(text[:140])
+    if not items:
+        return ""
+    more = len(errors) - len(items)
+    return f" · ошибок {len(errors)}: " + "; ".join(items[:limit]) + (f" и ещё {more}" if more > 0 and len(items) >= limit else "")
+
+
 class Handle:
     """ok и note можно менять внутри блока: по умолчанию успех, а исключение отмечает запуск как неудачный."""
     def __init__(self):

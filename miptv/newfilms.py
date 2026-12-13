@@ -17,7 +17,7 @@ def distribute(services, since):
         "SELECT id FROM films WHERE added>=? AND missing=0 AND series IS NULL AND COALESCE(suitable,1)=1", (since,))]
     result = {}
     if not ids:
-        return {"films": 0, "channels": result}
+        return {"films": 0, "channels": result, "free": 0}
     wanted = set(ids)
     now = time()
     matched_channels = []
@@ -39,4 +39,5 @@ def distribute(services, since):
                          (channel_id, now, f"Новинки каталога: в канал попало фильмов — {len(hit)}"))
     if result:
         services.epg.request(services.schedule)
-    return {"films": len(ids), "channels": result}
+    placed = {fid for _, hit in matched_channels for fid in hit}
+    return {"films": len(ids), "channels": result, "free": len([i for i in ids if i not in placed])}
