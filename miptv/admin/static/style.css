@@ -713,3 +713,5 @@ details.kit-group[open] > summary::before { content: '▾'; }
 .cal-link { text-decoration: none; display: inline-block; border: 1px solid var(--line); border-radius: 8px; }
 td.bad { color: #f87171; font-weight: 700; }
 .cal-table th { text-align: left; font-size: .7rem; color: var(--muted); padding: .2rem .5rem; }
+
+.cal-tip { color: #fbbf24; font-size: .72rem; white-space: normal; max-width: 46rem; }

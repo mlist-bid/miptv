@@ -99,7 +99,7 @@ def test_pack_build_failure_schedules_retry(services, monkeypatch):
 def test_stats_stalker_overview_and_centers(authorized, services):
     client, _ = authorized
     pack = services.kit.store.create_pack("Страна", slug="Country_1")
-    assert services.calendar.center(f"kit:{pack['id']}") == "/epgx/view/kit-country-1/"
+    assert services.calendar.center(f"kit:{pack['id']}") == "/kit/view/country_1/"
     assert services.calendar.center("ext:main") == "/epgx/view/iptvx-full/" and services.calendar.center("ext:epgone") == "/epgx/view/epgone-epg2/"
     with services.db.write() as conn:
         conn.execute("INSERT INTO job_runs(job,title,kind,server,scheduled,started,finished,ok,note,channels,programmes) VALUES('kit:1','Набор','kit','operator',1,?,?,0,?,3,10)",
@@ -109,3 +109,10 @@ def test_stats_stalker_overview_and_centers(authorized, services):
     ov = client.get("/api/admin/calendar/stalker")
     assert ov.status_code == 200 and "sources" in ov.json()
     assert services.calendar._clock(__import__("datetime").timedelta(hours=6, minutes=30)) == "06:30" and services.calendar._clock("7:05:00") == "07:05"
+
+
+def test_advice_for_failures():
+    from miptv.jobcal import advice
+    assert "прокси" in advice("HTTP 403 Forbidden")
+    assert "Адрес источника" in advice("HTTP 404")
+    assert "журнал" in advice("что-то странное").lower()

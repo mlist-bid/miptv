@@ -44,6 +44,27 @@ def to_display(day, clock, tz, display):
     return moved.isoweekday(), hhmm(moved.hour, moved.minute)
 
 
+ADVICE = (
+    (("403", "forbidden", "запрещ"), "Сайт закрыл доступ с нашего адреса: проверьте прокси для этого сайта (EPG → Настройки EPG → прокси) или добавьте адрес в список проксируемых сайтов."),
+    (("404", "not found", "не найден"), "Адрес источника изменился или страницы больше нет: откройте набор (название → EPG KIT → «Источники»), проверьте ссылку, при необходимости пересканируйте каналы источника."),
+    (("429", "too many", "слишком много"), "Сайт ограничивает частоту запросов: увеличьте паузу между запросами (EPG KIT → настройки сбора) или запустите позже."),
+    (("timeout", "timed out", "таймаут", "не ответил"), "Сайт долго не отвечает: чаще всего помогает повтор (он выполняется сам). Если повторяется постоянно — нужен прокси ближе к сайту."),
+    (("ssl", "certificate", "сертификат"), "Проблема с сертификатом сайта: проверьте его адрес в источнике; сайт мог сменить домен."),
+    (("name or service", "dns", "getaddrinfo", "не удалось определить"), "Адрес сайта не находится: проверьте домен в источнике или доступность DNS сервера."),
+    (("500", "502", "503", "504", "bad gateway", "unavailable"), "Ошибка на стороне самого сайта: подождите, плановый повтор сработает сам. Вручную можно запустить кнопкой ▶."),
+    (("ключ", "key", "401", "unauthorized"), "Проверьте ключ доступа (для IPTVX — в EPG → Настройки EPG) и срок подписки."),
+    (("connection", "refused", "reset", "соединение"), "Соединение оборвано: проверьте прокси (EPG → Настройки EPG → «Проверить») и доступность сайта."),
+)
+
+
+def advice(reason):
+    low = (reason or "").lower()
+    for words, text in ADVICE:
+        if any(w in low for w in words):
+            return text
+    return "Откройте журнал сборов набора (стрелка ↗ у названия) — там подробности по каждому каналу; затем запустите ▶ вручную после исправления."
+
+
 class Calendar:
     def __init__(self, services):
         self.s = services
@@ -129,26 +150,39 @@ class Calendar:
             return "#stalker/epg", "#epg/stalker"
         return "", ""
 
-    def center(self, key):
-        """Страница этого источника в публичном EPG-центре (/epgx/view/...)."""
-        import re
+    def center(self, key, sources=None):
+        """Страница каналов источника на сайте EPG-центра: у наборов EPG KIT — /kit/view/<имя>/, у IPTVX и EPG.one — /epgx/view/<файл>/."""
         kind, _, ref = key.partition(":")
         try:
             if kind in ("kit", "kitsrc"):
                 pack_id = int(ref) if kind == "kit" else (self.s.kit.store.get_source(int(ref)) or {}).get("pack_id")
                 pack = self.s.kit.store.get_pack(int(pack_id)) if pack_id else None
                 if pack:
-                    slug = "kit-" + re.sub(r"[^a-z0-9-]+", "-", pack["slug"].lower()).strip("-")
-                    return f"/epgx/view/{slug}/"
+                    return f"/kit/view/{pack['slug']}/"
             if kind == "ext":
                 return "/epgx/view/epgone-epg2/" if ref == "epgone" else "/epgx/view/iptvx-full/"
-            if kind in ("stalker", "stalkercron"):
-                for x in self.s.stalker.epgsite.sources()["sources"]:
+            if kind == "stalker":
+                for x in sources if sources is not None else self.stalker_sources():
                     if int(x["id"]) == int(ref) and x.get("kit_slug"):
-                        return "/epgx/view/kit-" + re.sub(r"[^a-z0-9-]+", "-", x["kit_slug"].lower()).strip("-") + "/"
+                        return f"/kit/view/{x['kit_slug']}/"
         except Exception:  # noqa: BLE001
             pass
         return ""
+
+    def stalker_sources(self):
+        """Источники ЭПГ портала (те же данные, что на странице «EPG для Сталкер портала»); на несколько секунд запоминаем."""
+        cached = getattr(self, "_st_cache", None)
+        if cached and time() - cached[0] < 20:
+            return cached[1]
+        try:
+            rows = self.s.stalker.epgsite.sources()["sources"]
+        except Exception as exc:  # noqa: BLE001
+            self._st_error = f"{type(exc).__name__}: {str(exc)[:160]}"
+            rows = []
+        else:
+            self._st_error = ""
+        self._st_cache = (time(), rows)
+        return rows
 
     # ---------- свой планировщик Stalker ----------
     @staticmethod
@@ -241,7 +275,7 @@ class Calendar:
             job.update(avg.get(key, {"avg_duration": None, "avg_cpu": None, "runs": 0}))
             job["running_since"] = running.get(key)
             job["link"], job["link2"] = self._links(key)
-            job["center"] = self.center(key)
+            job["center"] = self.center(key, self.stalker_sources() if key.startswith("stalker:") else [])
             tz = zone(job["tz"])
             job["week"] = sorted(({"day": d, "time": c} for d, c in (to_display(d0, c0, tz, display) for d0, c0 in job.pop("slots", []))),
                                  key=lambda x: (x["day"], x["time"]))
@@ -293,27 +327,22 @@ class Calendar:
                  "fallback_last": {"at": scan["last_run"], "started": scan["last_run"], "finished": scan["last_run"], "duration": None, "ok": None, "note": scan["last_result"],
                                    "cpu_avg": None, "cpu_max": None, "load1": None, "server": None} if scan["last_run"] else None})
 
-        try:
-            epgsite = self.s.stalker.epgsite
-            for src in epgsite.sources()["sources"]:
-                sch = src.get("schedule") or {}
-                if sch.get("auto"):
-                    add({"key": f"stalker:{int(src['id'])}", "kind": "stalker", "group": "Сталкер: источники ЭПГ портала", "title": f"{src.get('prefix') or src['id']} · {src['uri'].rsplit('/', 1)[-1]}",
-                         "enabled": True, "slots": [(int(d), hhmm(h)) for d in sch.get("days") or [] for h in sch.get("hours") or []],
-                         "edit": {"type": "stalker", "days": ",".join(map(str, sch.get("days") or [])), "times": ",".join(str(h) for h in sch.get("hours") or []), "auto": True},
-                         "runnable": True, "fallback_last": {"at": sch.get("last"), "started": sch.get("last"), "finished": sch.get("last"), "duration": None, "ok": None,
-                                                             "note": "", "cpu_avg": None, "cpu_max": None, "load1": None, "server": None} if sch.get("last") else None})
-        except Exception:  # noqa: BLE001 — Stalker недоступен: календарь остальных задач всё равно показываем
-            pass
-
-        for cron in self.stalker_cron():
-            src = cron["src"] or {}
-            tail = (src.get("uri") or str(cron["id"])).rsplit("/", 1)[-1]
-            local = bool(src.get("local"))
-            add({"key": f"stalkercron:{cron['id']}", "kind": "stalker", "group": "Сталкер портал: свой планировщик", "title": f"{src.get('prefix') or cron['id']} · {tail}" + (" (из панели)" if local else " (внешний)"),
-                 "enabled": not src.get("disabled"), "tz": "Europe/Helsinki", "slots": cron["slots"],
-                 "edit": {"type": "stalkercron", "days": ",".join(str(d) for d in range(1, 8) if cron["mask"] & (1 << (d - 1))), "times": ",".join(sorted(set(cron["times"]))), "single": cron["rows"] <= 1},
-                 "runnable": True})
+        cron = {c["id"]: c for c in self.stalker_cron()}
+        helsinki = ZoneInfo("Europe/Helsinki")
+        for src in self.stalker_sources():
+            sid = int(src["id"])
+            sch = src.get("schedule") or {}
+            slots = [(int(d), hhmm(h)) for d in (sch.get("days") or []) for h in (sch.get("hours") or [])] if sch.get("auto") else []
+            if sid in cron:
+                slots += [to_display(d, t, helsinki, display) for d, t in cron[sid]["slots"]]
+            upd = self.helsinki_ts(src.get("updated")) if src.get("updated") else None
+            tail = src["uri"].rsplit("/", 1)[-1]
+            state = {"fresh": "свежий", "aging": "пора обновить", "stale": "давно не обновлялся", "disabled": "выключен в Stalker", "unknown": "нет даты"}.get(src.get("state"), "")
+            add({"key": f"stalker:{sid}", "kind": "stalker", "group": "Сталкер портал", "title": f"{src.get('prefix') or sid} · {tail}" + ("" if src.get("local") else " (внешний)"),
+                 "enabled": not src.get("disabled"), "slots": sorted(set(slots)), "state_text": state, "stale": src.get("state") in ("stale", "aging"),
+                 "edit": {"type": "stalker", "days": ",".join(map(str, sch.get("days") or [])) if sch.get("auto") else "", "times": ",".join(str(h) for h in sch.get("hours") or []) if sch.get("auto") else "", "auto": bool(sch.get("auto"))},
+                 "runnable": True, "fallback_last": {"at": upd, "started": upd, "finished": upd, "duration": None, "ok": src.get("state") != "stale", "note": state, "cpu_avg": None, "cpu_max": None,
+                                                     "load1": None, "server": None} if upd else None})
         return out
 
     def own_epg(self):
@@ -361,11 +390,10 @@ class Calendar:
         if scan and scan["last_run"]:
             text = scan["last_result"] or ""
             synth("scan", scan["last_run"], not any(w in text.lower() for w in ("ошиб", "сбой", "не удалось")), text[:300])
-        for cron in self.stalker_cron():
-            ts = self.helsinki_ts(cron["last"]) if cron["last"] else None
-            upd = self.helsinki_ts((cron["src"] or {}).get("updated")) if (cron["src"] or {}).get("updated") else None
-            for stamp in {x for x in (ts, upd) if x}:
-                synth(f"stalkercron:{cron['id']}", stamp, True, "Stalker скачал файл")
+        for src in self.stalker_sources():
+            upd = self.helsinki_ts(src.get("updated")) if src.get("updated") else None
+            if upd:
+                synth(f"stalker:{int(src['id'])}", upd, src.get("state") != "stale", "Stalker скачал файл")
         for runs in out.values():
             runs.sort(key=lambda x: (x["started"], x["src"]))
         return out
@@ -404,10 +432,11 @@ class Calendar:
                     has_history = job["kind"] == "kit"       # у остальных задач раньше журнала запусков нет — «не было» утверждать нельзя
                     state = "pending" if ts > now.timestamp() else "missed" if has_history or ts >= journal_start else "nodata"
                 item = {"time": slot["time"], "job": job["key"], "title": job["title"], "group": job["group"], "kind": job["kind"], "state": state,
-                        "server": (run or {}).get("server") or job["server"], "enabled": job["enabled"]}
+                        "server": (run or {}).get("server") or job["server"], "enabled": job["enabled"], "stale": job.get("stale", False)}
                 if run:
                     item["run"] = {k: run[k] for k in ("started", "finished", "channels", "programmes", "cpu_avg", "cpu_max", "note")}
                     item["run"]["error"] = run["note"] if state == "fail" else ""
+                    item["run"]["advice"] = advice(run["note"]) if state == "fail" else ""
                     item["run"]["duration"] = (run["finished"] - run["started"]) if run["finished"] else None
                 days[slot["day"] - 1]["items"].append(item)
         for entry in days:
@@ -418,9 +447,10 @@ class Calendar:
         jobs = self.jobs()
         info = {j["key"]: {k: j.get(k) for k in ("title", "group", "kind", "enabled", "tz", "server", "edit", "runnable", "event", "avg_duration", "avg_cpu", "running_since", "link", "link2", "center")}
                 | {"slots": [f"{DAY_SHORT[w['day'] - 1]} {w['time']}" for w in j["week"]]} for j in jobs}
-        idle = [{"job": j["key"], "title": j["title"], "group": j["group"], "enabled": j["enabled"]} for j in jobs if not j["week"]]
+        idle = [{"job": j["key"], "title": j["title"], "group": j["group"], "enabled": j["enabled"], "kind": j["kind"], "stale": j.get("stale", False), "state_text": j.get("state_text", ""),
+                 "last_at": ((j.get("last") or {}).get("started") or (j.get("last") or {}).get("at")), "center": j.get("center", ""), "link": j.get("link", "")} for j in jobs if not j["week"]]
         return {"now": time(), "tz": self.s.config.get("EPG_TIMEZONE", "Europe/Berlin"), "servers": [{"id": k, "name": v, "active": k in ACTIVE_SERVERS} for k, v in SERVERS.items()],
-                "default_server": self.default_server(), "jobs": info, "idle": idle, "own_epg": self.own_epg(), **self.week_view(offset, jobs)}
+                "default_server": self.default_server(), "jobs": info, "idle": idle, "own_epg": self.own_epg(), "stalker_error": getattr(self, "_st_error", ""), **self.week_view(offset, jobs)}
 
     # ---------- запуск и правка ----------
     def run(self, key):
@@ -510,15 +540,14 @@ class Calendar:
             with s.db.write() as conn:
                 conn.execute("UPDATE scan_auto SET enabled=? WHERE id=1", (int(bool(enabled)),))
         elif kind == "stalker":
-            cur = s.stalker.epgsite.schedule(int(ref))
-            s.stalker.epgsite.save_schedule("календарь", int(ref), bool(enabled), cur["days"], cur["hours"])
+            raise HTTPException(409, "Источник Stalker включается и выключается на странице «EPG для Сталкер портала»")
         else:
             raise HTTPException(409, "Эту задачу выключить из календаря нельзя — правьте в самом Stalker")
         return {"saved": True}
 
     def stats(self, days=14):
         """Сводка для окна «Статистика»: по дням и часам, самые долгие и сбойные задачи, последние сбои с причинами, нагрузка и серверы."""
-        days = max(3, min(int(days), 60))
+        days = max(1, min(int(days), 60))
         display = zone(self.s.config.get("EPG_TIMEZONE", "Europe/Berlin"))
         today = datetime.now(display).date()
         since = datetime.combine(today - timedelta(days=days - 1), datetime.min.time(), display).timestamp()
@@ -541,6 +570,7 @@ class Calendar:
                          "ok": bool(r["ok"]), "cpu": None, "cpu_max": None, "server": None, "channels": r["channels"], "programmes": r["programmes"], "note": note})
         per_day = {(today - timedelta(days=i)).isoformat(): {"ok": 0, "fail": 0, "seconds": 0.0, "programmes": 0} for i in range(days - 1, -1, -1)}
         hours, by_job, by_server = [0] * 24, {}, {}
+        hours_split = [{"ok": 0, "fail": 0} for _ in range(24)]
         for r in runs:
             moment = datetime.fromtimestamp(r["started"], display)
             day = per_day.get(moment.date().isoformat())
@@ -549,6 +579,7 @@ class Calendar:
                 day["seconds"] += r["duration"]
                 day["programmes"] += r["programmes"] or 0
             hours[moment.hour] += 1
+            hours_split[moment.hour]["ok" if r["ok"] else "fail"] += 1
             row = by_job.setdefault(r["job"], {"job": r["job"], "title": r["title"], "runs": 0, "fail": 0, "sum": 0.0, "max": 0.0, "cpu": [], "reason": "", "reason_at": 0})
             row["runs"] += 1
             row["sum"] += r["duration"]
@@ -565,14 +596,14 @@ class Calendar:
             if r["cpu"] is not None:
                 srv["cpu"].append(r["cpu"])
         table = [{"job": x["job"], "title": x["title"], "runs": x["runs"], "fail": x["fail"], "avg": x["sum"] / x["runs"], "max": x["max"], "total": x["sum"],
-                  "cpu": (sum(x["cpu"]) / len(x["cpu"])) if x["cpu"] else None, "reason": x["reason"]} for x in by_job.values()]
+                  "cpu": (sum(x["cpu"]) / len(x["cpu"])) if x["cpu"] else None, "reason": x["reason"], "advice": advice(x["reason"]) if x["fail"] else ""} for x in by_job.values()]
         failures = sorted([r for r in runs if not r["ok"]], key=lambda r: -r["started"])[:30]
         total = len(runs)
-        return {"days": [{"date": d, **v} for d, v in per_day.items()], "hours": hours, "total": total, "failed": sum(1 for r in runs if not r["ok"]),
+        return {"days": [{"date": d, **v} for d, v in per_day.items()], "hours": hours, "hours_split": hours_split, "running": [{"job": k, "since": v} for k, v in self.running().items()], "total": total, "failed": sum(1 for r in runs if not r["ok"]),
                 "seconds": sum(r["duration"] for r in runs), "busiest_hour": max(range(24), key=lambda h: hours[h]) if total else None,
                 "slowest": sorted(table, key=lambda r: -r["avg"])[:10], "heaviest": sorted(table, key=lambda r: -r["total"])[:10],
                 "failing": sorted([r for r in table if r["fail"]], key=lambda r: -r["fail"])[:10],
-                "recent_failures": [{"job": r["job"], "title": r["title"], "at": r["started"], "duration": r["duration"], "reason": r["note"] or "причина не записана"} for r in failures],
+                "recent_failures": [{"job": r["job"], "title": r["title"], "at": r["started"], "duration": r["duration"], "reason": r["note"] or "причина не записана", "advice": advice(r["note"]), "link": self._links(r["job"])[0]} for r in failures],
                 "servers": [{"server": k, "runs": v["runs"], "seconds": v["seconds"], "cpu": (sum(v["cpu"]) / len(v["cpu"])) if v["cpu"] else None} for k, v in by_server.items()],
                 "journal_start": min([r["started"] for r in runs], default=None)}
 

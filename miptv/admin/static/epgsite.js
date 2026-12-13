@@ -57,7 +57,7 @@ export function epgSiteView() {
           s.schedule?.auto ? el('small', {className: 'muted'}, ' · по расписанию') : null),
         el('td', {}, el('div', {className: 'es-acts'},
           el('button', {type: 'button', title: s.disabled ? 'Включить источник в Stalker' : 'Выключить источник в Stalker (файл и каналы остаются)', className: s.disabled ? 'good' : 'stop', onclick: e => { e.stopPropagation(); toggle(s); }}, s.disabled ? 'Включить' : 'Выключить'),
-          el('button', {type: 'button', title: 'Попросить Stalker перечитать этот источник', className: 'blue', onclick: e => { e.stopPropagation(); refreshSrc(s); }}, 'Перечитать'),
+          el('button', {type: 'button', title: 'Попросить Stalker скачать этот источник прямо сейчас (в течение 2–3 минут)', className: ['aging', 'stale', 'unknown'].includes(s.state) ? 'orange' : 'blue', onclick: e => { e.stopPropagation(); refreshSrc(s); }}, ['aging', 'stale', 'unknown'].includes(s.state) ? 'Обновить принудительно' : 'Обновить сейчас'),
           el('button', {type: 'button', title: 'Как часто просить Stalker обновлять', className: s.schedule?.auto ? 'violet on' : 'violet', onclick: e => { e.stopPropagation(); scheduleDialog(s); }}, s.schedule?.auto ? 'Расписание ✓' : 'Расписание'))));
     }))), rows.length ? null : el('p', {className: 'muted'}, 'Ничего не найдено'));
   }
@@ -68,7 +68,7 @@ export function epgSiteView() {
   }
 
   async function refreshSrc(s) {
-    try { const r = await api(`${base}/${s.id}/refresh`, 'POST'); tell('Запрошено ' + r.requested + ': Stalker перечитает файл при своём ближайшем плановом обновлении'); } catch (e) { tell(e.message, true); }
+    try { const r = await api(`${base}/${s.id}/refresh`, 'POST'); tell('Запрошено ' + r.requested + ': Stalker скачает файл в течение 2–3 минут, потом обновите страницу'); } catch (e) { tell(e.message, true); }
   }
 
   function scheduleDialog(s) {
