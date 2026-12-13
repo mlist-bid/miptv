@@ -404,3 +404,8 @@
 ## 1.172.1 (12.12)
 - 1.172.0: у 4ever висела старая pending без sched (прошлый путь) → sync_pack пропускал. Теперь пропуск только если есть sched или просьба свежая (<20 мин). refresh_now (кнопка «Обновить» источника Stalker, расписание панели) тоже идёт через trigger_stalker + pending.
 - Откат: вернуть 1.172.0 (tar).
+
+## 1.173.0 (13.12)
+- 14:28 Запрос: раздел EPG → «Календарь». Сделано: `miptv/jobtrack.py` (журнал запусков job_runs: время, длительность, CPU средн./пик, load, сервер; job_prefs — сервер по задаче, '*' = по умолчанию), `miptv/jobcal.py` (реестр задач kit:/kitsrc:/ext:/epgfilms:/scan/stalker:/own, раскладка по дням недели в часовом поясе панели EPG_TIMEZONE, API /api/admin/calendar: GET, /history, POST /run, PUT /schedule, PUT /server), `calendar.js`. Хуки jobtrack: kit start_pack_build/start_source_run, extepg.run, epgauto.execute, catalog scan. Запись расписания идёт в те же настройки (kit packs/sources, extepg sched, epg_auto, scan_auto, STALKER_EPG_SCHED_*), поэтому EPG KIT и календарь синхронны.
+- Дальше (1.173.1): сводка новых фильмов после сканирования портала (по категориям, без категории — раздать сразу).
+- Откат: вернуть 1.172.1 (tar).

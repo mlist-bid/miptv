@@ -16,6 +16,7 @@ import re
 import socket
 import threading
 from pathlib import Path
+from . import jobtrack
 from time import sleep, time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -308,11 +309,15 @@ class ExtEpg:
                     if name in (None, n):
                         jobs.append((g, n))
             dead, ok = set(), True
-            for index, (g, n) in enumerate(jobs):
-                self.progress = f"{index + 1}/{len(jobs)}: {g}/{n}"
-                ok = self.refresh_file(g, n, dead) and ok
-                if index + 1 < len(jobs):
-                    sleep(PAUSE)
+            key = "ext:epgone" if (group == "epgone" or tuple(only_groups or ()) == ("epgone",)) else "ext:main"
+            title = "EPG.ONE" if key == "ext:epgone" else "IPTVX и бесплатные EPG"
+            with jobtrack.track(key, title, "ext", scheduled) as jt:
+                for index, (g, n) in enumerate(jobs):
+                    self.progress = f"{index + 1}/{len(jobs)}: {g}/{n}"
+                    ok = self.refresh_file(g, n, dead) and ok
+                    if index + 1 < len(jobs):
+                        sleep(PAUSE)
+                jt.ok, jt.note = bool(ok), f"файлов {len(jobs)}" + ("" if ok else ", часть не скачалась")
             with self.lock:
                 self.state["last_run"] = {"at": time(), "ok": ok, "scheduled": scheduled, "files": len(jobs)}
                 if scheduled:

@@ -6,6 +6,8 @@ from threading import Event, Thread
 
 from . import actionlog
 from .epgauto import AutoUpdate
+from . import jobtrack
+from .jobcal import Calendar as JobCalendar, calendar_router
 from .extepg import ExtEpg
 from .epgx import FIXED as EPGX_FIXED, Epgx
 from .epgx_api import epgx_router, public_routes as epgx_public
@@ -81,6 +83,8 @@ class Services:
         self.viewers = Viewers(self.db)
         self.importer = Importer(self.db)
         self.autoupdate = AutoUpdate(self)
+        self.calendar = JobCalendar(self)
+        jobtrack.setup(self.db, self.calendar.server_of)
         self.engine.on_change = lambda: self.epg.request(self.schedule)
         self.playlists = Playlists(cfg, self.db)
         self.sessions, self.subscribers = Sessions(self.db), Subscribers(self.db, cfg, self.playlists)
@@ -309,6 +313,7 @@ def create_app(root="/opt/miptv", services=None):
     app.include_router(epgx_router(s, require_admin))
     app.include_router(epgx_public(s))
     app.include_router(kit_router(s, require_admin))
+    app.include_router(calendar_router(s, require_admin))
     app.include_router(kit_public_routes(s))
     app.include_router(live_routes(s.config, require_admin, s.viewers))
 
@@ -360,7 +365,7 @@ def create_app(root="/opt/miptv", services=None):
     @app.get("/admin/static/{asset}")
     def static(asset: str, request: Request):
         if asset not in {"logo.jpg", "app.js", "common.js", "login.js", "style.css", "hls.min.js", "hls.LICENSE", "player.js",
-                         "playlists.js", "countries.js", "channels.js", "viewers.js", "tvsettings.js", "series.js", "epgimport.js", "newfilms.js", "journal.js", "changelog.js", "stalker.js", "fleet.js", "pulse.js", "epgsettings.js", "actions.js", "epgsite.js", "stalkeredit.js", "epg.js", "kit.js", "health.js", "shell.js", "icons.svg", "i18n.js", "uk.json"}:
+                         "playlists.js", "countries.js", "channels.js", "viewers.js", "tvsettings.js", "series.js", "epgimport.js", "newfilms.js", "journal.js", "changelog.js", "stalker.js", "fleet.js", "pulse.js", "epgsettings.js", "actions.js", "epgsite.js", "stalkeredit.js", "epg.js", "calendar.js", "kit.js", "health.js", "shell.js", "icons.svg", "i18n.js", "uk.json"}:
             return Response(status_code=404)
         return serve(asset, request)
 

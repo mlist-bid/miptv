@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import threading
+from .. import jobtrack
 from time import time, sleep
 
 from .. import __version__
@@ -154,11 +155,14 @@ class KitService:
 
         def run():
             try:
-                result = collect_pack(
-                    self.store, pack_id, self.out_dir,
-                    fetcher=self.fetcher, days=days, min_interval=self.min_interval, scheduled=scheduled,
-                    control=control, workers=int(self.options.get("channel_workers", 3)),
-                )
+                with jobtrack.track(f"kit:{pack_id}", pack.get("title") or f"Набор {pack_id}", "kit", scheduled) as jt:
+                    result = collect_pack(
+                        self.store, pack_id, self.out_dir,
+                        fetcher=self.fetcher, days=days, min_interval=self.min_interval, scheduled=scheduled,
+                        control=control, workers=int(self.options.get("channel_workers", 3)),
+                    )
+                    jt.ok = bool(result.get("ok", True)) and not result.get("cancelled")
+                    jt.note = f"каналов {result.get('channels', 0)}, передач {result.get('programmes', 0)}" + (" · остановлен" if result.get("cancelled") else "")
                 if scheduled and not result.get("cancelled"):  # ежедневный автосбор заодно ищет новые каналы на сайтах (метка NEW), в набор они не добавляются
                     for src in self.store.list_sources(pack_id):
                         if src["kind"] == "kit" and src["enabled"]:
@@ -198,11 +202,14 @@ class KitService:
         def run():
             run_id = self.store.start_run(pack["id"], source_id=source_id)
             try:
-                res = collect_source(
-                    self.store, pack, source,
-                    fetcher=self.fetcher, days=days, min_interval=self.min_interval,
-                    control=control, workers=int(self.options.get("channel_workers", 3)),
-                )
+                with jobtrack.track(f"kitsrc:{source_id}", f"{pack.get('title', '')} → {source['name']}", "kit", False) as jt:
+                    res = collect_source(
+                        self.store, pack, source,
+                        fetcher=self.fetcher, days=days, min_interval=self.min_interval,
+                        control=control, workers=int(self.options.get("channel_workers", 3)),
+                    )
+                    jt.ok = bool(res.get("ok"))
+                    jt.note = f"каналов {res.get('channels', 0)}, передач {res.get('programmes', 0)}"
                 self.store.finish_run(run_id, ok=res["ok"], channels=res["channels"], programmes=res["programmes"], errors=res["errors"])
                 if rebuild:
                     try:

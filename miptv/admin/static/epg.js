@@ -1,6 +1,7 @@
 // Раздел «EPG»: наши каналы (плейлист панели), файл mlist_epg на Stalker, IPTVX (подписка и Free), EPG портала.
 import {action, api, bar, card, copy, el, field, select, table, tell} from './common.js';
 import {kitView} from './kit.js';
+import {calendarView} from './calendar.js';
 import {epgSettingsView} from './epgsettings.js';
 import {stalkerEpgBlock} from './stalker.js';
 
@@ -365,6 +366,7 @@ export function epgView(page) {
   if (sub === 'iptvx') return iptvxView();
   if (sub === 'epgone') return iptvxView('epgone');
   if (sub === 'settings') return epgSettingsView();
+  if (sub === 'calendar') return calendarView();
   if (sub === 'kit') return kitView(page);
   if (sub === 'epgx') return epgxView();
   if (sub === 'stalker') return stalkerView();

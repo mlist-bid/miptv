@@ -10,7 +10,7 @@ from threading import Lock, Thread
 from time import time
 from zoneinfo import ZoneInfo
 
-from . import epgimport
+from . import epgimport, jobtrack
 
 LOG = logging.getLogger("miptv.epgauto")
 DAYS = "1234567"
@@ -98,7 +98,10 @@ class AutoUpdate:
                 return False
             self.running.add(channel_id)
         try:
-            text = self.run_channel(channel_id, refetch)
+            with jobtrack.track(f"epgfilms:{channel_id}", f"Список фильмов канала из EPG: {channel_id}", "films") as jt:
+                text = self.run_channel(channel_id, refetch)
+                jt.note = text[:300]
+                jt.ok = "не удалось" not in text and "ошибки" not in text
         except Exception as exc:
             LOG.exception("Автообновление EPG")
             text = "Автообновление из EPG не удалось (" + type(exc).__name__ + ")"

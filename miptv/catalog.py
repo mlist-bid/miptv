@@ -6,6 +6,7 @@ import re
 from threading import Event, Lock, Thread
 from time import time
 
+from . import jobtrack
 from .media import MediaError, save_probe
 from .portal import PortalError
 
@@ -144,7 +145,10 @@ class Scanner:
     def run(self, mode):
         try:
             started = time()
-            complete = self.probe_pending() if mode == "probe" else self.scan(mode)
+            with jobtrack.track("scan", {"new": "Сканирование каталога: только новые", "full": "Сканирование каталога: всё заново", "probe": "Проверка фильмов"}.get(mode, "Сканирование каталога"), "scan") as jt:
+                complete = self.probe_pending() if mode == "probe" else self.scan(mode)
+                jt.ok = bool(complete)
+                jt.note = "" if complete else "остановлено"
             if complete:
                 self.update(status="done")
                 if mode != "probe" and self.on_done:
