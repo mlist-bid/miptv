@@ -23,6 +23,11 @@ def setup(db, server_of):
                    ok INTEGER, note TEXT NOT NULL DEFAULT '', cpu_avg REAL, cpu_max REAL, load1 REAL);
                CREATE INDEX IF NOT EXISTS job_runs_job ON job_runs(job, started);
                CREATE TABLE IF NOT EXISTS job_prefs(job TEXT PRIMARY KEY, server TEXT NOT NULL DEFAULT 'operator');""")
+        for column in ("channels", "programmes"):
+            try:
+                conn.execute(f"ALTER TABLE job_runs ADD COLUMN {column} INTEGER")
+            except Exception:  # noqa: BLE001 — колонка уже есть
+                pass
         conn.execute("DELETE FROM job_runs WHERE started<?", (_time.time() - KEEP_DAYS * 86400,))
         conn.execute("UPDATE job_runs SET finished=started, ok=0, note='панель перезапустилась во время работы' WHERE finished IS NULL")
     _db, _server_of = db, server_of
@@ -32,6 +37,7 @@ class Handle:
     """ok и note можно менять внутри блока: по умолчанию успех, а исключение отмечает запуск как неудачный."""
     def __init__(self):
         self.ok, self.note = True, ""
+        self.channels = self.programmes = None
 
 
 def _busy(before, after):
@@ -83,7 +89,8 @@ def track(job, title, kind, scheduled=False):
         avg = sum(samples) / len(samples) if samples else None
         try:
             with _db.write() as conn:
-                conn.execute("UPDATE job_runs SET finished=?,ok=?,note=?,cpu_avg=?,cpu_max=?,load1=? WHERE id=?",
-                             (_time.time(), int(bool(handle.ok)), (handle.note or "")[:400], avg, max(samples) if samples else None, load1, run_id))
+                conn.execute("UPDATE job_runs SET finished=?,ok=?,note=?,cpu_avg=?,cpu_max=?,load1=?,channels=?,programmes=? WHERE id=?",
+                             (_time.time(), int(bool(handle.ok)), (handle.note or "")[:400], avg, max(samples) if samples else None, load1,
+                              handle.channels, handle.programmes, run_id))
         except Exception:  # noqa: BLE001
             pass

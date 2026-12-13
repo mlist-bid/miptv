@@ -653,3 +653,33 @@ details.kit-group[open] > summary::before { content: '▾'; }
 .kit-stat.purple { border-color: #a855f7; background: #a855f71f; box-shadow: 0 0 12px #a855f755; }
 .kit-stat.purple b { color: #e9d5ff; text-shadow: 0 0 8px #c084fc; }
 .kit-stat.live b { color: #34d399; } .kit-stat.bad b { color: #f87171; } .kit-stat.warn b { color: #fbbf24; }
+
+/* Календарь EPG: компактные сворачиваемые дни */
+.cal { gap: .6rem; }
+.cal h1 { margin: 0; }
+.cal-nav { flex-wrap: wrap; gap: .5rem; align-items: center; }
+.cal-nav select, .cal-nav button { padding: .3rem .6rem; font-size: .85rem; }
+.cal-note { font-size: .8rem; margin: 0; }
+.cal-day { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.cal-day.today { border-color: #3b82f6; }
+.cal-day > summary { cursor: pointer; padding: .45rem .8rem; font-size: .9rem; display: flex; gap: .5rem; align-items: baseline; flex-wrap: wrap; }
+.cal-sum { color: var(--muted); font-size: .78rem; margin-left: auto; }
+.cal-today { background: #3b82f633; color: #93c5fd; border-radius: 999px; padding: 0 .5rem; font-size: .72rem; }
+.cal-table { width: 100%; border-collapse: collapse; font-size: .78rem; }
+.cal-table td { padding: .18rem .5rem; border-top: 1px solid var(--line); vertical-align: middle; }
+.cal-row { cursor: pointer; }
+.cal-row:hover td { background: var(--active); }
+.cal-row.off { opacity: .55; }
+.cal-time { width: 3.2rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.cal-name small { display: block; color: var(--muted); font-size: .68rem; line-height: 1.1; }
+.cal-run { color: var(--muted); }
+.cal-state { display: inline-block; border-radius: 999px; padding: 0 .45rem; margin-right: .25rem; font-weight: 650; font-size: .72rem; border: 1px solid var(--line); }
+.cal-state.ok { color: #34d399; border-color: #34d39966; } .cal-state.fail { color: #f87171; border-color: #f8717166; }
+.cal-state.run { color: #60a5fa; border-color: #60a5fa66; } .cal-state.miss { color: #fbbf24; border-color: #fbbf2455; } .cal-state.wait { color: var(--muted); }
+.cal-srv { white-space: nowrap; color: var(--muted); width: 4rem; }
+.cal-act { white-space: nowrap; width: 4.2rem; text-align: right; }
+.cal-btn { padding: .05rem .4rem; font-size: .78rem; line-height: 1.3; min-width: 0; margin-left: .2rem; }
+.cal-hrow td { padding: 0; border: 0; } .cal-histbox { padding: .3rem .8rem; background: var(--input); }
+.cal-hist td { border: 0; padding: .1rem .5rem; font-size: .74rem; }
+.cal-empty { margin: 0; padding: .4rem .8rem; font-size: .8rem; }
+@media (max-width: 720px) { .cal-srv, .cal-run { font-size: .7rem; } .cal-table td { padding: .2rem .3rem; } }

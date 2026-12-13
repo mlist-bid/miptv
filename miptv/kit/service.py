@@ -162,6 +162,7 @@ class KitService:
                         control=control, workers=int(self.options.get("channel_workers", 3)),
                     )
                     jt.ok = bool(result.get("ok", True)) and not result.get("cancelled")
+                    jt.channels, jt.programmes = result.get("channels"), result.get("programmes")
                     jt.note = f"каналов {result.get('channels', 0)}, передач {result.get('programmes', 0)}" + (" · остановлен" if result.get("cancelled") else "")
                 if scheduled and not result.get("cancelled"):  # ежедневный автосбор заодно ищет новые каналы на сайтах (метка NEW), в набор они не добавляются
                     for src in self.store.list_sources(pack_id):
@@ -209,6 +210,7 @@ class KitService:
                         control=control, workers=int(self.options.get("channel_workers", 3)),
                     )
                     jt.ok = bool(res.get("ok"))
+                    jt.channels, jt.programmes = res.get("channels"), res.get("programmes")
                     jt.note = f"каналов {res.get('channels', 0)}, передач {res.get('programmes', 0)}"
                 self.store.finish_run(run_id, ok=res["ok"], channels=res["channels"], programmes=res["programmes"], errors=res["errors"])
                 if rebuild:

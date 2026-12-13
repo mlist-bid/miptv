@@ -13,8 +13,10 @@ from pydantic import BaseModel, Field
 from .kit.collect import parse_schedule_days
 from .kit.store import normalize_days, normalize_schedule_times, parse_day_times, parse_schedule_times
 
-SERVERS = {"operator": "Оператор", "emperor": "Император"}      # «Император» появится позже; пока всё выполняет «Оператор»
+SERVERS = {"operator": "Оператор", "stalker": "Сталкер", "astra": "Астра", "flyus": "Флюс", "emperor": "Император"}
+# Пока подключён только «Оператор»: выбор другого сервера запоминается для будущего переноса, а работу выполняет «Оператор».
 ACTIVE_SERVERS = ("operator",)
+DAY_SHORT = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
 DAY_NAMES = {1: "Понедельник", 2: "Вторник", 3: "Среда", 4: "Четверг", 5: "Пятница", 6: "Суббота", 7: "Воскресенье"}
 
 
@@ -85,14 +87,28 @@ class Calendar:
             rows = self.s.db.all("SELECT * FROM job_runs WHERE job=? ORDER BY id DESC LIMIT ?", (job, limit))
         else:
             rows = self.s.db.all("SELECT * FROM job_runs ORDER BY id DESC LIMIT ?", (limit,))
-        return [self._run_view(r) for r in rows]
+        out = [self._run_view(r) for r in rows]
+        if job and job.split(":")[0] in ("kit", "kitsrc"):      # запуски до появления журнала — из истории самого EPG KIT
+            kind, _, ref = job.partition(":")
+            column = "source_id" if kind == "kitsrc" else "pack_id"
+            extra = "" if kind == "kitsrc" else " AND source_id IS NULL"
+            known = [o["started"] for o in out]
+            for r in self.s.kit.store.all(f"SELECT started_at,finished_at,ok,channels,programmes FROM runs WHERE {column}=?{extra} ORDER BY id DESC LIMIT ?", (int(ref), limit)):
+                if not any(abs(r["started_at"] - k) < 120 for k in known):
+                    out.append({"id": 0, "job": job, "title": "", "kind": "kit", "server": None, "scheduled": None, "started": r["started_at"], "finished": r["finished_at"],
+                                "ok": None if r["ok"] is None else bool(r["ok"]), "note": "", "channels": r["channels"], "programmes": r["programmes"],
+                                "duration": (r["finished_at"] - r["started_at"]) if r["finished_at"] else None, "cpu_avg": None, "cpu_max": None, "load1": None})
+            out.sort(key=lambda o: -o["started"])
+            out = out[:limit]
+        return out
 
     @staticmethod
     def _run_view(r):
         return {"id": r["id"], "job": r["job"], "title": r["title"], "kind": r["kind"], "server": r["server"], "scheduled": bool(r["scheduled"]),
                 "started": r["started"], "finished": r["finished"], "ok": None if r["ok"] is None else bool(r["ok"]), "note": r["note"],
                 "duration": (r["finished"] - r["started"]) if r["finished"] else None,
-                "cpu_avg": r["cpu_avg"], "cpu_max": r["cpu_max"], "load1": r["load1"]}
+                "cpu_avg": r["cpu_avg"], "cpu_max": r["cpu_max"], "load1": r["load1"],
+                "channels": r.get("channels"), "programmes": r.get("programmes")}
 
     # ---------- перечень задач ----------
     def jobs(self):
@@ -176,27 +192,76 @@ class Calendar:
         except Exception:  # noqa: BLE001 — Stalker недоступен: календарь остальных задач всё равно показываем
             pass
 
-        info = self.s.epg.info()
-        add({"key": "own", "kind": "event", "group": "Событийные", "title": "Пересборка общего EPG панели (наши каналы)", "enabled": True, "slots": [], "event": "после изменения очередей каналов",
-             "runnable": True, "fallback_last": {"at": info.get("built_at"), "started": info.get("built_at"), "finished": info.get("built_at"), "duration": None, "ok": not info.get("error"),
-                                                 "note": info.get("error") or "", "cpu_avg": None, "cpu_max": None, "load1": None, "server": None} if info.get("built_at") else None})
         return out
 
-    def week(self, jobs=None):
+    def own_epg(self):
+        info = self.s.epg.info()
+        return {"built_at": info.get("built_at"), "error": info.get("error") or ""}
+
+    def _week_runs(self, start_ts, end_ts):
+        out = {}
+        for r in self.s.db.all("SELECT * FROM job_runs WHERE started>=? AND started<?", (start_ts, end_ts)):
+            out.setdefault(r["job"], []).append({"started": r["started"], "finished": r["finished"], "ok": None if r["ok"] is None else bool(r["ok"]), "channels": r["channels"],
+                                                 "programmes": r["programmes"], "cpu_avg": r["cpu_avg"], "cpu_max": r["cpu_max"], "load1": r["load1"], "server": r["server"],
+                                                 "note": r["note"], "scheduled": bool(r["scheduled"]), "src": 0})
+        try:
+            for r in self.s.kit.store.all("SELECT pack_id,source_id,started_at,finished_at,ok,channels,programmes FROM runs WHERE started_at>=? AND started_at<?", (start_ts, end_ts)):
+                key = f"kitsrc:{r['source_id']}" if r["source_id"] else f"kit:{r['pack_id']}"
+                out.setdefault(key, []).append({"started": r["started_at"], "finished": r["finished_at"], "ok": None if r["ok"] is None else bool(r["ok"]), "channels": r["channels"],
+                                                "programmes": r["programmes"], "cpu_avg": None, "cpu_max": None, "load1": None, "server": None, "note": "", "scheduled": None, "src": 1})
+        except Exception:  # noqa: BLE001
+            pass
+        for runs in out.values():
+            runs.sort(key=lambda x: (x["started"], x["src"]))
+        return out
+
+    @staticmethod
+    def _match(runs, ts):
+        found = [r for r in runs if ts - 600 <= r["started"] < ts + 7200]
+        if not found:
+            return None
+        best = found[0]
+        if best["src"] == 1:   # у запуска из журнала EPG KIT нет нагрузки — берём её из нашего журнала, если он тоже есть
+            twin = next((r for r in found if r["src"] == 0 and abs(r["started"] - best["started"]) < 120), None)
+            if twin:
+                best = {**best, **{k: twin[k] for k in ("cpu_avg", "cpu_max", "load1", "server", "scheduled")}}
+        return best
+
+    def week_view(self, offset=0, jobs=None):
+        display = zone(self.s.config.get("EPG_TIMEZONE", "Europe/Berlin"))
+        now = datetime.now(display)
+        monday = now.date() - timedelta(days=now.isoweekday() - 1) + timedelta(weeks=max(-12, min(8, int(offset))))
+        start = datetime.combine(monday, datetime.min.time(), display).timestamp()
+        runs = self._week_runs(start - 86400, start + 8 * 86400)
         jobs = self.jobs() if jobs is None else jobs
-        days = {d: [] for d in range(1, 8)}
+        days = [{"day": d, "date": (monday + timedelta(days=d - 1)).isoformat(), "items": []} for d in range(1, 8)]
         for job in jobs:
             for slot in job["week"]:
-                days[slot["day"]].append({"time": slot["time"], "job": job["key"], "title": job["title"], "kind": job["kind"], "group": job["group"],
-                                          "server": job["server"], "last": job.get("last"), "avg_duration": job.get("avg_duration"), "running": bool(job.get("running_since"))})
-        for items in days.values():
-            items.sort(key=lambda x: (x["time"], x["title"]))
-        return days
+                hour, minute = (int(x) for x in slot["time"].split(":"))
+                at = datetime.combine(monday + timedelta(days=slot["day"] - 1), datetime.min.time(), display).replace(hour=hour, minute=minute)
+                ts = at.timestamp()
+                run = self._match(runs.get(job["key"], []), ts)
+                if run:
+                    state = "running" if run["finished"] is None else "ok" if run["ok"] else "fail"
+                else:
+                    state = "pending" if ts > now.timestamp() else "missed"
+                item = {"time": slot["time"], "job": job["key"], "title": job["title"], "group": job["group"], "kind": job["kind"], "state": state,
+                        "server": (run or {}).get("server") or job["server"], "enabled": job["enabled"]}
+                if run:
+                    item["run"] = {k: run[k] for k in ("started", "finished", "channels", "programmes", "cpu_avg", "cpu_max", "note")}
+                    item["run"]["duration"] = (run["finished"] - run["started"]) if run["finished"] else None
+                days[slot["day"] - 1]["items"].append(item)
+        for entry in days:
+            entry["items"].sort(key=lambda x: (x["time"], x["title"]))
+        return {"monday": monday.isoformat(), "offset": int(offset), "days": days, "today": now.date().isoformat()}
 
-    def snapshot(self):
+    def snapshot(self, offset=0):
         jobs = self.jobs()
-        return {"now": time(), "tz": self.s.config.get("EPG_TIMEZONE", "Europe/Berlin"), "day_names": DAY_NAMES, "servers": [{"id": k, "name": v, "active": k in ACTIVE_SERVERS} for k, v in SERVERS.items()],
-                "default_server": self.default_server(), "jobs": jobs, "week": self.week(jobs)}
+        info = {j["key"]: {k: j.get(k) for k in ("title", "group", "kind", "enabled", "tz", "server", "edit", "runnable", "event", "avg_duration", "avg_cpu", "running_since")}
+                | {"slots": [f"{DAY_SHORT[w['day'] - 1]} {w['time']}" for w in j["week"]]} for j in jobs}
+        idle = [{"job": j["key"], "title": j["title"], "group": j["group"]} for j in jobs if not j["week"]]
+        return {"now": time(), "tz": self.s.config.get("EPG_TIMEZONE", "Europe/Berlin"), "servers": [{"id": k, "name": v, "active": k in ACTIVE_SERVERS} for k, v in SERVERS.items()],
+                "default_server": self.default_server(), "jobs": info, "idle": idle, "own_epg": self.own_epg(), **self.week_view(offset, jobs)}
 
     # ---------- запуск и правка ----------
     def run(self, key):
@@ -217,17 +282,16 @@ class Calendar:
         elif kind == "stalker":
             s.stalker.epgsite.refresh_now("календарь", int(ref))
             started = True
-        elif key == "own":
-            s.epg.request(s.schedule)
-            started = True
         else:
             raise HTTPException(404, "Неизвестная задача")
         if started is False:
             raise HTTPException(409, "Эта задача уже выполняется")
         return {"started": True}
 
-    def set_schedule(self, key, days, times, auto=None):
+    def set_schedule(self, key, days, times, auto=None, server=None):
         kind, _, ref = key.partition(":")
+        if server:
+            self.set_server(key, server)
         s = self.s
         day_list = sorted({int(d) for d in days if 1 <= int(d) <= 7})
         if kind in ("kit", "kitsrc"):
@@ -285,6 +349,7 @@ class ScheduleInput(BaseModel):
     days: list[int] = Field(default_factory=list, max_length=7)
     times: str = Field(default="", max_length=200)
     auto: bool | None = None
+    server: str | None = Field(default=None, max_length=20)
 
 
 class ServerInput(BaseModel):
@@ -297,8 +362,8 @@ def calendar_router(services, require):
     cal = services.calendar
 
     @router.get("")
-    def overview():
-        return cal.snapshot()
+    def overview(week: int = 0):
+        return cal.snapshot(week)
 
     @router.get("/history")
     def history(job: str = "", limit: int = 60):
@@ -310,7 +375,7 @@ def calendar_router(services, require):
 
     @router.put("/schedule")
     def schedule(body: ScheduleInput):
-        return cal.set_schedule(body.job, body.days, body.times, body.auto)
+        return cal.set_schedule(body.job, body.days, body.times, body.auto, body.server)
 
     @router.put("/server")
     def server(body: ServerInput):

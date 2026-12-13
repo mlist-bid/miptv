@@ -5,11 +5,10 @@ def test_calendar_lists_jobs_and_syncs_schedule_with_kit(authorized, services):
     client, headers = authorized
     pack = services.kit.store.create_pack("Тест", slug="tst")
     data = client.get("/api/admin/calendar").json()
-    keys = {j["key"] for j in data["jobs"]}
-    assert f"kit:{pack['id']}" in keys and "ext:main" in keys and "scan" in keys and "own" in keys
-    assert set(data["week"]) == {str(d) for d in range(1, 8)}
-    main = next(j for j in data["jobs"] if j["key"] == "ext:main")
-    assert sorted({w["time"] for w in main["week"]}) == ["09:00", "18:00"]
+    assert f"kit:{pack['id']}" in data["jobs"] and "ext:main" in data["jobs"] and "scan" in data["jobs"]
+    assert len(data["days"]) == 7 and data["days"][0]["day"] == 1
+    mon = [i for i in data["days"][0]["items"] if i["job"] == "ext:main"]
+    assert sorted(i["time"] for i in mon) == ["09:00", "18:00"] and {i["state"] for i in mon} <= {"pending", "missed"}
 
     saved = client.put("/api/admin/calendar/schedule", headers=headers,
                        json={"job": f"kit:{pack['id']}", "days": [2, 5], "times": "10:30", "auto": True})
@@ -20,8 +19,8 @@ def test_calendar_lists_jobs_and_syncs_schedule_with_kit(authorized, services):
     per_day = client.put("/api/admin/calendar/schedule", headers=headers,
                          json={"job": f"kit:{pack['id']}", "days": [], "times": "1=9:30|3=16"})
     assert per_day.status_code == 200
-    job = next(j for j in client.get("/api/admin/calendar").json()["jobs"] if j["key"] == f"kit:{pack['id']}")
-    assert [(w["day"]) for w in job["week"]] == [1, 3]
+    snap = client.get("/api/admin/calendar").json()
+    assert [d["day"] for d in snap["days"] if any(i["job"] == f"kit:{pack['id']}" for i in d["items"])] == [1, 3]
 
     client.put("/api/admin/calendar/schedule", headers=headers, json={"job": "scan", "days": [1], "times": "5", "auto": True})
     scan = services.db.one("SELECT enabled,days,hour FROM scan_auto WHERE id=1")
@@ -44,6 +43,25 @@ def test_jobtrack_records_duration_and_failure(services):
 def test_calendar_server_choice(authorized):
     client, headers = authorized
     assert client.put("/api/admin/calendar/server", headers=headers, json={"job": "ext:main", "server": "emperor"}).status_code == 200
-    jobs = client.get("/api/admin/calendar").json()["jobs"]
-    assert next(j for j in jobs if j["key"] == "ext:main")["server"] == "emperor"
+    assert client.get("/api/admin/calendar").json()["jobs"]["ext:main"]["server"] == "emperor"
+    assert client.put("/api/admin/calendar/server", headers=headers, json={"job": "ext:main", "server": "astra"}).status_code == 200
     assert client.put("/api/admin/calendar/server", headers=headers, json={"job": "", "server": "nope"}).status_code == 422
+
+
+def test_slot_matches_the_run_of_that_weekday(authorized, services):
+    from datetime import datetime, timedelta
+    client, headers = authorized
+    pack = services.kit.store.create_pack("Слот", slug="slot")
+    now = datetime.now(services.calendar_tz if hasattr(services, "calendar_tz") else __import__("zoneinfo").ZoneInfo("Europe/Berlin"))
+    monday = now - timedelta(days=now.isoweekday() - 1)
+    slot = monday.replace(hour=3, minute=0, second=0, microsecond=0) - timedelta(days=7)    # прошлая неделя, пн 03:00
+    client.put("/api/admin/calendar/schedule", headers=headers, json={"job": f"kit:{pack['id']}", "days": [1], "times": "3", "auto": True})
+    with services.db.write() as conn:
+        conn.execute("INSERT INTO job_runs(job,title,kind,server,scheduled,started,finished,ok,channels,programmes,cpu_avg) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                     (f"kit:{pack['id']}", "Слот", "kit", "operator", 1, slot.timestamp() + 60, slot.timestamp() + 180, 1, 12, 345, 33.0))
+    data = client.get("/api/admin/calendar?week=-1").json()
+    item = next(i for i in data["days"][0]["items"] if i["job"] == f"kit:{pack['id']}")
+    assert item["state"] == "ok" and item["run"]["channels"] == 12 and round(item["run"]["duration"]) == 120
+    this_week = client.get("/api/admin/calendar?week=0").json()
+    other = next(i for i in this_week["days"][0]["items"] if i["job"] == f"kit:{pack['id']}")
+    assert other["state"] in ("pending", "missed") and "run" not in other
