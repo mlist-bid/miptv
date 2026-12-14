@@ -159,3 +159,30 @@ def test_health_sample_records_new_measures(tmp_path):
     h.sample(now=1_000_000); h.sample(now=1_000_030)
     row = db.one("SELECT disk_free,rss,fds,ssh FROM health_samples ORDER BY at DESC")
     assert row["disk_free"] is not None and row["rss"] is not None and row["fds"] is not None and row["ssh"] is not None
+
+
+def test_failure_at_the_very_end_is_not_blame_and_recheck_frees_film(tmp_path):
+    import json
+    db = make_db(tmp_path)
+    with db.write() as c:
+        c.execute("UPDATE films SET media=? WHERE id=1", (json.dumps({"duration": 45 * 60}),))
+    f = film(db, 1)
+    broken.record(db, "ch", f, "stall_skip", 44, now=1000)      # серия закончилась и переключилась
+    assert not db.all("SELECT * FROM bad_films")
+    # старая запись в красном списке (до исправления) снимается пересмотром
+    with db.write() as c:
+        c.execute("INSERT INTO bad_films(film_id,title,first_at,last_at,incidents,kind,reason,minute) VALUES(1,'Битый',1,1,1,'stall_skip','x',44)")
+    assert broken.recheck(db, now=2000) == 1 and broken.bad_ids(db) == set()
+    row = broken.listing(db)["films"][0]
+    assert row["status"] == "cleared" and row["duration_min"] == 45 and row["advice"]
+
+
+def test_many_needs_several_separate_showings_and_kinds_have_advice(tmp_path):
+    db = make_db(tmp_path)
+    f = film(db, 1)
+    for i, m in enumerate((10, 30, 50, 70, 90)):                # пять обрывов в один вечер: фильм играл с запинками
+        broken.record(db, "ch", f, "cut", m, now=1000 + i * 300)
+    assert not db.all("SELECT * FROM bad_films")
+    broken.record(db, "ch", f, "cut", 20, now=1000 + 86400)     # и ещё в другой день — теперь нестабилен
+    assert db.one("SELECT kind FROM bad_films")["kind"] == "many"
+    assert "Перекодируйте" in broken.listing(db)["films"][0]["advice"]

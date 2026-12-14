@@ -14,6 +14,10 @@ def health_router(services, require):
     def broken_list():
         return broken.listing(db)
 
+    @router.post("/broken/recheck")
+    def broken_recheck():
+        return {"freed": broken.recheck(db)}
+
     @router.post("/broken/{film_id}/clear", status_code=204)
     def broken_clear(film_id: int):
         broken.clear(db, film_id)

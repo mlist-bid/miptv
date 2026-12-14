@@ -24,7 +24,11 @@ KINDS = {
     "source": "не открывается / несовместим",
     "mux": "упал мультиплексор",
     "restart": "панель перезапущена",
+    "end": "оборвался в самом конце — досмотрен",
+    "short": "файл короче заявленного — досмотрен",
 }
+END_MINUTES = 3           # сбой в последние минуты фильма — он по сути досмотрен: бракованным файл не считаем
+SESSION_GAP = 2 * 3600    # сбои с промежутком меньше — один и тот же показ фильма (повторные попытки подряд)
 # сбои, по которым судят о самом фильме; «mux» (общий обрыв) и «source» при временной недоступности портала сюда не входят
 FILM_KINDS = ("stall", "stall_skip", "ffmpeg", "ffmpeg_skip", "cut", "mux_reject", "source")
 HARD = ("stall_skip", "ffmpeg_skip", "mux_reject")
@@ -66,8 +70,14 @@ def judge(conn, film_id, title, now):
     events = conn.execute(
         "SELECT kind,minute,at FROM incidents WHERE film_id=? AND at>? AND kind IN (%s) ORDER BY at" % ",".join("?" * len(FILM_KINDS)),
         (film_id, since, *FILM_KINDS)).fetchall()
+    total = duration_minutes(conn, film_id)
+    if total:  # сбои в последние минуты фильма (старые записи, до исправления) — не вина файла
+        events = [e for e in events if e["minute"] is None or e["minute"] < total - END_MINUTES]
     reason = verdict(events)
     if not reason:
+        if row and row["status"] == "bad":
+            conn.execute("UPDATE bad_films SET status='cleared', cleared_at=?, reason=? WHERE film_id=?",
+                         (now, "возвращён автоматически: сбои были в конце фильма или единичные, файл рабочий", film_id))
         return
     kind, minute, text = reason
     if row:
@@ -76,6 +86,38 @@ def judge(conn, film_id, title, now):
     else:
         conn.execute("INSERT INTO bad_films(film_id,title,first_at,last_at,incidents,kind,reason,minute) VALUES(?,?,?,?,?,?,?,?)",
                      (film_id, title, events[0]["at"], now, len(events), kind, text, minute))
+
+
+def duration_minutes(conn, film_id):
+    """Длительность фильма в минутах по данным проверки (None, если неизвестна)."""
+    try:
+        import json
+        row = conn.execute("SELECT media FROM films WHERE id=?", (film_id,)).fetchone()
+        minutes = float(json.loads(row["media"]).get("duration") or 0) / 60 if row and row["media"] else 0
+        return minutes or None
+    except (ValueError, TypeError, KeyError):
+        return None
+
+
+def sessions(events):
+    """Сколько отдельных показов было у фильма: сбои подряд с паузой меньше SESSION_GAP — один показ."""
+    count, last = 0, None
+    for e in events:
+        if last is None or e["at"] - last > SESSION_GAP:
+            count += 1
+        last = e["at"]
+    return count
+
+
+def recheck(db, now=None):
+    """Пересмотр красного списка по текущим правилам: фильмы, у которых сбои были лишь в конце или единичные, возвращаются в эфир."""
+    now = time() if now is None else now
+    freed = 0
+    with db.write() as conn:
+        for row in conn.execute("SELECT film_id,title FROM bad_films WHERE status='bad'").fetchall():
+            judge(conn, row["film_id"], row["title"], now)
+        freed = conn.execute("SELECT COUNT(*) AS n FROM bad_films WHERE status='cleared' AND cleared_at=?", (now,)).fetchone()["n"]
+    return freed
 
 
 def verdict(events):
@@ -98,8 +140,8 @@ def verdict(events):
         return (skipped[-1]["kind"], skipped[-1]["minute"], text)
     if sum(1 for e in events if e["kind"] == "source") >= 2:
         return ("source", None, "дважды не открылся или признан несовместимым")
-    if len(events) >= 5:
-        return ("many", None, f"{len(events)} сбоев за неделю в разных местах")
+    if len(events) >= 5 and sessions(events) >= 2:
+        return ("many", None, f"{len(events)} сбоев в разных местах за {sessions(events)} разных показа(-ов) — файл или источник нестабилен")
     return None
 
 
@@ -115,8 +157,15 @@ def listing(db):
         row["last"] = db.all("SELECT at,channel,kind,minute,code,detail FROM incidents WHERE film_id=? ORDER BY at DESC LIMIT 6", (row["film_id"],))
         for item in row["last"]:
             item["kind_title"] = KINDS.get(item["kind"], item["kind"])
-        film = db.one("SELECT missing,suitable FROM films WHERE id=?", (row["film_id"],))
+        film = db.one("SELECT missing,suitable,media FROM films WHERE id=?", (row["film_id"],))
         row["gone"] = bool(film and film["missing"])
+        row["duration_min"] = None
+        try:
+            import json
+            row["duration_min"] = round(float(json.loads(film["media"]).get("duration") or 0) / 60) or None if film and film["media"] else None
+        except (ValueError, TypeError):
+            pass
+        row["advice"] = advice(row)
     return {"films": rows, "now": now}
 
 
@@ -137,3 +186,29 @@ def mark(db, film_id, now=None):
         conn.execute("""INSERT INTO bad_films(film_id,title,first_at,last_at,incidents,kind,reason,status) VALUES(?,?,?,?,0,'manual','помечен вручную','manual')
                         ON CONFLICT(film_id) DO UPDATE SET status='manual', last_at=excluded.last_at, kind='manual', reason='помечен вручную'""",
                      (film_id, film["title"], now, now))
+
+
+def advice(row):
+    """Что делать с фильмом из красного списка — по виду сбоя и по тому, что написал ffmpeg."""
+    kind, last = row.get("kind"), row.get("last") or []
+    text = " ".join((i.get("detail") or "") for i in last).lower()
+    codes = {i.get("code") for i in last}
+    if row.get("gone"):
+        return "Фильма уже нет на «Сталкере» — его можно просто удалить из каналов, эфир он не ломает."
+    if "404" in text or "not found" in text:
+        return "Файл удалён или переименован на хранилище: пересканируйте каталог (Кинозалы → Сканировать), ссылка обновится или фильм уберётся сам."
+    if kind == "mux_reject":
+        return "Эфир не принимает дорожки файла: перекодируйте фильм в H.264 + AAC (стерео) и замените файл на «Сталкере»."
+    if kind == "source":
+        return "Фильм не открывается через портал: проверьте его на «Сталкере» (карточка и воспроизведение); при отсутствии ссылки — пересканируйте каталог."
+    if kind == "place":
+        where = f"на {row['minute']}-й минуте" if row.get("minute") else "в начале"
+        if row.get("minute") is not None and row["minute"] <= 3:
+            return "Фильм не стартует за отведённые 3 минуты (медленное хранилище или тяжёлый файл): нажмите «Вернуть в эфир» — запуск теперь ждёт дольше; если снова не поможет — перекодируйте в H.264 + AAC с меньшим битрейтом."
+        return f"Файл бьётся {where}: участок повреждён. Перекодируйте фильм (ffmpeg -i файл -c:v libx264 -c:a aac) и замените на «Сталкере»; временно можно оставить в красном списке."
+    if kind == "many":
+        extra = " Код 183 в журнале — битый кусок звука: перекодируйте звуковую дорожку в AAC." if 183 in codes else ""
+        return "Фильм обрывается в разных местах в разные дни: либо нестабилен источник/хранилище, либо файл. Перекодируйте и замените файл; если сбои у многих фильмов сразу — смотрите раздел «Связь и нагрузка»." + extra
+    if kind in ("stall_skip", "ffmpeg_skip"):
+        return "Поток встал или ffmpeg вышел с ошибкой после повторных попыток: перекодируйте фильм (H.264 + AAC) или замените файл. Если это одиночный случай — «Вернуть в эфир»."
+    return "Нажмите «Вернуть в эфир», чтобы проверить заново; если снова упадёт — перекодируйте или замените файл."

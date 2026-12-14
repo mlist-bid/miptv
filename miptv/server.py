@@ -272,6 +272,12 @@ def create_app(root="/opt/miptv", services=None):
                 broken.record(s.db, "—", {}, "restart", detail="версия %s, %s" % (__version__, note))
             except Exception:
                 LOG.warning("Не удалось записать перезапуск панели")
+            try:  # правила «битых» смягчены: фильмы, упавшие лишь в самом конце или единично, возвращаются в эфир сами
+                freed = broken.recheck(s.db)
+                if freed:
+                    LOG.info("Красный список пересмотрен: возвращено в эфир %d фильмов", freed)
+            except Exception:
+                LOG.warning("Не удалось пересмотреть красный список")
             s.engine.restore()
             thread.start()
             reminders.start()

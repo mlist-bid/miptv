@@ -16,7 +16,8 @@ export async function brokenView() {
     const cleared = f.status === 'cleared';
     const why = el('div', {className: 'stack'},
       el('strong', {className: cleared ? 'muted' : 'bad'}, f.reason),
-      f.minute != null ? el('span', {className: 'muted'}, 'место сбоя: ' + f.minute + '-я минута') : '',
+      f.minute != null ? el('span', {className: 'muted'}, 'место сбоя: ' + f.minute + '-я минута' + (f.duration_min ? ' из ' + f.duration_min : '')) : '',
+      f.advice ? el('span', {className: 'cal-tip'}, '💡 Что делать: ' + f.advice) : '',
       f.gone ? el('span', {className: 'muted'}, 'фильм уже убран из каталога «Сталкера»') : '',
       el('details', {}, el('summary', {}, 'Последние сбои (' + f.last.length + ')'),
         el('ul', {}, f.last.map(i => el('li', {}, stamp(i.at) + ' · ' + i.channel + ' · ' + i.kind_title
@@ -34,10 +35,10 @@ export async function brokenView() {
     return row;
   });
   return {node: el('div', {className: 'stack'},
-    heading('Журнал', action('Обновить', () => location.reload())),
+    heading('Журнал', action('Пересмотреть список', async () => { const r = await api('/broken/recheck', 'POST'); tell('Возвращено в эфир: ' + r.freed); location.reload(); }), action('Обновить', () => location.reload())),
     auditTabs('audit/broken'),
     el('p', {className: 'muted'}, 'Сюда фильм попадает сам, когда он повторно падает на одном и том же месте, не принимается в эфир, '
-      + 'зависает и пропускается или не открывается. Такие фильмы не ставятся в новые расписания и убираются из очереди: канал больше не '
+      + 'зависает и пропускается или не открывается. Сбои в последние минуты фильма (серия закончилась и переключилась) фильм виноватым не делают — это нормальный конец. Разовые сбои тоже: нужны сбои в разных показах. Такие фильмы не ставятся в новые расписания и убираются из очереди: канал больше не '
       + 'теряет по 6 минут на заведомо битый файл, а программа (EPG) не уезжает от эфира. «Вернуть в эфир» — если файл починили или '
       + 'заменили; когда он снова упадёт, фильм вернётся в список. Список — по неделе сбоев; весь журнал сбоев хранится 180 дней.'),
     card(el('p', {}, 'В красном списке сейчас: ', el('strong', {className: active.length ? 'bad' : 'ok'}, String(active.length))),

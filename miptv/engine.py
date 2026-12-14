@@ -21,6 +21,8 @@ PORTAL_RETRY_SECONDS = 60  # портал недоступен — пробуе�
 # моргал 3,5 часа, и фильмы выбрасывались после трёх попыток — программа уезжала от эфира); между попытками пауза
 RETRIES = 8
 RETRY_PAUSE = 15
+START_STALL_SECONDS = 180  # до первого сегмента: большие файлы на хранилище открываются медленно, это не зависание
+END_ZONE = 150  # секунд до конца фильма: обрыв/зависание здесь — фильм досмотрен, а не «битый» (110 фильмов попало в список зря)
 STALL_SECONDS = 60  # поток не двигается (плейлист HLS не обновляется) — фильм считается зависшим
 RETRY_DELAYS = (3, 10, 30)
 
@@ -270,6 +272,7 @@ class Channel:
         process, current, future, pending, prepared = None, None, None, None, None
         offset, misses = 0.0, 0
         crashes = {}
+        cut_at = {}
         mux_died = False
         segment_seen = False
         survived = None
@@ -378,7 +381,7 @@ class Channel:
                         moved = max(began_wall, (output / "index.m3u8").stat().st_mtime)
                     except OSError:
                         moved = began_wall
-                    if time() - moved > STALL_SECONDS:
+                    if time() - moved > (STALL_SECONDS if segment_seen else START_STALL_SECONDS):
                         stalled = True
                         end_process(process)
                         break
@@ -423,6 +426,13 @@ class Channel:
                     else:
                         self.schedule.rewind(self.id, current)
                     offset += elapsed + 0.15
+                elif (stalled or code not in (0, None)) and elapsed >= 30 and info.duration and skip + elapsed >= info.duration - END_ZONE:
+                    # поток замер или ffmpeg споткнулся в самом конце: фильм по сути досмотрен — не «пропуск» и не повод считать файл битым
+                    self.log(f"«{film['title']}» оборвался в конце ({(skip + elapsed) // 60:.0f} мин из {info.duration // 60:.0f}) — считаю досмотренным")
+                    self.incident(film, "end", (skip + elapsed) // 60, code, f"из {info.duration // 60:.0f} мин" + self.errors_text())
+                    self.schedule.finish(self.id, current, "played")
+                    misses = 0
+                    offset += max(remaining, elapsed) + 0.15
                 elif stalled and elapsed >= 30 and skip + elapsed < info.duration - 90 and crashes.get(film["id"], 0) < RETRIES:
                     # поток завис посреди фильма (сеть/источник моргнули): один раз продолжаем с этого же места, а не выбрасываем фильм
                     crashes[film["id"]] = crashes.get(film["id"], 0) + 1
@@ -436,12 +446,21 @@ class Channel:
                     self.discard(None, film, f"поток завис: плейлист не обновлялся {STALL_SECONDS} с" + self.errors_text())
                     misses += 1
                     offset += min(info.duration, elapsed) + 0.15
+                elif (code == 0 and skip + elapsed < info.duration - 120 and info.duration - (skip + elapsed) <= 600
+                      and skip + elapsed - cut_at.get(film["id"], -999) < 90):
+                    # поток заново кончается там же, где и в прошлый раз: файл просто короче заявленной длительности — досматриваем
+                    self.log(f"«{film['title']}»: файл кончается на {(skip + elapsed) // 60:.0f}-й минуте (заявлено {info.duration // 60:.0f}) — считаю досмотренным")
+                    self.incident(film, "short", (skip + elapsed) // 60, 0, f"из {info.duration // 60:.0f} мин")
+                    self.schedule.finish(self.id, current, "played")
+                    misses = 0
+                    offset += max(remaining, elapsed) + 0.15
                 elif code == 0 and skip + elapsed < info.duration - 120 and crashes.get(film["id"], 0) < RETRIES:
                     # ffmpeg вышел «успешно», но фильм не досмотрен (его поток оборвался при обновлении или перезапуске панели
                     # раньше сигнала остановки): это не конец фильма — продолжаем с этого места, иначе фильм считается показанным,
                     # а программа (EPG) уезжает от эфира (30.11 «Американский пирог 3»: «сыгран» за 12 минут из 103)
                     crashes[film["id"]] = crashes.get(film["id"], 0) + 1
                     self.log(f"Поток «{film['title']}» закончился на {(skip + elapsed) // 60:.0f}-й минуте из {info.duration // 60:.0f} — продолжаю с этого места")
+                    cut_at[film["id"]] = skip + elapsed
                     self.incident(film, "cut", (skip + elapsed) // 60, 0, f"из {info.duration // 60:.0f} мин")
                     self.schedule.suspend(self.id, current)
                     offset += elapsed + 0.15
