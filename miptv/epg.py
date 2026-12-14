@@ -64,6 +64,7 @@ class EpgSnapshot:
         self.built_at, self.error = None, None
         self.pending, self.lock = None, Lock()
         self.last_done = 0.0
+        self.on_built = None     # подменяется: EPG пересобран — сообщить Stalker
 
     def request(self, schedule=None, delay=3.0):
         """Пересборка по событию (изменился канал, расписание, сбой): подряд идущие события сливаются в одну пересборку."""
@@ -110,6 +111,11 @@ class EpgSnapshot:
                 old.unlink(missing_ok=True)
         self.built_at, self.error = now, None
         self.last_done = time()
+        if self.on_built:
+            try:
+                self.on_built()
+            except Exception:  # noqa: BLE001 — Stalker не должен мешать сборке EPG
+                pass
         return now
 
     def read(self, name, compressed):

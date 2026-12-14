@@ -21,7 +21,6 @@ PORTAL_RETRY_SECONDS = 60  # портал недоступен — пробуе�
 # моргал 3,5 часа, и фильмы выбрасывались после трёх попыток — программа уезжала от эфира); между попытками пауза
 RETRIES = 8
 RETRY_PAUSE = 15
-START_STALL_SECONDS = 180  # до первого сегмента: большие файлы на хранилище открываются медленно, это не зависание
 END_ZONE = 150  # секунд до конца фильма: обрыв/зависание здесь — фильм досмотрен, а не «битый» (110 фильмов попало в список зря)
 STALL_SECONDS = 60  # поток не двигается (плейлист HLS не обновляется) — фильм считается зависшим
 RETRY_DELAYS = (3, 10, 30)
@@ -381,7 +380,7 @@ class Channel:
                         moved = max(began_wall, (output / "index.m3u8").stat().st_mtime)
                     except OSError:
                         moved = began_wall
-                    if time() - moved > (STALL_SECONDS if segment_seen else START_STALL_SECONDS):
+                    if time() - moved > STALL_SECONDS:
                         stalled = True
                         end_process(process)
                         break
@@ -433,6 +432,12 @@ class Channel:
                     self.schedule.finish(self.id, current, "played")
                     misses = 0
                     offset += max(remaining, elapsed) + 0.15
+                elif stalled and elapsed < STALL_SECONDS + 20:
+                    # за минуту не появилось ни одного сегмента: файл слишком тяжёлый/медленный на хранилище — не ждём, идём дальше
+                    self.incident(film, "slow_start", 0, detail=f"не стартовал за {STALL_SECONDS} с" + self.errors_text())
+                    self.discard(None, film, f"не стартовал за {STALL_SECONDS} с (большой или медленный файл — рекомендовано сжать/перекодировать)" + self.errors_text())
+                    misses += 1
+                    offset += min(info.duration, elapsed) + 0.15
                 elif stalled and elapsed >= 30 and skip + elapsed < info.duration - 90 and crashes.get(film["id"], 0) < RETRIES:
                     # поток завис посреди фильма (сеть/источник моргнули): один раз продолжаем с этого же места, а не выбрасываем фильм
                     crashes[film["id"]] = crashes.get(film["id"], 0) + 1

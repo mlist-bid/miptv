@@ -164,10 +164,10 @@ def test_stalled_stream_skips_film(services, channel, films, monkeypatch):
     runner.thread.start()
     try:
         for _ in range(100):
-            if any("завис" in r["message"] for r in services.db.all("SELECT message FROM channel_log")):
+            if any(("завис" in r["message"] or "не стартовал" in r["message"]) for r in services.db.all("SELECT message FROM channel_log")):
                 break
             sleep(0.1)
-        assert any("завис" in r["message"] for r in services.db.all("SELECT message FROM channel_log"))
+        assert any(("завис" in r["message"] or "не стартовал" in r["message"]) for r in services.db.all("SELECT message FROM channel_log"))
     finally:
         runner.stop.set()
         runner.thread.join(8)

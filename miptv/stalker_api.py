@@ -304,6 +304,18 @@ def stalker_router(service, require):
     def epg():
         return service.epg()
 
+    @router.get("/epgdups")
+    def epg_dups():
+        data = service.sync.scan()
+        data.pop("stale", None)
+        data["channels"] = data["channels"][:40]
+        return data
+
+    @router.post("/epgdups/clean")
+    def epg_dups_clean(session=Depends(require)):
+        service.epgsite.need_write()
+        return service.sync.clean(admin(session))
+
     @router.get("/epgsite/used")
     def epgsite_used():
         return {"slugs": service.epgsite.used_slugs()}

@@ -232,6 +232,18 @@ export function epgSiteView() {
     document.body.append(box); box.addEventListener('close', () => box.remove()); box.showModal();
   }
 
+  function dupsCard() {
+    const box = el('div', {className: 'bar', title: 'Строки программы в базе Stalker, которых уже нет в EPG панели (фильм сдвинулся — на канале одна передача два-три раза)'}, el('span', {className: 'muted'}, 'Дубли программы в Stalker: проверяю…'));
+    const show = (d, done) => {
+      const bad = d.ok && d.extra > 0;
+      box.replaceChildren(el('span', {className: bad ? 'bad' : 'muted'}, !d.ok ? '⚠ ' + (d.why || 'нет данных') : done ? `Удалено лишних строк: ${num(done)} (копия сохранена)` : bad ? `Лишних строк программы в Stalker: ${num(d.extra)}, каналов: ${num(d.channels.length)} (например ${d.channels[0].channel}: ${d.channels[0].sample.join(', ')})` : 'Дублей программы в Stalker нет ✓'),
+        bad ? el('button', {type: 'button', className: 'blue', onclick: async () => { try { const r = await api('/stalker/epgdups/clean', 'POST'); show(r, r.deleted); } catch (e) { tell(e.message, true); } }}, 'Убрать дубли') : '',
+        el('button', {type: 'button', onclick: async () => { try { show(await api('/stalker/epgdups')); } catch (e) { tell(e.message, true); } }}, 'Проверить снова'));
+    };
+    api('/stalker/epgdups').then(d => show(d)).catch(e => box.replaceChildren(el('span', {className: 'muted'}, 'Дубли: ' + e.message)));
+    return box;
+  }
+
   function paint() {
     if (!st.data) return;
     const d = st.data;
@@ -251,7 +263,7 @@ export function epgSiteView() {
     lower = el('div', {className: 'es-lower'});
     root.replaceChildren(el('div', {className: 'es-hero'}, el('h1', {}, 'Сайт ЭПГ портала'), el('p', {className: 'muted'}, 'Все источники телепрограммы Stalker. Нажмите на заголовок колонки — сортировка, на источник — его каналы; меняется только ID ЭПГ.')),
       chips(), el('div', {className: 'es-src stack'}, el('div', {className: 'es-tools'}, q, action('⟳ Обновить список', async () => { await load(true); tell('Список перечитан из Stalker'); }),
-        el('button', {type: 'button', className: 'primary', onclick: addSource}, '+ Добавить источник'), sw), autoBar, sourcesTable()), lower);
+        el('button', {type: 'button', className: 'primary', onclick: addSource}, '+ Добавить источник'), sw), autoBar, dupsCard(), sourcesTable()), lower);
     void keep;
     if (st.open) drawLower();
   }

@@ -37,6 +37,7 @@ from .config import SLUG, Config, SETTINGS
 from .db import Database
 from .engine import Supervisor
 from .epg import EpgSnapshot, last_weekly_slot
+from .stalker_epgsync import EpgSync
 from .live import live_routes
 from .media import Media
 from .mlist import Playlists
@@ -95,6 +96,8 @@ class Services:
         self.stalker.epgsite.kit = self.kit
         self.stalker.edit = StalkerEdit(self.stalker)
         self.stalker.backup = StalkerBackup(self.stalker)
+        self.stalker.sync = EpgSync(self)
+        self.epg.on_built = self.stalker.sync.request
         self.stalker.backup.enable()      # любая запись в базу портала сначала снимает резервную копию
         self.presence = Presence()
         self.linking = Linking(self.db, cfg, self.subscribers, self.stalker, self.playlists)
