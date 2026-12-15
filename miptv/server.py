@@ -37,6 +37,7 @@ from .config import SLUG, Config, SETTINGS
 from .db import Database
 from .engine import Supervisor
 from .epg import EpgSnapshot, last_weekly_slot
+from .stalker_epgall import StalkerEpgAll
 from .stalker_epgsync import EpgSync
 from .live import live_routes
 from .media import Media
@@ -97,6 +98,7 @@ class Services:
         self.stalker.edit = StalkerEdit(self.stalker)
         self.stalker.backup = StalkerBackup(self.stalker)
         self.stalker.sync = EpgSync(self)
+        self.stalker.epgall = StalkerEpgAll(self)
         self.epg.on_built = self.stalker.sync.request
         self.stalker.backup.enable()      # любая запись в базу портала сначала снимает резервную копию
         self.presence = Presence()
@@ -107,6 +109,8 @@ class Services:
         out = [{"id": "own", "name": "Наши телеканалы (общий EPG панели)", "path": self.epg.path("all", True)}]
         for key, name, (group, file) in EPGX_FIXED:
             out.append({"id": key, "name": name, "path": self.extepg.path(group, file)})
+        if self.stalker.epgall.path.is_file():
+            out.append({"id": "stalker-all", "name": "EPG сталкер портала отдельно (все каналы, что уходят в Stalker)", "path": self.stalker.epgall.path})
         try:
             for file in sorted(self.kit.out_dir.glob("*.xml.gz")):
                 slug = file.name[:-7]
@@ -208,6 +212,14 @@ def create_app(root="/opt/miptv", services=None):
                 except Exception as exc:
                     LOG.error("Сбой расписания источников ЭПГ портала (%s)", type(exc).__name__)
 
+        def stalker_all_tick():
+            # раз в минуту: источники Stalker обновились или добавились каналы — пересобрать единый файл «EPG сталкер портала отдельно»
+            while not finished.wait(60):
+                try:
+                    s.stalker.epgall.tick()
+                except Exception as exc:
+                    LOG.error("Сбой сборки единого EPG Stalker (%s)", type(exc).__name__)
+
         def epgx_tick():
             # раз в минуту: у включённого источника появился новый файл — нарезать для плеера (/epgx), с низким приоритетом
             while not finished.wait(60):
@@ -289,6 +301,7 @@ def create_app(root="/opt/miptv", services=None):
             Thread(target=kit_tick, daemon=True, name="kit-tick").start()
             Thread(target=epgx_tick, daemon=True, name="epgx-tick").start()
             Thread(target=epgsite_tick, daemon=True, name="epgsite-tick").start()
+            Thread(target=stalker_all_tick, daemon=True, name="stalker-all-tick").start()
             Thread(target=health_samples, daemon=True, name="health-samples").start()
             Thread(target=fleet_samples, daemon=True, name="fleet-samples").start()
             sampler.start()

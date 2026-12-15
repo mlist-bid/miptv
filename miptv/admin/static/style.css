@@ -715,3 +715,8 @@ td.bad { color: #f87171; font-weight: 700; }
 .cal-table th { text-align: left; font-size: .7rem; color: var(--muted); padding: .2rem .5rem; }
 
 .cal-tip { color: #fbbf24; font-size: .72rem; white-space: normal; max-width: 46rem; }
+.es-all { display: grid; gap: .45rem; padding: .7rem .9rem; border: 1px solid var(--line); border-radius: 14px; background: linear-gradient(135deg, #3b82f614, #8b5cf614); font-size: .86rem; }
+.es-all-head { display: flex; flex-wrap: wrap; gap: .3rem .8rem; align-items: baseline; }
+.es-all-src { font-size: .78rem; line-height: 1.4; }
+.es-all .bar { display: flex; flex-wrap: wrap; gap: .4rem; }
+.es-all .bar a, .es-all .bar button { padding: .3rem .75rem; border-radius: 999px; font-size: .8rem; text-decoration: none; }

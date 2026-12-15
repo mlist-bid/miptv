@@ -3,6 +3,7 @@ from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 
@@ -315,6 +316,21 @@ def stalker_router(service, require):
     def epg_dups_clean(session=Depends(require)):
         service.epgsite.need_write()
         return service.sync.clean(admin(session))
+
+    @router.get("/epgall")
+    def epgall():
+        return service.epgall.status()
+
+    @router.post("/epgall/rebuild")
+    def epgall_rebuild(session=Depends(require)):
+        service.epgall.build_async(force=True)
+        return service.epgall.status() | {"running": True}
+
+    @router.get("/epgall/file")
+    def epgall_file():
+        if not service.epgall.path.is_file():
+            raise HTTPException(404, "Файл ещё не собран")
+        return FileResponse(service.epgall.path, media_type="application/gzip", filename="stalker-all.xml.gz")
 
     @router.get("/epgsite/used")
     def epgsite_used():

@@ -232,6 +232,31 @@ export function epgSiteView() {
     document.body.append(box); box.addEventListener('close', () => box.remove()); box.showModal();
   }
 
+  // единый файл «EPG сталкер портала отдельно»: все каналы, что уходят в Stalker, в одном xml.gz (его же берёт EPG-центр)
+  function allCard() {
+    const box = el('div', {className: 'es-all'});
+    const fmt = t => t ? new Date(t * 1000).toLocaleString('ru-RU', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}) : '—';
+    const show = d => {
+      const line = d.error ? el('span', {className: 'bad'}, '⚠ ' + d.error)
+        : d.running ? el('span', {className: 'muted'}, '⏳ Собирается…')
+          : !d.exists ? el('span', {className: 'muted'}, 'Файл ещё не собран — нажмите «Собрать сейчас».')
+            : el('span', {}, `Собран ${fmt(d.built_at)} · каналов ${num(d.channels)} · передач ${num(d.programmes)} · ${(d.size / 1048576).toFixed(1)} МБ`);
+      const rows = (d.sources || []).map(x => `${x.title}: ${num(x.channels)} кан.`).join(' · ');
+      box.replaceChildren(el('div', {className: 'es-all-head'}, el('strong', {}, 'EPG сталкер портала отдельно'),
+        el('span', {className: 'muted'}, 'один xml.gz со всеми каналами Stalker; пересобирается сам, когда обновились источники или добавились каналы')),
+        line, rows ? el('div', {className: 'muted es-all-src'}, rows) : '',
+        el('div', {className: 'bar'},
+          el('a', {className: 'button blue', href: '/epgx/view/stalker-all/', target: '_blank', rel: 'noopener'}, 'Открыть в EPG-центре'),
+          d.exists ? el('a', {className: 'button', href: '/api/admin/stalker/epgall/file'}, 'Скачать xml.gz') : '',
+          d.exists ? el('button', {type: 'button', onclick: () => copy(location.origin + '/epgx/' + d.id + '.xml.gz')}, 'Копировать адрес') : '',
+          el('button', {type: 'button', className: 'primary', disabled: !!d.running, onclick: async () => {
+            try { show(await api('/stalker/epgall/rebuild', 'POST')); setTimeout(() => api('/stalker/epgall').then(show), 8000); } catch (e) { tell(e.message, true); }
+          }}, '⟳ Собрать сейчас')));
+    };
+    api('/stalker/epgall').then(show).catch(e => box.replaceChildren(el('span', {className: 'muted'}, 'EPG Stalker отдельно: ' + e.message)));
+    return box;
+  }
+
   function dupsCard() {
     const box = el('div', {className: 'bar', title: 'Строки программы в базе Stalker, которых уже нет в EPG панели (фильм сдвинулся — на канале одна передача два-три раза)'}, el('span', {className: 'muted'}, 'Дубли программы в Stalker: проверяю…'));
     const show = (d, done) => {
@@ -263,7 +288,7 @@ export function epgSiteView() {
     lower = el('div', {className: 'es-lower'});
     root.replaceChildren(el('div', {className: 'es-hero'}, el('h1', {}, 'Сайт ЭПГ портала'), el('p', {className: 'muted'}, 'Все источники телепрограммы Stalker. Нажмите на заголовок колонки — сортировка, на источник — его каналы; меняется только ID ЭПГ.')),
       chips(), el('div', {className: 'es-src stack'}, el('div', {className: 'es-tools'}, q, action('⟳ Обновить список', async () => { await load(true); tell('Список перечитан из Stalker'); }),
-        el('button', {type: 'button', className: 'primary', onclick: addSource}, '+ Добавить источник'), sw), autoBar, dupsCard(), sourcesTable()), lower);
+        el('button', {type: 'button', className: 'primary', onclick: addSource}, '+ Добавить источник'), sw), allCard(), autoBar, dupsCard(), sourcesTable()), lower);
     void keep;
     if (st.open) drawLower();
   }

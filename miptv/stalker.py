@@ -999,13 +999,20 @@ class Stalker:
     def epg(self):
         def build():
             sources = self.db.all("SELECT id, uri, updated, id_prefix, status, lang_code, etag FROM epg_setting ORDER BY updated DESC")
-            used = {r["p"]: r["n"] for r in self.db.all(
-                "SELECT SUBSTRING_INDEX(xmltv_id, '_', 1) p, COUNT(*) n FROM itv WHERE xmltv_id<>'' GROUP BY p")}
+            # каналы считаем по настоящему префиксу источника (VseTV_4_, VseTV_Wild_ — разные), а не по слову до первого «_»;
+            # канал относится к самому длинному подходящему префиксу
+            prefixes = sorted({(s["id_prefix"] or "") for s in sources if s["id_prefix"]}, key=len, reverse=True)
+            used = {p: 0 for p in prefixes}
+            for r in self.db.all("SELECT xmltv_id FROM itv WHERE xmltv_id<>''"):
+                xid = r["xmltv_id"] or ""
+                for p in prefixes:
+                    if xid.startswith(p):
+                        used[p] += 1
+                        break
             for s in sources:
                 s["disabled"] = (s["uri"] or "").startswith("-") or bool(s["status"])
                 s["uri"] = (s["uri"] or "").lstrip("-")
-                prefix = (s["id_prefix"] or "").rstrip("_")
-                s["channels"] = int(used.get(prefix, 0)) if prefix else 0
+                s["channels"] = used.get(s["id_prefix"] or "", 0)
                 s.pop("etag", None)
             coverage = self.db.one("SELECT COUNT(*) total, SUM(status=1) enabled, SUM(xmltv_id<>'') with_id FROM itv")
             covered = self.db.value("SELECT COUNT(DISTINCT ch_id) FROM epg WHERE time BETWEEN NOW() AND NOW() + INTERVAL 1 DAY")

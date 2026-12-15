@@ -81,7 +81,7 @@ async function mlistView() {
   const state = !data.ok ? statusLine('late', '✗ Файл не отвечает: ' + data.error)
     : data.modified ? statusLine('done', '✓ Файл перезаписан ' + stamp(data.modified) + ' (' + ago(data.modified) + ')')
       : statusLine('wait', 'Сервер не сообщает, когда файл перезаписан');
-  const node = el('div', {className: 'stack'}, heading('Файл mlist_epg.xml.gz', action('Проверить ещё раз', () => location.reload(), true)),
+  const node = el('div', {className: 'stack'}, heading('mlist EPG', action('Проверить ещё раз', () => location.reload(), true)),
     muted('Этот файл собирается на сервере «Сталкер». Панель только запрашивает его заголовки (HEAD) — ничего не скачивает и ничего не меняет на Stalker.'),
     state,
     card(el('h2', {}, 'Данные файла'), table(['Показатель', 'Значение'], [
