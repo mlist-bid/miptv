@@ -240,15 +240,15 @@ export function epgSiteView() {
       const line = d.error ? el('span', {className: 'bad'}, '⚠ ' + d.error)
         : d.running ? el('span', {className: 'muted'}, '⏳ Собирается…')
           : !d.exists ? el('span', {className: 'muted'}, 'Файл ещё не собран — нажмите «Собрать сейчас».')
-            : el('span', {}, `Собран ${fmt(d.built_at)} · каналов ${num(d.channels)} · передач ${num(d.programmes)} · ${(d.size / 1048576).toFixed(1)} МБ`);
-      const rows = (d.sources || []).map(x => `${x.title}: ${num(x.channels)} кан.`).join(' · ');
+            : el('span', {}, `Собран ${fmt(d.built_at)} · каналов ${num(d.channels)} · передач ${num(d.programmes)} · ${(d.size / 1048576).toFixed(1)} МБ · адрес: /epgx/file/stalker-all.xml.gz`);
+      const rows = d.exists && d.with_programme != null ? `Каналов с программой на портале: ${num(d.with_programme)} из ${num(d.channels)} · окно: ${d.window}` : '';
       box.replaceChildren(el('div', {className: 'es-all-head'}, el('strong', {}, 'EPG сталкер портала отдельно'),
-        el('span', {className: 'muted'}, 'один xml.gz со всеми каналами Stalker; пересобирается сам, когда обновились источники или добавились каналы')),
+        el('span', {className: 'muted'}, 'всё, что сейчас лежит в Stalker: каналы с ID как в портале (с префиксами) и их программа из базы портала; пересобирается раз в час')),
         line, rows ? el('div', {className: 'muted es-all-src'}, rows) : '',
         el('div', {className: 'bar'},
           el('a', {className: 'button blue', href: '/epgx/view/stalker-all/', target: '_blank', rel: 'noopener'}, 'Открыть в EPG-центре'),
           d.exists ? el('a', {className: 'button', href: '/api/admin/stalker/epgall/file'}, 'Скачать xml.gz') : '',
-          d.exists ? el('button', {type: 'button', onclick: () => copy(location.origin + '/epgx/' + d.id + '.xml.gz')}, 'Копировать адрес') : '',
+          d.exists ? el('button', {type: 'button', onclick: () => copy(location.origin + '/epgx/file/stalker-all.xml.gz')}, 'Копировать адрес') : '',
           el('button', {type: 'button', className: 'primary', disabled: !!d.running, onclick: async () => {
             try { show(await api('/stalker/epgall/rebuild', 'POST')); setTimeout(() => api('/stalker/epgall').then(show), 8000); } catch (e) { tell(e.message, true); }
           }}, '⟳ Собрать сейчас')));

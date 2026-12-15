@@ -147,6 +147,17 @@ def public_routes(services):
         modified = max([r["updated"] for r in rows], default=0)
         return send_packed(request, gzip.compress(raw, 6, mtime=0), etag, modified)
 
+    @router.api_route("/epgx/file/{name}", methods=["GET", "HEAD"])
+    def whole_file(name: str):
+        """Целые xml.gz: общий EPG Stalker и mlist EPG (приставка может взять готовый файл целиком)."""
+        ext = services.extepg
+        files = {"stalker-all.xml.gz": services.stalker.epgall.path,
+                 "mlist.xml.gz": (lambda m: m if m.is_file() else ext.mlist_path())(ext.mlist_path().with_name("mlist_all.xml.gz"))}
+        path = files.get(name)
+        if path is None or not path.is_file():
+            raise HTTPException(404, "Файла нет")
+        return FileResponse(path, media_type="application/gzip", filename=name)
+
     @router.api_route("/epgx/{source}/channels.json", methods=["GET", "HEAD"])
     def channels(source: str, request: Request):
         return serve_file(request, epgx.public_path(source, "channels.json.gz"))

@@ -445,3 +445,8 @@
 - `stalker.epg()` больше не считает покрытие по таблице epg (миллионы строк): вынесено в `epg_missing()` (`GET /stalker/epg/missing`, кэш 10 мин), список без программы — кнопка с отдельным окном (stalker.js).
 - mlist EPG: `extepg.fetch_mlist/tick_mlist/mlist_path` (копия miptv.in.ua/xmlt/mlist_epg.xml.gz, раз в час по заголовкам), источник `mlist` в EPG-центре (server.epgx_sources, автовключение в epgx_tick), страница #epg/mlist переделана.
 - Выяснено: mlist_epg.xml.gz на Stalker — статичный файл root, формат «КИТ Интернет телепрограмма», записан вручную 13.12 21:41, программа 7–14.12; ни cron, ни systemd его не обновляют.
+
+## 2026-12-15 — v1.174.8
+- stalker_epgall.py переписан: каналы из itv (status=1, xmltv_id<>''), программы из epg Stalker (окно -3 ч…+3 сут, кусками по 4 ч, MAX_EXECUTION_TIME 120 с, смещение часового пояса через TIMESTAMPDIFF), раз в час. Баг прошлой версии: источники http://*/epg.xml принимались за локальный файл панели (префиксы Fresh_/light_/astra_).
+- mlist_merge.py: копия mlist_epg.xml.gz + собственные каналы панели → mlist_all.xml.gz для EPG-центра. Публичные целые файлы /epgx/file/{stalker-all,mlist}.xml.gz.
+- epg.js epgxView: без kit-источников, пагинация 12, компактный стиль, блок адресов.

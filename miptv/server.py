@@ -37,6 +37,7 @@ from .config import SLUG, Config, SETTINGS
 from .db import Database
 from .engine import Supervisor
 from .epg import EpgSnapshot, last_weekly_slot
+from . import mlist_merge
 from .stalker_epgall import StalkerEpgAll
 from .stalker_epgsync import EpgSync
 from .live import live_routes
@@ -112,7 +113,7 @@ class Services:
         if self.stalker.epgall.path.is_file():
             out.append({"id": "stalker-all", "name": "EPG сталкер портала отдельно (все каналы, что уходят в Stalker)", "path": self.stalker.epgall.path})
         if self.extepg.mlist_path().is_file():
-            out.append({"id": "mlist", "name": "mlist EPG (файл mlist_epg.xml.gz на сервере Stalker)", "path": self.extepg.mlist_path()})
+            out.append({"id": "mlist", "name": "mlist EPG (файл mlist_epg.xml.gz на сервере Stalker)", "path": (lambda m: m if m.is_file() else self.extepg.mlist_path())(self.extepg.mlist_path().with_name("mlist_all.xml.gz"))})
         try:
             for file in sorted(self.kit.out_dir.glob("*.xml.gz")):
                 slug = file.name[:-7]
@@ -219,6 +220,7 @@ def create_app(root="/opt/miptv", services=None):
             while not finished.wait(60):
                 try:
                     s.stalker.epgall.tick()
+                    mlist_merge.tick(s)
                 except Exception as exc:
                     LOG.error("Сбой сборки единого EPG Stalker (%s)", type(exc).__name__)
 

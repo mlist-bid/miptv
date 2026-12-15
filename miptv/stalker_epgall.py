@@ -1,24 +1,31 @@
-"""«EPG сталкер портала отдельно»: один XMLTV-файл (xml.gz) со всеми каналами, которые уходят в Stalker.
+"""«EPG сталкер портала отдельно»: один XMLTV-файл (xml.gz) ровно с тем, что сейчас лежит в Stalker.
 
-Берём каждый включённый источник из таблицы epg_setting портала, у которого есть файл на самой панели (наборы EPG KIT и общий EPG
-панели «…/epg.xml»), и сливаем их в один файл. ID каналов получают префикс источника — ровно как их видит Stalker (itv.xmltv_id).
-Файл пересобирается, когда обновился любой из исходных файлов или набор источников изменился, и публикуется в EPG-центре
-(источник «stalker-all»), откуда его берут приставки. Ничего в Stalker не пишется.
+Каналы — все включённые каналы портала с ID ЭПГ, ID такой же, как в Stalker (itv.xmltv_id, с префиксом источника). Передачи читаются
+из таблицы epg самого Stalker (только SELECT, ничего не пишется): так в EPG-центре видно, до какого числа программа есть
+именно на портале, а не в исходных файлах панели. Окно: от «сейчас минус 3 часа» на WINDOW_DAYS суток вперёд.
+Пересборка раз в час (не чаще), после импорта EPG в Stalker и по кнопке. Публикуется в EPG-центре как источник «stalker-all».
 """
 import gzip
 import json
 import logging
-import re
 import threading
-import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from time import time
-from urllib.parse import urlsplit
+from time import sleep, time
+from xml.sax.saxutils import escape, quoteattr
 
 LOG = logging.getLogger(__name__)
 SOURCE_ID = "stalker-all"
 TITLE = "EPG сталкер портала отдельно"
-MIN_GAP = 600  # не чаще раза в 10 минут
+MIN_GAP = 3600
+WINDOW_BACK_H = 3
+WINDOW_DAYS = 3
+STEP_H = 4  # окно читаем кусками, чтобы не грузить MySQL одним большим запросом
+LIMIT_MS = 120000
+
+
+def xml_time(moment, offset):
+    return (moment - timedelta(seconds=offset)).strftime("%Y%m%d%H%M%S +0000")
 
 
 class StalkerEpgAll:
@@ -35,102 +42,77 @@ class StalkerEpgAll:
         except (OSError, ValueError):
             self.state = {}
 
-    # ---------- входные файлы ----------
-    def inputs(self):
-        """[{prefix, path, title}] — включённые источники Stalker, чей файл лежит на панели."""
-        out = []
-        kit_dir = self.s.kit.out_dir
-        for row in self.s.stalker.db.all("SELECT id, uri, id_prefix, status FROM epg_setting ORDER BY id"):
-            uri = row["uri"] or ""
-            prefix = row["id_prefix"] or ""
-            if uri.startswith("-") or row["status"] or not prefix:
-                continue
-            m = re.search(r"/kit/([^/?#]+?)\.xml(?:\.gz)?(?:[?#]|$)", uri)
-            if m:
-                path = kit_dir / (m.group(1) + ".xml.gz")
-                title = m.group(1)
-            elif urlsplit(uri).path.rstrip("/") == "/epg.xml":
-                path, title = self.s.epg.path("all", True), "общий EPG панели"
-            else:
-                continue
-            if path.is_file():
-                out.append({"prefix": prefix, "path": path, "title": title, "source": row["id"]})
-        return out
-
-    def signature(self, files):
-        return [[str(f["path"]), f["prefix"], int(f["path"].stat().st_mtime), f["path"].stat().st_size] for f in files]
-
     def due(self):
-        try:
-            files = self.inputs()
-        except Exception:  # noqa: BLE001 — Stalker недоступен
-            return False
-        return bool(files) and (self.signature(files) != self.state.get("signature") or not self.path.is_file())
+        return not self.path.is_file() or self.state.get("v") != 2 or time() - self.state.get("built_at", 0) >= MIN_GAP
 
-    # ---------- сборка ----------
+    def query(self, sql, args=()):
+        return self.s.stalker.db.all(sql.replace("SELECT ", f"SELECT /*+ MAX_EXECUTION_TIME({LIMIT_MS}) */ ", 1), args)
+
     def build(self, force=False):
         if not self.lock.acquire(blocking=False):
             return self.status()
         try:
-            if not force and time() - self.state.get("built_at", 0) < MIN_GAP:
+            if not force and not self.due():
                 return self.status()
             self.running = True
-            files = self.inputs()
-            if not files:
-                raise RuntimeError("Нет ни одного источника Stalker с файлом на панели")
             started = time()
+            db = self.s.stalker.db
+            offset = int(db.value("SELECT TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW())") or 0)
+            now = datetime.utcnow() + timedelta(seconds=offset)  # «сейчас» по часам Stalker
+            channels = db.all("SELECT id, number, name, xmltv_id FROM itv WHERE status=1 AND xmltv_id<>'' ORDER BY number, id")
+            if not channels:
+                raise RuntimeError("В Stalker нет включённых каналов с ID ЭПГ")
+            by_id = {c["id"]: c for c in channels}
+            # когда каналу заканчивается программа на Stalker (по всей таблице от вчера и дальше)
+            last = {}
+            try:
+                for r in self.query("SELECT ch_id, MAX(time_to) AS t FROM epg WHERE time >= %s GROUP BY ch_id", (now - timedelta(days=1),)):
+                    last[r["ch_id"]] = r["t"]
+            except Exception as exc:  # noqa: BLE001 — не критично: возьмём конец окна
+                LOG.warning("EPG Stalker отдельно: «программа до» не посчиталась (%s)", type(exc).__name__)
             tmp = self.path.with_suffix(".tmp")
-            seen, channels, programmes, per_source = set(), 0, 0, []
-            names = {}
+            body = self.dir / "body.tmp"
+            programmes, with_programme = 0, set()
+            begin, end = now - timedelta(hours=WINDOW_BACK_H), now + timedelta(days=WINDOW_DAYS)
+            with gzip.open(body, "wt", encoding="utf-8", compresslevel=1) as prog:
+                cursor = begin
+                while cursor < end:
+                    nxt = min(cursor + timedelta(hours=STEP_H), end)
+                    for r in self.query("SELECT ch_id, time, time_to, name FROM epg WHERE time >= %s AND time < %s ORDER BY ch_id, time", (cursor, nxt)):
+                        channel = by_id.get(r["ch_id"])
+                        if not channel or not r["time"]:
+                            continue
+                        stop = r["time_to"] or r["time"]
+                        prog.write(f'<programme start="{xml_time(r["time"], offset)}" stop="{xml_time(stop, offset)}" channel={quoteattr(channel["xmltv_id"])}>'
+                                   f'<title>{escape(r["name"] or "")}</title></programme>\n')
+                        programmes += 1
+                        with_programme.add(r["ch_id"])
+                    cursor = nxt
+                    sleep(0.2)  # не грузим базу портала
             with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=6) as out:
                 out.write('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="miptv stalker-all">\n')
-                # программы пишем после всех каналов (так принято в XMLTV)
-                body = tmp.with_suffix(".body")
-                with gzip.open(body, "wt", encoding="utf-8", compresslevel=1) as prog:
-                    for f in files:
-                        prefix, n_ch, n_pr = f["prefix"], 0, 0
-                        with gzip.open(f["path"], "rb") as src:
-                            for _event, el in ET.iterparse(src, events=("end",)):
-                                if el.tag == "channel":
-                                    cid = prefix + (el.get("id") or "")
-                                    if cid not in seen:
-                                        seen.add(cid)
-                                        el.set("id", cid)
-                                        name = el.findtext("display-name") or ""
-                                        names[cid] = name
-                                        out.write(ET.tostring(el, encoding="unicode"))
-                                        out.write("\n")
-                                        n_ch += 1
-                                    el.clear()
-                                elif el.tag == "programme":
-                                    cid = prefix + (el.get("channel") or "")
-                                    if cid in seen:
-                                        el.set("channel", cid)
-                                        prog.write(ET.tostring(el, encoding="unicode"))
-                                        prog.write("\n")
-                                        n_pr += 1
-                                    el.clear()
-                        channels += n_ch
-                        programmes += n_pr
-                        per_source.append({"prefix": prefix, "title": f["title"], "channels": n_ch, "programmes": n_pr})
+                seen = set()
+                for c in channels:
+                    if c["xmltv_id"] in seen:
+                        continue
+                    seen.add(c["xmltv_id"])
+                    out.write(f'<channel id={quoteattr(c["xmltv_id"])}><display-name>{escape(c["name"] or c["xmltv_id"])}</display-name></channel>\n')
                 with gzip.open(body, "rt", encoding="utf-8") as prog:
-                    while True:
-                        data = prog.read(1 << 20)
-                        if not data:
-                            break
+                    while data := prog.read(1 << 20):
                         out.write(data)
-                body.unlink(missing_ok=True)
                 out.write("</tv>\n")
+            body.unlink(missing_ok=True)
             tmp.replace(self.path)
-            self.state = {"built_at": time(), "seconds": round(time() - started, 1), "channels": channels, "programmes": programmes,
-                          "size": self.path.stat().st_size, "signature": self.signature(files), "sources": per_source, "error": ""}
+            self.state = {"built_at": time(), "seconds": round(time() - started, 1), "channels": len(seen), "programmes": programmes,
+                          "with_programme": len(with_programme), "size": self.path.stat().st_size, "error": "",
+                          "v": 2, "published": self.state.get("published", False), "window": f"{WINDOW_BACK_H} ч назад … {WINDOW_DAYS} сут. вперёд"}
             self.save()
             self.publish()
             return self.status()
         except Exception as exc:  # noqa: BLE001
             LOG.warning("EPG сталкер портала отдельно: сборка не удалась (%s)", type(exc).__name__)
             self.state["error"] = f"{type(exc).__name__}: {exc}"[:200]
-            self.state["built_at"] = max(self.state.get("built_at", 0), time() - MIN_GAP + 120)   # повтор не раньше чем через 2 минуты
+            self.state["built_at"] = max(self.state.get("built_at", 0), time() - MIN_GAP + 300)  # повтор через 5 минут
             self.save()
             return self.status()
         finally:
@@ -152,7 +134,7 @@ class StalkerEpgAll:
         threading.Thread(target=self.build, args=(force,), daemon=True).start()
 
     def tick(self):
-        if not self.lock.locked() and time() - self.state.get("built_at", 0) >= MIN_GAP and self.due():
+        if not self.lock.locked() and self.due() and time() - self.state.get("built_at", 0) >= 300:
             self.build()
 
     def save(self):
@@ -161,7 +143,7 @@ class StalkerEpgAll:
         tmp.replace(self.state_path)
 
     def status(self):
-        st = {k: v for k, v in self.state.items() if k != "signature"}
+        st = dict(self.state)
         st.update(id=SOURCE_ID, title=TITLE, running=self.running, exists=self.path.is_file(),
                   url="/epgx/view/" + SOURCE_ID + "/", file="/api/admin/stalker/epgall/file")
         return st

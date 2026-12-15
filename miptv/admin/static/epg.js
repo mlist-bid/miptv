@@ -332,8 +332,15 @@ async function epgxView() {
       on ? `Сейчас ничего не режется: все ${on} включённых источников актуальны` + (waiting ? ` (ещё не нарезано: ${waiting})` : '') + '. Сама начнёт, когда обновится исходный файл (IPTVX — в 9:00 и 18:00 по панели, ближайшая проверка около ' + clock(data.next_slot) + ').'
         : 'Ни один источник не включён — нарезать нечего. Нажмите «Включить все» или включите нужные.');
   }
+  let pageNo = 0;
+  const PER_PAGE = 12;
   function paint() {
-    const rows = data.sources.map(r => {
+    // наборы EPG KIT уже нарезаны отдельно (EPG-центр → «Все наборы EPG KIT»): здесь их не дублируем
+    const kitCount = data.sources.filter(r => r.id.startsWith('kit-')).length;
+    const list = data.sources.filter(r => !r.id.startsWith('kit-'));
+    const pages = Math.max(1, Math.ceil(list.length / PER_PAGE));
+    pageNo = Math.min(pageNo, pages - 1);
+    const rows = list.slice(pageNo * PER_PAGE, (pageNo + 1) * PER_PAGE).map(r => {
       const m = r.meta;
       const mine = data.running && data.progress_info && data.progress_info.id === r.id;
       return [el('div', {}, el('strong', {}, r.name), el('div', {className: 'muted'}, el('code', {}, r.id))),
@@ -351,7 +358,17 @@ async function epgxView() {
         ['Список источников (index.json)', urlCell(data.urls.index)], ['Сайт просмотра', urlCell(data.urls.view)],
         ['Канал источника', el('code', {}, '<панель>/epgx/<источник>/channels.json'), ],
         ['Программа канала', el('code', {}, '<панель>/epgx/<источник>/epg/<id канала>.json')]])),
-      card(el('h2', {}, 'Источники (галочки включения — кнопка «Включить»/«Выключить» в строке)'), table(['Источник', 'Статус', 'Исходный файл', 'Нарезка', 'Размеры', 'Ошибка', ''], rows)),
+      card(el('h2', {}, 'Адреса готовых файлов'), table(['Что', 'Адрес'], [
+        ['EPG сталкер портала отдельно — сайт', urlCell(location.origin + '/epgx/view/stalker-all/')],
+        ['EPG сталкер портала отдельно — целый xml.gz', urlCell(location.origin + '/epgx/file/stalker-all.xml.gz')],
+        ['mlist EPG — сайт', urlCell(location.origin + '/epgx/view/mlist/')],
+        ['mlist EPG — целый xml.gz', urlCell(location.origin + '/epgx/file/mlist.xml.gz')],
+        ['Наборы EPG KIT (уже нарезаны)', urlCell(location.origin + '/kit/view/')]])),
+      card(el('h2', {}, `Источники (${list.length})`),
+        kitCount ? muted(`Наборов EPG KIT: ${kitCount} — они уже нарезаны и лежат в EPG-центре (/kit/view/), включать их здесь не нужно.`) : null,
+        el('div', {className: 'epgx-table'}, table(['Источник', 'Статус', 'Исходный файл', 'Нарезка', 'Размеры', 'Ошибка', ''], rows)),
+        pages > 1 ? el('div', {className: 'pager'},
+          ...Array.from({length: pages}, (_, i) => el('button', {type: 'button', className: i === pageNo ? 'on' : '', onclick: () => { pageNo = i; paint(); }}, String(i + 1)))) : null),
       card(el('h2', {}, 'Когда нарезается'), el('ul', {}, data.rules.map(t => el('li', {}, t)))));
   }
   function watch() {
