@@ -111,9 +111,11 @@ class StalkerEpgAll:
             tmp.replace(self.path)
             self.state = {"built_at": time(), "seconds": round(time() - started, 1), "channels": len(seen), "programmes": programmes,
                           "with_programme": len(with_programme), "size": self.path.stat().st_size, "error": "",
-                          "v": 2, "published": self.state.get("published", False), "window": f"{WINDOW_BACK_H} ч назад … {WINDOW_DAYS} сут. вперёд"}
+                          "v": 2, "published": self.state.get("published", False), "window": f"{WINDOW_BACK_H} ч назад … {WINDOW_DAYS} сут. вперёд",
+                          "slice_pending": True}
             self.save()
             self.publish()
+            self.slice_now()
             return self.status()
         except Exception as exc:  # noqa: BLE001
             LOG.warning("EPG сталкер портала отдельно: сборка не удалась (%s)", type(exc).__name__)
@@ -136,10 +138,23 @@ class StalkerEpgAll:
         except Exception as exc:  # noqa: BLE001
             LOG.warning("EPG сталкер портала отдельно: не включился в EPG-центре (%s)", type(exc).__name__)
 
+    def slice_now(self):
+        """Сразу нарезать новый файл в EPG-центре (иначе он ждёт часовой интервал и на сайте остаётся старая версия)."""
+        if not self.state.get("slice_pending"):
+            return
+        try:
+            if self.s.epgx.run(only=SOURCE_ID, force=True):
+                self.state["slice_pending"] = False
+                self.save()
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("EPG сталкер портала отдельно: нарезка в EPG-центре не запустилась (%s)", type(exc).__name__)
+
     def build_async(self, force=False):
         threading.Thread(target=self.build, args=(force,), daemon=True).start()
 
     def tick(self):
+        if self.state.get("slice_pending") and not self.lock.locked():
+            self.slice_now()   # прошлый запуск нарезки был занят другим источником — повторяем
         if not self.lock.locked() and self.due() and time() - self.state.get("built_at", 0) >= 300:
             self.build()
 

@@ -28,7 +28,8 @@ class FakeDb:
 def services(tmp_path):
     enabled = []
     return SimpleNamespace(config=SimpleNamespace(root=tmp_path), stalker=SimpleNamespace(db=FakeDb()),
-                           epgx=SimpleNamespace(set_enabled=lambda i, v: enabled.append((i, v)))), enabled
+                           epgx=SimpleNamespace(set_enabled=lambda i, v: enabled.append((i, v)),
+                                                run=lambda only=None, force=False: enabled.append(("run", only, force)) or True)), enabled
 
 
 def test_build_from_stalker_tables(tmp_path):
@@ -38,12 +39,13 @@ def test_build_from_stalker_tables(tmp_path):
     st = a.build(force=True)
     assert not st["error"], st
     assert st["channels"] == 2 and st["programmes"] == 1 and st["with_programme"] == 1
+    assert ("run", "stalker-all", True) in enabled and not a.state["slice_pending"]
     text = gzip.open(a.path, "rt", encoding="utf-8").read()
     assert 'id="ShowTime_miptv-premier"' in text and "Канал &lt;2&gt;" in text and "Фильм &amp; Ко" in text
     # 12:00 по часам Stalker (UTC+2) = 10:00 UTC
     assert 'start="20261215100000 +0000"' in text and 'channel="ShowTime_miptv-premier"' in text
     assert text.index("<programme") > text.rindex("<channel")
-    assert enabled == [("stalker-all", True)]
+    assert enabled == [("stalker-all", True), ("run", "stalker-all", True)]
     assert not a.due()
 
 

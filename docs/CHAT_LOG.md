@@ -455,3 +455,7 @@
 - stalker_epgall: время из БД приходит строкой (stalker.plain) → to_dt(); из-за этого сборка падала и в EPG-центре оставался старый файл с Fresh_/light_/astra_.
 - mlist_merge.composition + GET /extepg/mlist/composition; на Stalker mlist_epg.xml.gz никто не собирает (нет cron/скриптов), рядом лежат mip_*.xml (наборы КИТ, записаны вручную 07–09.12) — файл кладёт оператор со своего ПК.
 - epgx-страница: значки ⏻/✂/👁 с title, блок «Готовые файлы и EPG-центр».
+
+## 2026-12-15 — v1.174.10
+- stalker_epgall.slice_now(): после сборки сразу epgx.run(only=stalker-all, force=True) (MIN_INTERVAL 1 ч мешал, на сайте висел срез 20:10 со старыми ID); при занятой нарезке повтор в tick().
+- Разбор mlist.bid: /var/www/mlist.bid/refresh-epg.py на «Операторе» — это гид для плейлистов mlist.bid (weekly = панель /iptvx/epg_lite.xml.gz + пер-канальные подмены из БД mlist.bid, источники allowed_sources: панель epg.xml.gz, vantagetv.eu/epg.xml, старый Stalker mlist_epg.xml.gz), cron /etc/cron.d/mlist-epg в 07,10,15,18,22 по Киеву, выход epg-output/guide-*.xml.gz + active.json. Это НЕ сборщик Stalker-файла mlist_epg.xml.gz (его на «Операторе» нет). Источник vantagetv: нет программ для ID vbase/vxmas.
