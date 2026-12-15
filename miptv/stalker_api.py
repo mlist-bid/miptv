@@ -305,6 +305,10 @@ def stalker_router(service, require):
     def epg():
         return service.epg()
 
+    @router.get("/epg/missing")
+    def epg_missing():
+        return service.epg_missing()
+
     @router.get("/epgdups")
     def epg_dups():
         data = service.sync.scan()

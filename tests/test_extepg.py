@@ -198,3 +198,13 @@ def test_own_overview_describes_playlist_epg(authorized, services, channel):
     assert data["urls"]["gz"].endswith("/epg.xml.gz") and data["info"]["all_at"] and data["rules"]
     assert any(row["id"] == channel for row in data["channels"])
     assert data["stats"]["size"] > 0 and "channels" in data["stats"]
+
+
+def test_fetch_mlist_copy(tmp_path):
+    body = gzip.compress(XML)
+    ext = ExtEpg({}, tmp_path, opener=lambda request, timeout=0: Response(body, {"Last-Modified": "Sun, 13 Dec 2026 19:41:29 GMT"}))
+    info = ext.fetch_mlist()
+    assert info["ok"] and info["channels"] == 1 and info["programmes"] == 1 and ext.mlist_path().is_file()
+    assert ext.check_mlist()["copy"]["ok"]
+    bad_ext = ExtEpg({}, tmp_path / "x", opener=lambda request, timeout=0: Response(body[:20], {}))
+    assert not bad_ext.fetch_mlist()["ok"] and not bad_ext.mlist_path().exists()

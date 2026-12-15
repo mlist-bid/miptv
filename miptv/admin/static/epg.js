@@ -78,18 +78,31 @@ async function ownView() {
 // ---------- файл mlist_epg.xml.gz на сервере Stalker ----------
 async function mlistView() {
   const data = await api('/extepg/mlist');
+  const copy = data.copy;
+  const hours = data.modified ? (Date.now() / 1000 - data.modified) / 3600 : null;
   const state = !data.ok ? statusLine('late', '✗ Файл не отвечает: ' + data.error)
-    : data.modified ? statusLine('done', '✓ Файл перезаписан ' + stamp(data.modified) + ' (' + ago(data.modified) + ')')
-      : statusLine('wait', 'Сервер не сообщает, когда файл перезаписан');
-  const node = el('div', {className: 'stack'}, heading('mlist EPG', action('Проверить ещё раз', () => location.reload(), true)),
-    muted('Этот файл собирается на сервере «Сталкер». Панель только запрашивает его заголовки (HEAD) — ничего не скачивает и ничего не меняет на Stalker.'),
+    : hours != null && hours > 48 ? statusLine('late', '⚠ Файл на Stalker не обновлялся ' + ago(data.modified) + ' — программа в нём уже могла закончиться. Автоматически его на сервере никто не обновляет (лежит как обычный файл, записан вручную).')
+      : data.modified ? statusLine('done', '✓ Файл перезаписан ' + stamp(data.modified) + ' (' + ago(data.modified) + ')')
+        : statusLine('wait', 'Сервер не сообщает, когда файл перезаписан');
+  const fetchNow = action('Забрать копию сейчас', async () => { tell('Скачиваю файл со Stalker…'); await api('/extepg/mlist/fetch', 'POST'); location.reload(); }, true);
+  const node = el('div', {className: 'stack mlist-page'}, heading('mlist EPG', fetchNow),
+    muted('Плейлист обычных каналов (не кинозалов). Файл собирается на сервере «Сталкер» и лежит в /var/www/miptv.in.ua/xmlt/. Панель смотрит его заголовки и раз в час берёт копию в EPG-центр — там видно каждый канал, когда обновлён и есть ли программа.'),
     state,
-    card(el('h2', {}, 'Данные файла'), table(['Показатель', 'Значение'], [
+    el('div', {className: 'bar'},
+      el('a', {className: 'button blue', href: '/epgx/view/mlist/', target: '_blank', rel: 'noopener'}, 'Сайт: каналы mlist EPG'),
+      el('a', {className: 'button', href: '/epgx/view/', target: '_blank', rel: 'noopener'}, 'EPG-центр')),
+    card(el('h2', {}, 'Файл на Stalker'), table(['Показатель', 'Значение'], [
       line('Адрес', urlCell(data.url)),
       line('Перезаписан', data.modified ? stamp(data.modified) + ' · ' + ago(data.modified) : '—'),
       line('Размер', bytes(data.size)),
       line('ETag', data.etag || '—'),
       line('Проверено панелью', stamp(data.checked_at)),
+    ])),
+    card(el('h2', {}, 'Копия на панели (для EPG-центра)'), !copy ? el('p', {className: 'muted'}, 'Копии ещё нет — нажмите «Забрать копию сейчас».') : table(['Показатель', 'Значение'], [
+      line('Скачана', stamp(copy.at) + ' · ' + ago(copy.at)),
+      line('Результат', copy.ok ? ok('✓ файл целый') : bad('✗ ' + copy.error)),
+      line('Каналов / передач', copy.channels != null ? num(copy.channels) + ' / ' + num(copy.programmes) : '—'),
+      line('Размер', bytes(copy.size)),
     ])));
   return {node};
 }

@@ -349,10 +349,26 @@ class ExtEpg:
         now = time() if now is None else now
         if self.running:
             return False
+        self.tick_mlist(now)
         started = self.tick_group(now, "slot", MAIN_GROUPS, self.sched("main"))
         if not started and not self.running:
             started = self.tick_group(now, "slot_epgone", ("epgone",), self.sched("epgone"))
         return started
+
+    def tick_mlist(self, now):
+        """Раз в час смотрим заголовки mlist_epg.xml.gz на Stalker; изменился (или копии ещё нет) — забираем копию для EPG-центра."""
+        copy = self.state.get("mlist_copy") or {}
+        if now - copy.get("at", 0) < 3600 and self.mlist_path().is_file():
+            return
+        try:
+            head = self.head(MLIST_URL)
+        except Exception:  # noqa: BLE001
+            self.state["mlist_copy"] = {**copy, "at": now}
+            return
+        if not self.mlist_path().is_file() or head.get("modified") != copy.get("modified") or head.get("size") != copy.get("size"):
+            self.fetch_mlist()
+        else:
+            self.state["mlist_copy"] = {**copy, "at": now}
 
     def tick_group(self, now, slot_key, groups, plan):
         """Слот расписания для набора групп: у каждого свои часы и дни, своя пауза."""
@@ -454,13 +470,41 @@ class ExtEpg:
             return {"modified": parsedate_to_datetime(modified).timestamp() if modified else None,
                     "size": int(response.headers.get("Content-Length") or 0) or None, "etag": response.headers.get("ETag")}
 
+    def mlist_path(self):
+        return self.directory / "mlist" / "mlist_epg.xml.gz"
+
     def check_mlist(self):
         result = {"url": MLIST_URL, "checked_at": time()}
         try:
             result.update(self.head(MLIST_URL), ok=True)
         except Exception as error:  # noqa: BLE001
             result.update(ok=False, error=self.explain(error))
+        result["copy"] = self.state.get("mlist_copy")
         return result
+
+    def fetch_mlist(self):
+        """Копия mlist_epg.xml.gz с сервера Stalker (только чтение по HTTP) — для просмотра в EPG-центре. Прежняя копия заменяется после проверки."""
+        target = self.mlist_path()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(".part")
+        try:
+            size = 0
+            with self.opener(Request(MLIST_URL, headers={"User-Agent": "miptv-panel/1.103"}), timeout=60) as response, tmp.open("wb") as out:
+                modified = response.headers.get("Last-Modified")
+                while chunk := response.read(262144):
+                    size += len(chunk)
+                    if size > MAX_BYTES:
+                        raise ExtEpgError("файл слишком большой")
+                    out.write(chunk)
+            info = verify(tmp, "mlist_epg.xml.gz")
+            tmp.replace(target)
+            self.state["mlist_copy"] = {"at": time(), "ok": True, "size": size, **info,
+                                        "modified": parsedate_to_datetime(modified).timestamp() if modified else None}
+        except Exception as error:  # noqa: BLE001
+            tmp.unlink(missing_ok=True)
+            self.state["mlist_copy"] = {**(self.state.get("mlist_copy") or {}), "at": time(), "ok": False, "error": self.explain(error)}
+        self.save_state()
+        return self.state["mlist_copy"]
 
     def check_site(self):
         """Дата «Последнее обновление файла EPG» на бесплатной странице epg.iptvx.one (время московское)."""

@@ -111,6 +111,8 @@ class Services:
             out.append({"id": key, "name": name, "path": self.extepg.path(group, file)})
         if self.stalker.epgall.path.is_file():
             out.append({"id": "stalker-all", "name": "EPG сталкер портала отдельно (все каналы, что уходят в Stalker)", "path": self.stalker.epgall.path})
+        if self.extepg.mlist_path().is_file():
+            out.append({"id": "mlist", "name": "mlist EPG (файл mlist_epg.xml.gz на сервере Stalker)", "path": self.extepg.mlist_path()})
         try:
             for file in sorted(self.kit.out_dir.glob("*.xml.gz")):
                 slug = file.name[:-7]
@@ -224,6 +226,8 @@ def create_app(root="/opt/miptv", services=None):
             # раз в минуту: у включённого источника появился новый файл — нарезать для плеера (/epgx), с низким приоритетом
             while not finished.wait(60):
                 try:
+                    if s.extepg.mlist_path().is_file() and "mlist" not in s.epgx.state["sources"]:
+                        s.epgx.set_enabled("mlist", True)      # первый раз включаем в EPG-центре сами
                     s.epgx.tick()
                 except Exception as exc:
                     LOG.error("Сбой нарезки EPG для плеера (%s)", type(exc).__name__)

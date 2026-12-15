@@ -123,6 +123,10 @@ def extepg_router(services, require):
     def mlist():
         return ext.check_mlist()
 
+    @router.post("/mlist/fetch")
+    def mlist_fetch():
+        return ext.fetch_mlist()
+
     @router.get("/site")
     def site():
         return ext.check_site()

@@ -440,3 +440,8 @@
 - «0 каналов» у kit-источников: `stalker.epg()` считал по SUBSTRING_INDEX(xmltv_id,'_',1); теперь по реальному id_prefix (самый длинный совпавший).
 - Новый модуль `miptv/stalker_epgall.py`: единый файл «EPG сталкер портала отдельно» (data/stalker-epg-all/stalker-all.xml.gz) из всех включённых источников epg_setting с файлом на панели (EPG KIT и общий EPG), ID с префиксами. Пересборка по тику раз в минуту при смене файлов/источников (не чаще 10 мин), эндпоинты /api/admin/stalker/epgall{,/rebuild,/file}, источник `stalker-all` в EPG-центре, карточка вверху #epg/stalker.
 - Раздел «mlist EPG» (#epg/mlist) переименован; изучение сборки mlist_epg.xml.gz на Сталкере — ждём лог stalker-mlist-read.bat (только чтение).
+
+## 2026-12-15 — v1.174.7
+- `stalker.epg()` больше не считает покрытие по таблице epg (миллионы строк): вынесено в `epg_missing()` (`GET /stalker/epg/missing`, кэш 10 мин), список без программы — кнопка с отдельным окном (stalker.js).
+- mlist EPG: `extepg.fetch_mlist/tick_mlist/mlist_path` (копия miptv.in.ua/xmlt/mlist_epg.xml.gz, раз в час по заголовкам), источник `mlist` в EPG-центре (server.epgx_sources, автовключение в epgx_tick), страница #epg/mlist переделана.
+- Выяснено: mlist_epg.xml.gz на Stalker — статичный файл root, формат «КИТ Интернет телепрограмма», записан вручную 13.12 21:41, программа 7–14.12; ни cron, ни systemd его не обновляют.

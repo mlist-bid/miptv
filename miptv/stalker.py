@@ -1015,13 +1015,18 @@ class Stalker:
                 s["channels"] = used.get(s["id_prefix"] or "", 0)
                 s.pop("etag", None)
             coverage = self.db.one("SELECT COUNT(*) total, SUM(status=1) enabled, SUM(xmltv_id<>'') with_id FROM itv")
+            return {"sources": sources, "coverage": {k: int(v or 0) for k, v in (coverage or {}).items()}}
+        return self.cached("epg", 600, build)
+
+    def epg_missing(self):
+        """Тяжёлая сверка с таблицей epg (миллионы строк) — отдельно от списка источников, страница по ней не ждёт."""
+        def build():
             covered = self.db.value("SELECT COUNT(DISTINCT ch_id) FROM epg WHERE time BETWEEN NOW() AND NOW() + INTERVAL 1 DAY")
             missing = self.db.all("SELECT i.id, i.number, i.name, i.xmltv_id FROM itv i WHERE i.status=1 AND i.xmltv_id<>'' "
                                   "AND NOT EXISTS (SELECT 1 FROM epg e WHERE e.ch_id=i.id AND e.time BETWEEN NOW() "
-                                  "AND NOW() + INTERVAL 1 DAY) ORDER BY i.number LIMIT 200")
-            return {"sources": sources, "coverage": {k: int(v or 0) for k, v in (coverage or {}).items()},
-                    "covered_now": int(covered or 0), "missing": missing}
-        return self.cached("epg", 600, build)
+                                  "AND NOW() + INTERVAL 1 DAY) ORDER BY i.number LIMIT 1000")
+            return {"covered_now": int(covered or 0), "missing": missing}
+        return self.cached("epg-missing", 600, build)
 
     def epg_channels(self, force=False):
         """Каналы портала с ID ЭПГ и префиксы его источников — только чтение (для сверки с EPG KIT)."""

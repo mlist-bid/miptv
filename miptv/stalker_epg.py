@@ -106,6 +106,7 @@ class StalkerEpgSite:
         if force:
             with self.service.cache_lock:
                 self.service.cache.pop("epg", None)
+                self.service.cache.pop("epg-missing", None)
                 self.service.cache.pop("epg-ids", None)
         data = self.service.epg()
         rows = []

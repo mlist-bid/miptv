@@ -609,18 +609,37 @@ async function epgBody() {
   const now = Date.now();
   const age = text => text ? (now - new Date(text.replace(' ', 'T')).getTime()) / 3600000 : Infinity;
   const fresh = data.sources.filter(s => !s.disabled && age(s.updated) < 48).length;
+  // тяжёлая сверка с таблицей программ грузится позже, страница её не ждёт
+  let covered = metric('С программой на сутки', '…');
+  let lacking = metric('Включены, но без программы', '…');
+  const showList = el('button', {type: 'button', className: 'blue', disabled: true, onclick: () => openMissing()}, 'Каналы без программы — открыть списком');
+  let missing = [];
+  api(base + '/epg/missing').then(m => {
+    missing = m.missing;
+    covered.replaceWith(covered = metric('С программой на сутки', num(m.covered_now)));
+    lacking.replaceWith(lacking = metric('Включены, но без программы', num(missing.length)));
+    showList.disabled = !missing.length;
+    showList.textContent = missing.length ? `Каналы без программы (${missing.length}) — открыть в отдельном окне` : 'Каналов без программы нет';
+  }).catch(() => { showList.textContent = 'Сверка с программой недоступна'; });
+  function openMissing() {
+    const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
+    const rows = missing.map(c => `<tr><td>${esc(c.number)}</td><td>${esc(plainName(c.name))}</td><td>${esc(c.xmltv_id)}</td></tr>`).join('');
+    const w = window.open('', '_blank');
+    if (!w) { tell('Браузер заблокировал окно — разрешите всплывающие окна для панели', true); return; }
+    w.document.write(`<!doctype html><meta charset=utf-8><title>Каналы без программы</title><style>body{font:13px system-ui;background:#0f172a;color:#e2e8f0;margin:1rem}
+table{border-collapse:collapse;width:100%}td,th{padding:.25rem .6rem;border-bottom:1px solid #334155;text-align:left}th{color:#94a3b8}</style>
+<h3>Включённые каналы без программы на сутки вперёд (${missing.length})</h3><table><tr><th>№</th><th>Канал</th><th>ID ЭПГ</th></tr>${rows}</table>`);
+    w.document.close();
+  }
   return [
     muted('Источники телепрограммы, которые собирает сам Stalker (таблица epg_setting), и какие каналы остались без программы. Только просмотр; данные обновляются раз в 10 минут. На Stalker ничего не меняется.'),
     el('div', {className: 'metrics'},
       metric('Источников', num(data.sources.length), 'обновлялись за 2 дня: ' + num(fresh)),
       metric('Каналов с ID ЭПГ', num(data.coverage.with_id), 'из ' + num(data.coverage.total)),
-      metric('С программой на сутки', num(data.covered_now)),
-      metric('Включены, но без программы', num(data.missing.length))),
+      covered, lacking, showList),
     card(el('div', {className: 'bar spread'}, el('h2', {}, 'Источники'), el('a', {href: '#stalker/epgsite', className: 'button primary'}, 'Сайт ЭПГ портала →')), table(['Адрес', 'Префикс', 'Каналов', 'Обновлён', 'Состояние'], data.sources.map(s => [
       el('code', {}, s.uri), s.id_prefix || '—', num(s.channels), when(s.updated),
       s.disabled ? badge('выключен') : age(s.updated) > 48 ? badge('давно не обновлялся · ' + Math.round(age(s.updated) / 24) + ' дн', 'alert') : age(s.updated) > 24 ? badge('пора обновить') : badge('свежий · ' + Math.max(1, Math.round(age(s.updated))) + ' ч', 'success')]))),
-    card(el('h2', {}, 'Включённые каналы без программы на сутки вперёд'),
-      data.missing.length ? table(['№', 'Канал', 'ID ЭПГ'], data.missing.map(c => [String(c.number), plainName(c.name), c.xmltv_id])) : empty('Таких нет')),
   ];
 }
 
