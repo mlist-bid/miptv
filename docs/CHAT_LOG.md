@@ -450,3 +450,8 @@
 - stalker_epgall.py переписан: каналы из itv (status=1, xmltv_id<>''), программы из epg Stalker (окно -3 ч…+3 сут, кусками по 4 ч, MAX_EXECUTION_TIME 120 с, смещение часового пояса через TIMESTAMPDIFF), раз в час. Баг прошлой версии: источники http://*/epg.xml принимались за локальный файл панели (префиксы Fresh_/light_/astra_).
 - mlist_merge.py: копия mlist_epg.xml.gz + собственные каналы панели → mlist_all.xml.gz для EPG-центра. Публичные целые файлы /epgx/file/{stalker-all,mlist}.xml.gz.
 - epg.js epgxView: без kit-источников, пагинация 12, компактный стиль, блок адресов.
+
+## 2026-12-15 — v1.174.9
+- stalker_epgall: время из БД приходит строкой (stalker.plain) → to_dt(); из-за этого сборка падала и в EPG-центре оставался старый файл с Fresh_/light_/astra_.
+- mlist_merge.composition + GET /extepg/mlist/composition; на Stalker mlist_epg.xml.gz никто не собирает (нет cron/скриптов), рядом лежат mip_*.xml (наборы КИТ, записаны вручную 07–09.12) — файл кладёт оператор со своего ПК.
+- epgx-страница: значки ⏻/✂/👁 с title, блок «Готовые файлы и EPG-центр».

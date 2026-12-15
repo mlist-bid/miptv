@@ -123,6 +123,11 @@ def extepg_router(services, require):
     def mlist():
         return ext.check_mlist()
 
+    @router.get("/mlist/composition")
+    def mlist_composition():
+        from .mlist_merge import composition
+        return composition(services)
+
     @router.post("/mlist/fetch")
     def mlist_fetch():
         return ext.fetch_mlist()

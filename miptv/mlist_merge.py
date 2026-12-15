@@ -60,3 +60,50 @@ def tick(services):
         return
     channels, programmes, added = merge(base, own, out)
     LOG.info("mlist EPG: %s каналов, %s передач (из панели добавлено каналов: %s)", channels, programmes, added)
+
+
+_COMPOSITION = {}
+
+
+def channel_ids(path):
+    ids = set()
+    with gzip.open(path, "rb") as src:
+        for _event, el in ET.iterparse(src, events=("end",)):
+            if el.tag == "channel":
+                ids.add(el.get("id") or "")
+            el.clear()
+    return ids
+
+
+def composition(services):
+    """Из чего, судя по ID каналов, собран файл mlist_epg.xml.gz на Stalker: сколько каналов каждого набора/источника в нём есть.
+
+    Сам файл собирается не на панели и не на Stalker (ни cron, ни скриптов там нет) — это видно только по составу."""
+    ext = services.extepg
+    base = ext.mlist_path()
+    if not base.is_file():
+        return {"ok": False, "error": "Копии файла ещё нет"}
+    candidates = [("Общий EPG панели (наши каналы, ShowTime)", services.epg.path("all", True)),
+                  ("IPTVX Lite (epg_lite)", ext.path("iptvx", "epg_lite.xml.gz"))]
+    candidates += [("EPG KIT: " + f.name.removesuffix(".xml.gz"), f) for f in sorted(services.kit.out_dir.glob("*.xml.gz"))]
+    key = (base.stat().st_mtime, tuple((str(p), p.stat().st_mtime) for _n, p in candidates if p and p.is_file()))
+    if _COMPOSITION.get("key") == key:
+        return _COMPOSITION["value"]
+    mlist = channel_ids(base)
+    rows = []
+    for name, path in candidates:
+        if not path or not path.is_file():
+            continue
+        ids = channel_ids(path)
+        if not ids:
+            continue
+        hit = len(ids & mlist)
+        rows.append({"name": name, "channels": len(ids), "in_mlist": hit, "share": round(hit * 100 / len(ids))})
+    rows.sort(key=lambda r: (-r["in_mlist"], r["name"]))
+    covered = set()
+    for _name, path in candidates:
+        if path and path.is_file():
+            covered |= channel_ids(path) & mlist
+    value = {"ok": True, "total": len(mlist), "explained": len(covered), "sources": rows}
+    _COMPOSITION.update(key=key, value=value)
+    return value

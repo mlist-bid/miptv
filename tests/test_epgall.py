@@ -21,7 +21,7 @@ class FakeDb:
             if self.given:
                 return []
             self.given = True
-            return [{"ch_id": 1, "time": datetime(2026, 12, 15, 12, 0), "time_to": datetime(2026, 12, 15, 13, 0), "name": "Фильм & Ко"}]
+            return [{"ch_id": 1, "time": "2026-12-15 12:00:00", "time_to": "2026-12-15 13:00:00", "name": "Фильм & Ко"}]
         return []
 
 
@@ -66,3 +66,23 @@ def test_mlist_merge(tmp_path):
     assert merge(tmp_path / "a.xml.gz", tmp_path / "b.xml.gz", out) == (2, 2, 1)
     text = gzip.open(out, "rt", encoding="utf-8").read()
     assert "dup" not in text and "<title>B</title>" in text
+
+
+def test_mlist_composition(tmp_path):
+    from pathlib import Path
+    from miptv.mlist_merge import composition
+
+    def w(path, ids):
+        with gzip.open(path, "wt", encoding="utf-8") as f:
+            f.write("<tv>" + "".join(f'<channel id="{i}"><display-name>{i}</display-name></channel>' for i in ids) + "</tv>")
+    (tmp_path / "mlist").mkdir()
+    kit = tmp_path / "kit"
+    kit.mkdir()
+    w(tmp_path / "mlist" / "mlist_epg.xml.gz", ["a", "b", "c"])
+    w(kit / "pl.xml.gz", ["a", "b", "z"])
+    w(tmp_path / "own.xml.gz", ["q"])
+    ext = SimpleNamespace(mlist_path=lambda: tmp_path / "mlist" / "mlist_epg.xml.gz", path=lambda g, n: tmp_path / "none.gz")
+    s = SimpleNamespace(extepg=ext, kit=SimpleNamespace(out_dir=kit), epg=SimpleNamespace(path=lambda n, gz: tmp_path / "own.xml.gz"))
+    r = composition(s)
+    assert r["ok"] and r["total"] == 3 and r["explained"] == 2
+    assert r["sources"][0]["name"] == "EPG KIT: pl" and r["sources"][0]["in_mlist"] == 2 and r["sources"][0]["share"] == 67

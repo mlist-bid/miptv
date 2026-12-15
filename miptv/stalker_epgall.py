@@ -24,7 +24,13 @@ STEP_H = 4  # окно читаем кусками, чтобы не грузит
 LIMIT_MS = 120000
 
 
+def to_dt(value):
+    """База отдаёт время строкой «YYYY-MM-DD HH:MM:SS» (см. stalker.plain), в тестах — datetime."""
+    return value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+
+
 def xml_time(moment, offset):
+    moment = to_dt(moment)
     return (moment - timedelta(seconds=offset)).strftime("%Y%m%d%H%M%S +0000")
 
 

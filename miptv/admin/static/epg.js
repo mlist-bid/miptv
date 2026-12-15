@@ -84,6 +84,11 @@ async function mlistView() {
     : hours != null && hours > 48 ? statusLine('late', '⚠ Файл на Stalker не обновлялся ' + ago(data.modified) + ' — программа в нём уже могла закончиться. Автоматически его на сервере никто не обновляет (лежит как обычный файл, записан вручную).')
       : data.modified ? statusLine('done', '✓ Файл перезаписан ' + stamp(data.modified) + ' (' + ago(data.modified) + ')')
         : statusLine('wait', 'Сервер не сообщает, когда файл перезаписан');
+  const compCard = card(el('h2', {}, 'Из чего собран файл на Stalker'), el('p', {className: 'muted'}, 'Считаю по ID каналов…'));
+  api('/extepg/mlist/composition').then(c => compCard.replaceChildren(el('h2', {}, 'Из чего собран файл на Stalker'),
+    !c.ok ? el('p', {className: 'muted'}, c.error) : el('div', {},
+      muted(`В файле ${num(c.total)} каналов; из наборов и источников панели совпало ${num(c.explained)}. Сам файл собирается не на панели и не на Stalker (там нет ни cron, ни скриптов) — его кладёт оператор.`),
+      table(['Набор / источник', 'Каналов в нём', 'Из них в mlist', 'Доля'], c.sources.map(r => [r.name, num(r.channels), num(r.in_mlist), r.share + '%']))))).catch(e => compCard.replaceChildren(el('p', {className: 'muted'}, 'Состав: ' + e.message)));
   const fetchNow = action('Забрать копию сейчас', async () => { tell('Скачиваю файл со Stalker…'); await api('/extepg/mlist/fetch', 'POST'); location.reload(); }, true);
   const node = el('div', {className: 'stack mlist-page'}, heading('mlist EPG', fetchNow),
     muted('Плейлист обычных каналов (не кинозалов). Файл собирается на сервере «Сталкер» и лежит в /var/www/miptv.in.ua/xmlt/. Панель смотрит его заголовки и раз в час берёт копию в EPG-центр — там видно каждый канал, когда обновлён и есть ли программа.'),
@@ -98,6 +103,7 @@ async function mlistView() {
       line('ETag', data.etag || '—'),
       line('Проверено панелью', stamp(data.checked_at)),
     ])),
+    compCard,
     card(el('h2', {}, 'Копия на панели (для EPG-центра)'), !copy ? el('p', {className: 'muted'}, 'Копии ещё нет — нажмите «Забрать копию сейчас».') : table(['Показатель', 'Значение'], [
       line('Скачана', stamp(copy.at) + ' · ' + ago(copy.at)),
       line('Результат', copy.ok ? ok('✓ файл целый') : bad('✗ ' + copy.error)),
@@ -299,16 +305,16 @@ async function epgxView() {
   let data = await api('/epgx/state');
   const holder = el('div', {className: 'stack'});
   let timer = null;
-  const toggle = row => action(row.enabled ? 'Выключить' : 'Включить', async () => {
+  const toggle = row => action(row.enabled ? '⏻' : '○', async () => {
     data = await api('/epgx/source', 'PUT', {id: row.id, enabled: !row.enabled});
     paint();
-  });
-  const cut = row => action(row.meta ? 'Нарезать сейчас' : 'Нарезать', async () => {
+  }, false, row.enabled ? 'Выключить источник' : 'Включить источник');
+  const cut = row => action('✂', async () => {
     data = await api('/epgx/run', 'POST', {id: row.id});
     tell('Нарезаю в фоне с низким приоритетом');
     paint();
     watch();
-  });
+  }, false, row.meta ? 'Нарезать сейчас (заново)' : 'Нарезать');
   const bulk = (enabled) => action(enabled ? 'Включить все' : 'Выключить все', async () => {
     data = await api('/epgx/sources/bulk', 'POST', {enabled});
     tell(enabled ? 'Включены все источники, у которых есть исходный файл: нарезка начнётся сама' : 'Все источники выключены');
@@ -332,6 +338,7 @@ async function epgxView() {
       on ? `Сейчас ничего не режется: все ${on} включённых источников актуальны` + (waiting ? ` (ещё не нарезано: ${waiting})` : '') + '. Сама начнёт, когда обновится исходный файл (IPTVX — в 9:00 и 18:00 по панели, ближайшая проверка около ' + clock(data.next_slot) + ').'
         : 'Ни один источник не включён — нарезать нечего. Нажмите «Включить все» или включите нужные.');
   }
+  const hub = path => el('a', {className: 'button blue', href: path, target: '_blank', rel: 'noopener'}, 'Открыть в EPG-центре');
   let pageNo = 0;
   const PER_PAGE = 12;
   function paint() {
@@ -343,13 +350,12 @@ async function epgxView() {
     const rows = list.slice(pageNo * PER_PAGE, (pageNo + 1) * PER_PAGE).map(r => {
       const m = r.meta;
       const mine = data.running && data.progress_info && data.progress_info.id === r.id;
-      return [el('div', {}, el('strong', {}, r.name), el('div', {className: 'muted'}, el('code', {}, r.id))),
+      return [el('div', {}, el('strong', {}, r.name), el('div', {className: 'muted'}, el('code', {}, r.id)), r.error ? el('div', {}, bad(r.error)) : null),
         mine ? el('span', {}, 'режется ' + data.progress_info.percent.toFixed(0) + '%') : r.enabled ? ok('включён') : 'выключен',
         r.source_exists ? stamp(r.source_at) + ' · ' + bytes(r.source_size) : bad('файла нет'),
-        m ? stamp(m.updated) + ' · каналов ' + num(m.channels) + ' · передач ' + num(m.programmes) + ' · ' + m.seconds + ' с' : '—',
-        m ? 'файл канала: ' + bytes(m.file_gz_avg) + ' (макс ' + bytes(m.file_gz_max) + ') gz; всего ' + bytes(m.bytes_gz) : '—',
-        r.error ? bad(r.error) : '',
-        bar(toggle(r), r.source_exists ? cut(r) : '', r.urls ? el('a', {href: r.urls.view, target: '_blank', rel: 'noopener', className: 'button'}, 'Смотреть') : '')];
+        m ? stamp(m.updated) + ' · ' + num(m.channels) + ' кан. · ' + num(m.programmes) + ' перед.' : '—',
+        el('div', {className: 'icons'}, toggle(r), r.source_exists ? cut(r) : '',
+          r.urls ? el('a', {href: r.urls.view, target: '_blank', rel: 'noopener', className: 'button', title: 'Смотреть каналы источника в EPG-центре'}, '👁') : '')];
     });
     holder.replaceChildren(
       bar(bulk(true), bulk(false)),
@@ -358,15 +364,14 @@ async function epgxView() {
         ['Список источников (index.json)', urlCell(data.urls.index)], ['Сайт просмотра', urlCell(data.urls.view)],
         ['Канал источника', el('code', {}, '<панель>/epgx/<источник>/channels.json'), ],
         ['Программа канала', el('code', {}, '<панель>/epgx/<источник>/epg/<id канала>.json')]])),
-      card(el('h2', {}, 'Адреса готовых файлов'), table(['Что', 'Адрес'], [
-        ['EPG сталкер портала отдельно — сайт', urlCell(location.origin + '/epgx/view/stalker-all/')],
-        ['EPG сталкер портала отдельно — целый xml.gz', urlCell(location.origin + '/epgx/file/stalker-all.xml.gz')],
-        ['mlist EPG — сайт', urlCell(location.origin + '/epgx/view/mlist/')],
-        ['mlist EPG — целый xml.gz', urlCell(location.origin + '/epgx/file/mlist.xml.gz')],
-        ['Наборы EPG KIT (уже нарезаны)', urlCell(location.origin + '/kit/view/')]])),
+      card(el('h2', {}, 'Готовые файлы и EPG-центр'), table(['Что', 'EPG-центр (сайт)', 'Адрес целого xml.gz'], [
+        ['EPG сталкер портала отдельно', hub('/epgx/view/stalker-all/'), urlCell(location.origin + '/epgx/file/stalker-all.xml.gz')],
+        ['mlist EPG', hub('/epgx/view/mlist/'), urlCell(location.origin + '/epgx/file/mlist.xml.gz')],
+        ['Наборы EPG KIT (' + kitCount + ', уже нарезаны)', hub('/kit/view/'), '—'],
+        ['Все источники EPG-центра', hub('/epgx/view/'), urlCell(data.urls.index)]])),
       card(el('h2', {}, `Источники (${list.length})`),
         kitCount ? muted(`Наборов EPG KIT: ${kitCount} — они уже нарезаны и лежат в EPG-центре (/kit/view/), включать их здесь не нужно.`) : null,
-        el('div', {className: 'epgx-table'}, table(['Источник', 'Статус', 'Исходный файл', 'Нарезка', 'Размеры', 'Ошибка', ''], rows)),
+        el('div', {className: 'epgx-table'}, table(['Источник', 'Статус', 'Исходный файл', 'Нарезка', ''], rows)),
         pages > 1 ? el('div', {className: 'pager'},
           ...Array.from({length: pages}, (_, i) => el('button', {type: 'button', className: i === pageNo ? 'on' : '', onclick: () => { pageNo = i; paint(); }}, String(i + 1)))) : null),
       card(el('h2', {}, 'Когда нарезается'), el('ul', {}, data.rules.map(t => el('li', {}, t)))));
