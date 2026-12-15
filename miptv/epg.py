@@ -64,6 +64,7 @@ class EpgSnapshot:
         self.built_at, self.error = None, None
         self.pending, self.lock = None, Lock()
         self.last_done = 0.0
+        self.running = False
         self.on_built = None     # подменяется: EPG пересобран — сообщить Stalker
 
     def request(self, schedule=None, delay=3.0):
@@ -84,9 +85,12 @@ class EpgSnapshot:
                 os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 15)
             except (AttributeError, OSError):
                 pass
+            self.running = True
             self.rebuild(schedule)
         except Exception as exc:  # noqa: BLE001 — EPG не должен ломать каналы
             self.error = f"{type(exc).__name__}: {exc}"[:200]
+        finally:
+            self.running = False
 
     def path(self, name, compressed):
         return self.directory / (name + (".xml.gz" if compressed else ".xml"))

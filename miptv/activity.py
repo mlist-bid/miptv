@@ -127,8 +127,8 @@ def busy(services):
             add("extepg", "EPG: скачивание IPTVX / EPG.one", services.extepg.progress)
 
     def own():
-        if services.epg.pending and services.epg.pending.is_alive():
-            add("epg", "Общий EPG панели", "пересборка поставлена в очередь")
+        if services.epg.running:
+            add("epg", "Общий EPG панели", "идёт пересборка")
 
     def kit():
         k = services.kit

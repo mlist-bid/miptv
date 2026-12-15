@@ -120,11 +120,46 @@ def self_stats():
     return rss, fds
 
 
+def process_table(proc="/proc"):
+    """{pid: (имя, состояние, jiffies процессора)} — по /proc, без командных строк (в них бывают ключи доступа)."""
+    table = {}
+    try:
+        names = os.listdir(proc)
+    except OSError:
+        return table
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"{proc}/{name}/stat") as handle:
+                text = handle.read()
+            head, _, tail = text.rpartition(")")
+            fields = tail.split()
+            table[int(name)] = (head.partition("(")[2], fields[0], int(fields[11]) + int(fields[12]))
+        except (OSError, ValueError, IndexError):
+            continue
+    return table
+
+
+def culprits(before, after, limit=5):
+    """Что грузило: процессы по приросту процессорного времени и те, что ждут диск (состояние D), сгруппированные по имени."""
+    groups = {}
+    for pid, (name, state, ticks) in after.items():
+        row = groups.setdefault(name, [0, 0, 0])
+        row[0] += 1
+        row[1] += max(0, ticks - before[pid][2]) if pid in before else 0
+        row[2] += state == "D"
+    total = sum(r[1] for r in groups.values()) or 1
+    top = sorted(groups.items(), key=lambda kv: (kv[1][1], kv[1][2]), reverse=True)[:limit]
+    return ", ".join(f"{name} ×{n}: {100 * ticks / total:.0f}% процессора" + (f", ждут диск: {wait}" if wait else "") for name, (n, ticks, wait) in top)
+
+
 class Health:
     def __init__(self, database, config, engine=None):
         self.db, self.config, self.engine = database, config, engine
         self.before = None
         self.net = None        # (время, rx, tx) прошлого замера
+        self.procs, self.blamed = {}, 0.0   # прошлая таблица процессов и время последней записи «что грузило»
         self.last = None       # монотонное время прошлого замера: если замер опоздал — сама панель/сервер замирали
 
     def channels(self):
@@ -140,6 +175,23 @@ class Health:
                 age = 999
             stale += age > STALE_SECONDS
         return playing, stale
+
+    def blame(self, now, load1, wait, idle):
+        """Сервер перегружен (диск или процессор) — записываем в журнал сбоев, какие процессы это делали (не чаще раза в 10 минут)."""
+        table = process_table()
+        before, self.procs = self.procs, table
+        cores = os.cpu_count() or 1
+        busy = (wait is not None and wait > 25) or (idle is not None and idle < 8) or (load1 or 0) > 2.5 * cores
+        if not busy or not before or monotonic() - self.blamed < 600:
+            return
+        self.blamed = monotonic()
+        text = culprits(before, table)
+        try:
+            from .broken import record
+            record(self.db, "server", {}, "load", None, None,
+                   f"нагрузка {load1:.0f} на {cores} ядрах, ожидание диска {wait or 0:.0f}%, свободно {idle or 0:.0f}% · {text}", now)
+        except Exception:  # noqa: BLE001 — журнал не должен ронять замер
+            pass
 
     def sample(self, now=None):
         now = int(time() if now is None else now) // INTERVAL * INTERVAL
@@ -172,6 +224,7 @@ class Health:
         disk = disk_free_percent(str(self.config.root))
         lag = max(0.0, tick - self.last - INTERVAL) if self.last is not None else 0.0
         self.last = tick
+        self.blame(now, load1, wait, idle)
         with self.db.write() as conn:
             conn.execute("INSERT OR REPLACE INTO health_samples(at,load1,cpu_idle,iowait,steal,mem_free,link_ms,playing,stale,procs,lag,disk_free,net_rx,net_tx,ssh,rss,fds) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                          (now, load1, idle, wait, steal, free, ms, playing, stale, ffmpeg_count(), lag, disk, rx, tx,
