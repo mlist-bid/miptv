@@ -10,6 +10,7 @@ from . import jobtrack
 from .jobcal import Calendar as JobCalendar, calendar_router
 from .extepg import ExtEpg
 from .epgx import FIXED as EPGX_FIXED, Epgx
+from .playerlist import PlayerList
 from .epgx_api import epgx_router, public_routes as epgx_public
 from .extepg_api import extepg_router, public_routes as extepg_public
 from .activity import Presence
@@ -81,6 +82,7 @@ class Services:
         self.extepg = ExtEpg(cfg, cfg.root / "data/extepg")
         self.kit = KitService(cfg.root)
         self.epgx = Epgx(cfg, cfg.root / "data/epgx", self.epgx_sources)
+        self.playerlist = PlayerList(self)
         self.health = Health(self.db, cfg, self.engine)
         self.viewers = Viewers(self.db)
         self.importer = Importer(self.db)
@@ -229,6 +231,7 @@ def create_app(root="/opt/miptv", services=None):
                     if s.extepg.mlist_path().is_file() and "mlist" not in s.epgx.state["sources"]:
                         s.epgx.set_enabled("mlist", True)      # первый раз включаем в EPG-центре сами
                     s.epgx.tick()
+                    s.playerlist.tick()
                 except Exception as exc:
                     LOG.error("Сбой нарезки EPG для плеера (%s)", type(exc).__name__)
 

@@ -312,9 +312,15 @@ async function iptvxView(kind = 'iptvx') {
   dispose: () => clearInterval(timer)};
 }
 
-// ---------- EPG для плеера: нарезка на маленькие файлы (/epgx) ----------
+// ---------- EPG для плеера: нарезка на маленькие файлы ----------
 async function epgxView() {
   let data = await api('/epgx/state');
+  let files = {};
+  async function loadFiles() {
+    const [all, ml, pl] = await Promise.all([api('/stalker/epgall').catch(() => null), api('/extepg/mlist').catch(() => null), api('/epgx/player').catch(() => null)]);
+    files = {all, ml, pl};
+  }
+  await loadFiles();
   const holder = el('div', {className: 'stack'});
   let timer = null;
   const toggle = row => action(row.enabled ? '⏻' : '○', async () => {
@@ -350,12 +356,50 @@ async function epgxView() {
       on ? `Сейчас ничего не режется: все ${on} включённых источников актуальны` + (waiting ? ` (ещё не нарезано: ${waiting})` : '') + '. Сама начнёт, когда обновится исходный файл (IPTVX — в 9:00 и 18:00 по панели, ближайшая проверка около ' + clock(data.next_slot) + ').'
         : 'Ни один источник не включён — нарезать нечего. Нажмите «Включить все» или включите нужные.');
   }
+  const kitCount = data.sources.filter(r => r.id.startsWith('kit-')).length;
   const hub = path => el('a', {className: 'button blue', href: path, target: '_blank', rel: 'noopener'}, 'Открыть в EPG-центре');
+  const metaOf = id => (data.sources.find(r => r.id === id) || {}).meta;
+  const when = (label, value) => el('div', {className: 'muted'}, label + ': ' + (value ? stamp(value) + ' (' + ago(value) + ')' : '—'));
+  const refresh = (text, path, title, after) => action(text, async () => {
+    await api(path, 'POST');
+    tell(title);
+    await new Promise(r => setTimeout(r, 1500));
+    await loadFiles();
+    data = await api('/epgx/state');
+    paint();
+    if (after) after();
+  }, false, title);
+  function filesRows() {
+    const {all, ml, pl} = files;
+    const cut = metaOf('stalker-all'), mcut = metaOf('mlist');
+    const rows = [];
+    rows.push([el('div', {}, el('strong', {}, 'Полный список каналов для плеера'),
+        pl && pl.exists ? when('Список собран', pl.updated) : muted('ещё не собран'),
+        pl && pl.stats ? el('div', {className: 'muted'}, `каналов ${num(pl.stats.total)}: в Stalker ${num(pl.stats.in_stalker)}, в mlist ${num(pl.stats.with_mlist)}, в IPTVX ${num(pl.stats.with_iptvx)}, кинозалов ${num(pl.stats.cinemas)}`) : null,
+        muted('Один канал — одна строка: все названия из Stalker, mlist, IPTVX и наших кинозалов, иконка, ID как в Stalker. Сам пересобирается после обновления источников.')),
+      hub('/epgx/view/all/'), urlCell(location.origin + '/epgx/all/channels.json'),
+      el('div', {className: 'icons'}, refresh('Собрать список', '/epgx/player/rebuild', 'Собираю список каналов в фоне'))]);
+    rows.push([el('div', {}, el('strong', {}, 'EPG сталкер портала отдельно'),
+        all && all.error ? el('div', {}, bad(all.error)) : null,
+        when('Собран из базы Stalker', all && all.built_at), when('Нарезан для EPG-центра', cut && cut.updated),
+        all && all.window ? muted('Окно: ' + all.window + (all.programmes ? ' · ' + num(all.programmes) + ' передач' : '')) : null),
+      hub('/epgx/view/stalker-all/'), urlCell(location.origin + '/epgx/file/stalker-all.xml.gz'),
+      el('div', {className: 'icons'}, refresh('Собрать сейчас', '/stalker/epgall/rebuild', 'Собираю EPG Stalker в фоне, это занимает несколько минут'))]);
+    const copy = ml && ml.copy;
+    rows.push([el('div', {}, el('strong', {}, 'mlist EPG'),
+        when('Гид собран оператором', ml && ml.modified), when('Копия на панели обновлена', copy && copy.at), when('Нарезан для EPG-центра', mcut && mcut.updated),
+        copy && copy.error ? el('div', {}, bad(copy.error)) : null),
+      hub('/epgx/view/mlist/'), urlCell(location.origin + '/epgx/file/mlist.xml.gz'),
+      el('div', {className: 'icons'}, refresh('Обновить', '/extepg/mlist/fetch', 'Скачиваю свежий гид оператора'))]);
+    rows.push([el('div', {}, el('strong', {}, 'Наборы EPG KIT (' + kitCount + ', уже нарезаны)'), muted('Время сборки каждого набора — в EPG-центре и в разделе EPG KIT.')), hub('/kit/view/'), '—', '']);
+    rows.push([el('div', {}, el('strong', {}, 'Все источники EPG-центра'), when('Список источников', Math.max(0, ...data.sources.map(r => (r.meta && r.meta.updated) || 0)) || null)),
+      hub('/epgx/view/'), urlCell(data.urls.index), '']);
+    return rows;
+  }
   let pageNo = 0;
   const PER_PAGE = 12;
   function paint() {
     // наборы EPG KIT уже нарезаны отдельно (EPG-центр → «Все наборы EPG KIT»): здесь их не дублируем
-    const kitCount = data.sources.filter(r => r.id.startsWith('kit-')).length;
     const list = data.sources.filter(r => !r.id.startsWith('kit-'));
     const pages = Math.max(1, Math.ceil(list.length / PER_PAGE));
     pageNo = Math.min(pageNo, pages - 1);
@@ -376,11 +420,7 @@ async function epgxView() {
         ['Список источников (index.json)', urlCell(data.urls.index)], ['Сайт просмотра', urlCell(data.urls.view)],
         ['Канал источника', el('code', {}, '<панель>/epgx/<источник>/channels.json'), ],
         ['Программа канала', el('code', {}, '<панель>/epgx/<источник>/epg/<id канала>.json')]])),
-      card(el('h2', {}, 'Готовые файлы и EPG-центр'), table(['Что', 'EPG-центр (сайт)', 'Адрес целого xml.gz'], [
-        ['EPG сталкер портала отдельно', hub('/epgx/view/stalker-all/'), urlCell(location.origin + '/epgx/file/stalker-all.xml.gz')],
-        ['mlist EPG', hub('/epgx/view/mlist/'), urlCell(location.origin + '/epgx/file/mlist.xml.gz')],
-        ['Наборы EPG KIT (' + kitCount + ', уже нарезаны)', hub('/kit/view/'), '—'],
-        ['Все источники EPG-центра', hub('/epgx/view/'), urlCell(data.urls.index)]])),
+      card(el('h2', {}, 'Готовые файлы и EPG-центр'), table(['Что и когда обновлено', 'EPG-центр (сайт)', 'Адрес', ''], filesRows())),
       card(el('h2', {}, `Источники (${list.length})`),
         kitCount ? muted(`Наборов EPG KIT: ${kitCount} — они уже нарезаны и лежат в EPG-центре (/kit/view/), включать их здесь не нужно.`) : null,
         el('div', {className: 'epgx-table'}, table(['Источник', 'Статус', 'Исходный файл', 'Нарезка', ''], rows)),
@@ -398,7 +438,7 @@ async function epgxView() {
   }
   paint();
   if (data.running) watch();
-  return {node: el('div', {className: 'stack'}, heading('EPG для плеера (папки с маленькими файлами)'),
+  return {node: el('div', {className: 'stack'}, heading('EPG для плеера'),
     muted('Исходные EPG режутся на файлы по каналам: плеер скачивает только нужный канал, а не весь XMLTV. Включите нужные источники и нажмите «Нарезать».'), holder),
   dispose: () => clearInterval(timer)};
 }
