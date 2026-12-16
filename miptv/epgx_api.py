@@ -152,7 +152,7 @@ def public_routes(services):
         """Целые xml.gz: общий EPG Stalker и mlist EPG (приставка может взять готовый файл целиком)."""
         ext = services.extepg
         files = {"stalker-all.xml.gz": services.stalker.epgall.path,
-                 "mlist.xml.gz": (lambda m: m if m.is_file() else ext.mlist_path())(ext.mlist_path().with_name("mlist_all.xml.gz"))}
+                 "mlist.xml.gz": ext.mlist_path()}
         path = files.get(name)
         if path is None or not path.is_file():
             raise HTTPException(404, "Файла нет")

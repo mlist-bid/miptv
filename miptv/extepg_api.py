@@ -123,6 +123,12 @@ def extepg_router(services, require):
     def mlist():
         return ext.check_mlist()
 
+    @router.get("/mlist/coverage")
+    def mlist_coverage():
+        from .mlist_merge import coverage
+        path = ext.mlist_path()
+        return {"ok": True, **coverage(path)} if path.is_file() else {"ok": False, "error": "Копии файла ещё нет"}
+
     @router.get("/mlist/composition")
     def mlist_composition():
         from .mlist_merge import composition

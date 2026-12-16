@@ -88,3 +88,31 @@ def test_mlist_composition(tmp_path):
     r = composition(s)
     assert r["ok"] and r["total"] == 3 and r["explained"] == 2
     assert r["sources"][0]["name"] == "EPG KIT: pl" and r["sources"][0]["in_mlist"] == 2 and r["sources"][0]["share"] == 67
+
+
+def test_mlist_url_from_active_json_and_coverage(tmp_path):
+    import json
+    from miptv.extepg import ExtEpg
+    from miptv.mlist_merge import coverage
+
+    class Resp:
+        def __init__(self, body):
+            self.body = body
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def read(self, n=-1):
+            return self.body
+
+    good = "https://mlist.bid/epg-output/guide-0e41c20138141c4570dfcef4.xml.gz"
+    ext = ExtEpg({}, tmp_path, opener=lambda req, timeout=0: Resp(json.dumps({"url": good}).encode()))
+    assert ext.mlist_url() == good
+    ext.opener = lambda req, timeout=0: Resp(json.dumps({"url": "https://evil.example/x.xml.gz"}).encode())
+    assert ext.mlist_url() == good  # чужой адрес не принимаем
+    f = tmp_path / "g.xml.gz"
+    with gzip.open(f, "wt", encoding="utf-8") as h:
+        h.write('<tv><channel id="a"/><channel id="b"/><programme start="20200101000000 +0000" stop="20200101010000 +0000" channel="a"/>'
+                '<programme start="20990101000000 +0000" stop="20990101010000 +0000" channel="a"/></tv>')
+    c = coverage(f)
+    assert c["channels"] == 2 and c["without_programme"] == 1 and c["ended"] == 0 and c["latest_end"] > 4e9

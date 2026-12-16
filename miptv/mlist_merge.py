@@ -107,3 +107,43 @@ def composition(services):
     value = {"ok": True, "total": len(mlist), "explained": len(covered), "sources": rows}
     _COMPOSITION.update(key=key, value=value)
     return value
+
+
+_COVERAGE = {}
+
+
+def coverage(path):
+    """По файлу гида: сколько каналов, когда у каналов кончается программа (самый ранний/поздний конец), сколько уже без программы."""
+    from datetime import datetime, timedelta, timezone
+    key = (str(path), path.stat().st_mtime)
+    if _COVERAGE.get("key") == key:
+        return _COVERAGE["value"]
+    ends, channels = {}, set()
+
+    def moment(text):
+        try:
+            base = datetime.strptime(text[:14], "%Y%m%d%H%M%S")
+            zone = text[15:20].strip()
+            shift = timedelta(hours=int(zone[1:3]), minutes=int(zone[3:5])) * (-1 if zone[:1] == "-" else 1) if len(zone) == 5 else timedelta()
+            return (base - shift).replace(tzinfo=timezone.utc).timestamp()
+        except (ValueError, IndexError):
+            return None
+    with gzip.open(path, "rb") as src:
+        for _event, el in ET.iterparse(src, events=("end",)):
+            if el.tag == "channel":
+                channels.add(el.get("id") or "")
+            elif el.tag == "programme":
+                stop = moment(el.get("stop") or "")
+                ch = el.get("channel") or ""
+                if stop and stop > ends.get(ch, 0):
+                    ends[ch] = stop
+            el.clear()
+    import time as _time
+    now = _time.time()
+    values = sorted(ends.values())
+    value = {"channels": len(channels), "with_programme": len(ends), "without_programme": len(channels - set(ends)),
+             "ended": sum(1 for v in values if v < now), "next_day": sum(1 for v in values if v < now + 86400),
+             "earliest_end": values[0] if values else None, "latest_end": values[-1] if values else None,
+             "median_end": values[len(values) // 2] if values else None}
+    _COVERAGE.update(key=key, value=value)
+    return value

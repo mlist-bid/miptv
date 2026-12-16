@@ -18,8 +18,8 @@ LOG = logging.getLogger(__name__)
 SOURCE_ID = "stalker-all"
 TITLE = "EPG сталкер портала отдельно"
 MIN_GAP = 3600
-WINDOW_BACK_H = 3
-WINDOW_DAYS = 3
+WINDOW_BACK_H = 7 * 24   # архив: неделя назад
+WINDOW_DAYS = 14         # вперёд — всё, что есть в Stalker (до двух недель)
 STEP_H = 4  # окно читаем кусками, чтобы не грузить MySQL одним большим запросом
 LIMIT_MS = 120000
 
@@ -49,7 +49,7 @@ class StalkerEpgAll:
             self.state = {}
 
     def due(self):
-        return not self.path.is_file() or self.state.get("v") != 2 or time() - self.state.get("built_at", 0) >= MIN_GAP
+        return not self.path.is_file() or self.state.get("v") != 3 or time() - self.state.get("built_at", 0) >= MIN_GAP
 
     def query(self, sql, args=()):
         return self.s.stalker.db.all(sql.replace("SELECT ", f"SELECT /*+ MAX_EXECUTION_TIME({LIMIT_MS}) */ ", 1), args)
@@ -111,7 +111,7 @@ class StalkerEpgAll:
             tmp.replace(self.path)
             self.state = {"built_at": time(), "seconds": round(time() - started, 1), "channels": len(seen), "programmes": programmes,
                           "with_programme": len(with_programme), "size": self.path.stat().st_size, "error": "",
-                          "v": 2, "published": self.state.get("published", False), "window": f"{WINDOW_BACK_H} ч назад … {WINDOW_DAYS} сут. вперёд",
+                          "v": 3, "published": self.state.get("published", False), "window": f"{WINDOW_BACK_H // 24} сут. назад … {WINDOW_DAYS} сут. вперёд",
                           "slice_pending": True}
             self.save()
             self.publish()

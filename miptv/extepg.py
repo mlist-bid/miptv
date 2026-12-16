@@ -32,7 +32,8 @@ PAUSE = 1.5  # секунд между файлами
 RETRY_PAUSE = 180  # пауза перед повторной попыткой упавших файлов (умножается на номер попытки)
 MAX_BYTES = 400 * 1024 * 1024
 MAX_SECONDS = 600
-MLIST_URL = "http://miptv.in.ua/xmlt/mlist_epg.xml.gz"
+MLIST_URL = "http://miptv.in.ua/xmlt/mlist_epg.xml.gz"   # старый файл на Stalker — оператор от него ушёл, оставлен как запасной
+MLIST_ACTIVE = "https://mlist.bid/epg-output/active.json"  # там указан текущий адрес общего гида (имя файла guide-….xml.gz меняется)
 FREE_URL = "https://epgx.net/epg.xml.gz"
 FREE_PAGE = "https://epg.iptvx.one/?p=all"
 SITE_DATE = re.compile(r"Последнее обновление файла EPG:\s*(\d{2})\.(\d{2})\.(\d{4})\s+(\d{2}):(\d{2})")
@@ -358,14 +359,15 @@ class ExtEpg:
     def tick_mlist(self, now):
         """Раз в час смотрим заголовки mlist_epg.xml.gz на Stalker; изменился (или копии ещё нет) — забираем копию для EPG-центра."""
         copy = self.state.get("mlist_copy") or {}
-        if now - copy.get("at", 0) < 3600 and self.mlist_path().is_file():
+        if now - copy.get("at", 0) < 3600 and self.mlist_path().is_file() and copy.get("url"):
             return
         try:
-            head = self.head(MLIST_URL)
+            url = self.mlist_url()
+            head = self.head(url)
         except Exception:  # noqa: BLE001
             self.state["mlist_copy"] = {**copy, "at": now}
             return
-        if not self.mlist_path().is_file() or head.get("modified") != copy.get("modified") or head.get("size") != copy.get("size"):
+        if not self.mlist_path().is_file() or url != copy.get("url") or head.get("modified") != copy.get("modified") or head.get("size") != copy.get("size"):
             self.fetch_mlist()
         else:
             self.state["mlist_copy"] = {**copy, "at": now}
@@ -470,13 +472,25 @@ class ExtEpg:
             return {"modified": parsedate_to_datetime(modified).timestamp() if modified else None,
                     "size": int(response.headers.get("Content-Length") or 0) or None, "etag": response.headers.get("ETag")}
 
+    def mlist_url(self):
+        """Адрес общего гида mlist.bid: его называет active.json (имя файла меняется при каждой сборке). Не ответил — прежний адрес."""
+        try:
+            with self.opener(Request(MLIST_ACTIVE, headers={"User-Agent": "miptv-panel/1.103"}), timeout=15) as response:
+                url = json.loads(response.read(65536).decode("utf-8")).get("url", "")
+            if re.fullmatch(r"https://mlist\.bid/epg-output/guide(?:-[a-f0-9]{24})?\.xml\.gz", url):
+                self.state["mlist_url"] = url
+        except Exception:  # noqa: BLE001
+            pass
+        return self.state.get("mlist_url") or MLIST_URL
+
     def mlist_path(self):
         return self.directory / "mlist" / "mlist_epg.xml.gz"
 
     def check_mlist(self):
-        result = {"url": MLIST_URL, "checked_at": time()}
+        url = self.mlist_url()
+        result = {"url": url, "checked_at": time()}
         try:
-            result.update(self.head(MLIST_URL), ok=True)
+            result.update(self.head(url), ok=True)
         except Exception as error:  # noqa: BLE001
             result.update(ok=False, error=self.explain(error))
         result["copy"] = self.state.get("mlist_copy")
@@ -487,9 +501,10 @@ class ExtEpg:
         target = self.mlist_path()
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_suffix(".part")
+        url = self.mlist_url()
         try:
             size = 0
-            with self.opener(Request(MLIST_URL, headers={"User-Agent": "miptv-panel/1.103"}), timeout=60) as response, tmp.open("wb") as out:
+            with self.opener(Request(url, headers={"User-Agent": "miptv-panel/1.103"}), timeout=60) as response, tmp.open("wb") as out:
                 modified = response.headers.get("Last-Modified")
                 while chunk := response.read(262144):
                     size += len(chunk)
@@ -498,7 +513,7 @@ class ExtEpg:
                     out.write(chunk)
             info = verify(tmp, "mlist_epg.xml.gz")
             tmp.replace(target)
-            self.state["mlist_copy"] = {"at": time(), "ok": True, "size": size, **info,
+            self.state["mlist_copy"] = {"at": time(), "ok": True, "size": size, "url": url, **info,
                                         "modified": parsedate_to_datetime(modified).timestamp() if modified else None}
         except Exception as error:  # noqa: BLE001
             tmp.unlink(missing_ok=True)

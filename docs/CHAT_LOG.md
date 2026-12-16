@@ -459,3 +459,7 @@
 ## 2026-12-15 — v1.174.10
 - stalker_epgall.slice_now(): после сборки сразу epgx.run(only=stalker-all, force=True) (MIN_INTERVAL 1 ч мешал, на сайте висел срез 20:10 со старыми ID); при занятой нарезке повтор в tick().
 - Разбор mlist.bid: /var/www/mlist.bid/refresh-epg.py на «Операторе» — это гид для плейлистов mlist.bid (weekly = панель /iptvx/epg_lite.xml.gz + пер-канальные подмены из БД mlist.bid, источники allowed_sources: панель epg.xml.gz, vantagetv.eu/epg.xml, старый Stalker mlist_epg.xml.gz), cron /etc/cron.d/mlist-epg в 07,10,15,18,22 по Киеву, выход epg-output/guide-*.xml.gz + active.json. Это НЕ сборщик Stalker-файла mlist_epg.xml.gz (его на «Операторе» нет). Источник vantagetv: нет программ для ID vbase/vxmas.
+
+## 2026-12-16 — v1.174.11
+- mlist EPG → общий гид mlist.bid: ExtEpg.mlist_url() читает https://mlist.bid/epg-output/active.json (только https://mlist.bid/epg-output/guide-<24hex>.xml.gz), копия раз в час; старый файл miptv.in.ua/xmlt/mlist_epg.xml.gz больше не используется (оператор ушёл от него). mlist_merge.tick отключён (гид уже содержит всё), остались composition()/coverage().
+- stalker-all: окно −7 сут … +14 сут (v=3, пересборка при обновлении); в EPG-центре раньше было до +3 сут.

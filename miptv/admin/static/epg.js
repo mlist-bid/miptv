@@ -1,4 +1,4 @@
-// Раздел «EPG»: наши каналы (плейлист панели), файл mlist_epg на Stalker, IPTVX (подписка и Free), EPG портала.
+// Раздел «EPG»: наши каналы (плейлист панели), mlist EPG (общий гид mlist.bid), IPTVX (подписка и Free), EPG портала.
 import {action, api, bar, card, copy, el, field, select, table, tell} from './common.js';
 import {kitView} from './kit.js';
 import {calendarView} from './calendar.js';
@@ -75,34 +75,46 @@ async function ownView() {
   return {node};
 }
 
-// ---------- файл mlist_epg.xml.gz на сервере Stalker ----------
+// ---------- mlist EPG: общий гид mlist.bid (guide-….xml.gz) ----------
 async function mlistView() {
   const data = await api('/extepg/mlist');
   const copy = data.copy;
   const hours = data.modified ? (Date.now() / 1000 - data.modified) / 3600 : null;
   const state = !data.ok ? statusLine('late', '✗ Файл не отвечает: ' + data.error)
-    : hours != null && hours > 48 ? statusLine('late', '⚠ Файл на Stalker не обновлялся ' + ago(data.modified) + ' — программа в нём уже могла закончиться. Автоматически его на сервере никто не обновляет (лежит как обычный файл, записан вручную).')
-      : data.modified ? statusLine('done', '✓ Файл перезаписан ' + stamp(data.modified) + ' (' + ago(data.modified) + ')')
-        : statusLine('wait', 'Сервер не сообщает, когда файл перезаписан');
-  const compCard = card(el('h2', {}, 'Из чего собран файл на Stalker'), el('p', {className: 'muted'}, 'Считаю по ID каналов…'));
-  api('/extepg/mlist/composition').then(c => compCard.replaceChildren(el('h2', {}, 'Из чего собран файл на Stalker'),
+    : hours != null && hours > 12 ? statusLine('late', '⚠ Гид не пересобирался ' + ago(data.modified) + ' (скрипт на сервере собирает его в 07, 10, 15, 18 и 22 часа по Киеву).')
+      : data.modified ? statusLine('done', '✓ Гид собран ' + stamp(data.modified) + ' (' + ago(data.modified) + ')')
+        : statusLine('wait', 'Сервер не сообщает, когда файл собран');
+  const covCard = card(el('h2', {}, 'Свежесть программы'), el('p', {className: 'muted'}, 'Считаю по файлу…'));
+  api('/extepg/mlist/coverage').then(c => covCard.replaceChildren(el('h2', {}, 'Свежесть программы'),
+    !c.ok ? el('p', {className: 'muted'}, c.error) : table(['Показатель', 'Значение'], [
+      line('Каналов в гиде', num(c.channels)),
+      line('Без единой передачи', c.without_programme ? bad(num(c.without_programme)) : ok('0')),
+      line('Программа уже закончилась', c.ended ? bad(num(c.ended)) : ok('0')),
+      line('Закончится в ближайшие сутки', num(c.next_day)),
+      line('Раньше всех кончается', c.earliest_end ? stamp(c.earliest_end) : '—'),
+      line('Типичный канал — до', c.median_end ? stamp(c.median_end) : '—'),
+      line('Дальше всех — до', c.latest_end ? stamp(c.latest_end) : '—'),
+    ]))).catch(e => covCard.replaceChildren(el('p', {className: 'muted'}, 'Свежесть: ' + e.message)));
+  const compCard = card(el('h2', {}, 'Из чего собран гид'), el('p', {className: 'muted'}, 'Считаю по ID каналов…'));
+  api('/extepg/mlist/composition').then(c => compCard.replaceChildren(el('h2', {}, 'Из чего собран гид'),
     !c.ok ? el('p', {className: 'muted'}, c.error) : el('div', {},
-      muted(`В файле ${num(c.total)} каналов; из наборов и источников панели совпало ${num(c.explained)}. Сам файл собирается не на панели и не на Stalker (там нет ни cron, ни скриптов) — его кладёт оператор.`),
-      table(['Набор / источник', 'Каналов в нём', 'Из них в mlist', 'Доля'], c.sources.map(r => [r.name, num(r.channels), num(r.in_mlist), r.share + '%']))))).catch(e => compCard.replaceChildren(el('p', {className: 'muted'}, 'Состав: ' + e.message)));
-  const fetchNow = action('Забрать копию сейчас', async () => { tell('Скачиваю файл со Stalker…'); await api('/extepg/mlist/fetch', 'POST'); location.reload(); }, true);
+      muted(`В гиде ${num(c.total)} каналов; из наборов и источников панели совпало ${num(c.explained)}. Гид собирает скрипт refresh-epg.py на сервере «Оператор»: EPG Lite панели + замены по каналам из источников (общий EPG панели, vantagetv.eu, при необходимости файл на Stalker).`),
+      table(['Набор / источник', 'Каналов в нём', 'Из них в гиде', 'Доля'], c.sources.map(r => [r.name, num(r.channels), num(r.in_mlist), r.share + '%']))))).catch(e => compCard.replaceChildren(el('p', {className: 'muted'}, 'Состав: ' + e.message)));
+  const fetchNow = action('Забрать копию сейчас', async () => { tell('Скачиваю гид…'); await api('/extepg/mlist/fetch', 'POST'); location.reload(); }, true);
   const node = el('div', {className: 'stack mlist-page'}, heading('mlist EPG', fetchNow),
-    muted('Плейлист обычных каналов (не кинозалов). Файл собирается на сервере «Сталкер» и лежит в /var/www/miptv.in.ua/xmlt/. Панель смотрит его заголовки и раз в час берёт копию в EPG-центр — там видно каждый канал, когда обновлён и есть ли программа.'),
+    muted('Основной EPG плейлиста обычных каналов (не кинозалов): общий гид mlist.bid. Адрес в плейлисте — url-tvg; имя файла guide-….xml.gz меняется, панель берёт актуальное из active.json. Раз в час панель берёт копию в EPG-центр — там видно каждый канал и до когда у него программа.'),
     state,
     el('div', {className: 'bar'},
       el('a', {className: 'button blue', href: '/epgx/view/mlist/', target: '_blank', rel: 'noopener'}, 'Сайт: каналы mlist EPG'),
       el('a', {className: 'button', href: '/epgx/view/', target: '_blank', rel: 'noopener'}, 'EPG-центр')),
-    card(el('h2', {}, 'Файл на Stalker'), table(['Показатель', 'Значение'], [
+    card(el('h2', {}, 'Гид на сервере'), table(['Показатель', 'Значение'], [
       line('Адрес', urlCell(data.url)),
-      line('Перезаписан', data.modified ? stamp(data.modified) + ' · ' + ago(data.modified) : '—'),
+      line('Собран', data.modified ? stamp(data.modified) + ' · ' + ago(data.modified) : '—'),
       line('Размер', bytes(data.size)),
       line('ETag', data.etag || '—'),
       line('Проверено панелью', stamp(data.checked_at)),
     ])),
+    covCard,
     compCard,
     card(el('h2', {}, 'Копия на панели (для EPG-центра)'), !copy ? el('p', {className: 'muted'}, 'Копии ещё нет — нажмите «Забрать копию сейчас».') : table(['Показатель', 'Значение'], [
       line('Скачана', stamp(copy.at) + ' · ' + ago(copy.at)),
