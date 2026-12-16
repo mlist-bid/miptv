@@ -1,7 +1,7 @@
 // Журнал → «Действия»: кто из админов что нажал в панели и когда. Мелкий шрифт, до 70 строк, фильтры.
 import {action, api, bar, card, displayTime, el} from './common.js';
 
-const PAGES = {epg: 'EPG', 'epg/kit': 'EPG KIT', 'epg/settings': 'Настройки EPG', 'epg/iptvx': 'IPTVX', 'epg/epgone': 'EPG.one', 'epg/epgx': 'EPG для плеера',
+const PAGES = {epg: 'EPG', 'epg/kit': 'EPG KIT', 'epg/settings': 'Настройки EPG', 'epg/iptvx': 'IPTVX', 'epg/epgone': 'EPG.one', 'epg/epgx': 'EPG Player', 'epg/playerlist': 'EPG Player: каналы и сомнения',
   'epg/stalker': 'EPG для Сталкера', overview: 'Обзор', audit: 'Журнал', catalog: 'Каталог фильмов', series: 'Каналы из сериалов', settings: 'Настройки', server: 'Сервер'};
 const where = page => {
   if (!page) return '—';

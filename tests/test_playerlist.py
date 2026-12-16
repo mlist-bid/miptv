@@ -13,67 +13,106 @@ def test_keys_and_tails():
     assert clean("НТВ <span style=color:lime>HD</span>") == "НТВ HD"
     assert key("НТВ <span>HD</span>") == key("НТВ") == "нтв"
     assert key("Кинозал | ShowTime. TOP Comedy") == key("ShowTime TOP COMEDY")
-    assert key("1+1 Україна HD") == "1+1україна"
     assert id_tails("VseTV_4_ntv") == ["4_ntv", "ntv"] and id_tails("plain") == []
 
 
-def test_unify_merges_names_and_keeps_stalker_id():
-    stalker = [ch("VseTV_4_ntv", "НТВ <span>HD</span>", last=50), ch("ShowTime_showtime-top-comedy", "Кинозал | ShowTime. TOP Comedy", last=70),
-               ch("only_stalker", "Единственный")]
-    mlist = [ch("ntv", "НТВ", "НТВ Центр", icon="https://i/ntv.png", last=60), ch("mlist-daily-5971", "Кинозал | ShowTime. TOP Comedy", last=80)]
-    iptvx = [ch("ntv", "НТВ HD", icon="https://i/ntv.png", last=65), ch("lonely", "Одинокий", last=5)]
+def test_base_is_iptvx_and_stalker_names_are_added():
+    iptvx = [ch("ntv", "НТВ", "НТВ HD", icon="https://i/ntv.png", last=60), ch("lonely", "Одинокий", last=5)]
+    stalker = [ch("VseTV_4_ntv", "НТВ <span>HD</span>", last=50), ch("only_stalker", "Единственный", last=9),
+               ch("ShowTime_showtime-top-comedy", "Кинозал | ShowTime. TOP Comedy", last=70)]
     panel = [{"slug": "showtime-top-comedy", "name": "ShowTime TOP COMEDY"}]
-    rows = {r["id"]: r for r in unify(stalker, mlist, iptvx, panel)}
-    ntv = rows["VseTV_4_ntv"]
-    assert ntv["stalker"] == "VseTV_4_ntv" and ntv["mlist"] == "ntv" and ntv["iptvx"] == "ntv"
-    assert "НТВ Центр" in ntv["names"] and ntv["icon"] == "https://i/ntv.png" and ntv["last"] == 65
-    top = rows["ShowTime_showtime-top-comedy"]
-    assert top["mlist"] == "mlist-daily-5971" and top["panel"] == "ShowTime TOP COMEDY" and "ShowTime TOP COMEDY" in top["names"]
-    assert top["last"] == 80
-    assert rows["only_stalker"]["mlist"] is None and rows["only_stalker"]["stalker"] == "only_stalker"
-    # канал есть только в IPTVX: отдельная строка со своим ID, не в Stalker
-    assert rows["lonely"]["stalker"] is None and rows["lonely"]["iptvx"] == "lonely"
-    # привязанные внешние каналы не дублируются отдельными строками
-    assert "ntv" not in rows and "mlist-daily-5971" not in rows
+    rows, doubts = unify(iptvx, stalker, panel)
+    by = {r["id"]: r for r in rows}
+    ntv = by["ntv"]  # ID берётся из IPTVX
+    assert ntv["iptvx"] == "ntv" and ntv["stalker"] == ["VseTV_4_ntv"] and ntv["prog"] == "VseTV_4_ntv" and ntv["icon"] == "https://i/ntv.png"
+    assert "VseTV_4_ntv" not in by and not doubts
+    assert by["lonely"]["stalker"] == [] and by["lonely"]["prog"] is None
+    assert by["only_stalker"]["iptvx"] is None and by["only_stalker"]["why"] == "нет в IPTVX"
+    top = by["ShowTime_showtime-top-comedy"]
+    assert top["panel"] == "ShowTime TOP COMEDY" and "ShowTime TOP COMEDY" in top["names"] and top["iptvx"] is None
 
 
-def test_ambiguous_names_not_merged():
-    stalker = [ch("x_discovery", "Discovery")]
-    iptvx = [ch(f"d{i}", "Discovery") for i in range(6)]
-    row = next(r for r in unify(stalker, [], iptvx) if r["id"] == "x_discovery")
-    assert row["iptvx"] is None
+def test_ambiguous_goes_to_doubts_not_merged():
+    iptvx = [ch("nashe", "Наше", "Наше SD"), ch("nashe-music", "#НАШЕ music", "#НАШЕ"), ch("nashe-krutoe", "Наше крутое")]
+    stalker = [ch("VseTV_Kino_nashe-hd", "Наше"), ch("x_krutoe", "Наше крутое HD")]
+    rows, doubts = unify(iptvx, stalker)
+    by = {r["id"]: r for r in rows}
+    assert "VseTV_Kino_nashe-hd" in by and by["VseTV_Kino_nashe-hd"]["iptvx"] is None  # не склеено
+    assert doubts and doubts[0]["stalker"] == "VseTV_Kino_nashe-hd" and {c["id"] for c in doubts[0]["cands"]} == {"nashe", "nashe-music"}
+    assert by["nashe-krutoe"]["stalker"] == ["x_krutoe"]
+    assert "Наше крутое" not in by["nashe"]["names"] and "Наше крутое" not in by["nashe-music"]["names"]
+    # решение человека применяется
+    rows2, doubts2 = unify(iptvx, stalker, ov={"links": {"VseTV_Kino_nashe-hd": "nashe"}})
+    assert {r["id"]: r for r in rows2}["nashe"]["stalker"] == ["VseTV_Kino_nashe-hd"] and not doubts2
 
 
-def test_http_list_and_rebuild(authorized, services):
+def test_overrides_edit_id_and_names():
+    iptvx = [ch("a", "Альфа", "Альфа HD", "Лишнее")]
+    rows, _ = unify(iptvx, [], ov={"ids": {"a": "alfa-new"}, "add": {"a": ["Альфа плюс"]}, "drop": {"a": ["Лишнее"]}})
+    r = rows[0]
+    assert r["id"] == "alfa-new" and r["key"] == "a" and r["edited"] and "Альфа плюс" in r["names"] and "Лишнее" not in r["names"]
+
+
+def test_http_list_xml_and_edit(authorized, services):
     client, csrf = authorized
     base = services.epgx.directory
 
-    def put(source, channels, epg=None):
+    def put(source, channels):
         folder = base / source
         (folder / "epg").mkdir(parents=True, exist_ok=True)
         (folder / "channels.json.gz").write_bytes(gzip.compress(json.dumps({"updated": 1, "channels": channels}).encode()))
         (folder / "meta.json").write_text(json.dumps({"updated": 100, "channels": len(channels), "programmes": 1, "seconds": 1}))
-        for cid, items in (epg or {}).items():
-            (folder / "epg" / (quote(cid, safe="") + ".json.gz")).write_bytes(gzip.compress(json.dumps({"epg_data": items}).encode()))
         services.epgx.state["sources"].setdefault(source, {})["enabled"] = True
 
-    prog = [{"time": 1790000000, "time_to": 1790003600, "name": "Новости", "descr": "Кратко"}]
-    put("stalker-all", [ch("VseTV_4_ntv", "НТВ", last=1790003600)], {"VseTV_4_ntv": prog})
-    put("mlist", [ch("ntv", "НТВ Центр")])
-    put("iptvx", [ch("ntv", "НТВ HD", icon="https://i/ntv.png")])
+    put("stalker-all", [ch("VseTV_4_ntv", "НТВ", last=1790003600)])
+    put("iptvx", [ch("ntv", "НТВ", "НТВ HD", icon="https://i/ntv.png"), ch("one", "Один")])
+    stalker_file = services.stalker.epgall.path
+    stalker_file.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(stalker_file, "wt", encoding="utf-8") as f:
+        f.write('<?xml version="1.0"?>\n<tv>\n<channel id="VseTV_4_ntv"><display-name>НТВ</display-name></channel>\n'
+                '<programme start="20261126100000 +0000" stop="20261126110000 +0000" channel="VseTV_4_ntv"><title>Новости Stalker</title></programme>\n</tv>\n')
+    iptvx_file = services.extepg.path("iptvx", "epg_lite.xml.gz")
+    iptvx_file.parent.mkdir(parents=True, exist_ok=True)
+    iptvx_file.write_bytes(gzip.compress('<tv><programme start="20261126100000 +0000" stop="20261126110000 +0000" channel="ntv"><title>Новости IPTVX</title></programme>'
+                                         '<programme start="20261126100000 +0000" stop="20261126110000 +0000" channel="one"><title>Фильм IPTVX</title></programme></tv>'.encode()))
     assert client.get("/epgx/all/channels.json").status_code == 404
     assert client.post("/api/admin/epgx/player/rebuild").status_code == 403
     services.playerlist.build(force=True)
     data = client.get("/epgx/all/channels.json").json()
-    assert data["channels"][0]["id"] == "VseTV_4_ntv" and data["stats"]["in_stalker"] == 1 and "НТВ Центр" in data["channels"][0]["names"]
-    state = client.get("/api/admin/epgx/player").json()
-    assert state["exists"] and state["stats"]["total"] == 1
+    ids = {r["id"]: r for r in data["channels"]}
+    assert set(ids) == {"ntv", "one"} and ids["ntv"]["stalker"] == ["VseTV_4_ntv"] and data["stats"]["iptvx"] == 2
+    xml = gzip.decompress(client.get("/epgx/file/player.xml.gz").content).decode()
+    assert "Новости Stalker" in xml and "Новости IPTVX" not in xml and "Фильм IPTVX" in xml and '<channel id="ntv">' in xml
     page = client.get("/epgx/view/all/")
-    assert page.status_code == 200 and "НТВ Центр" in page.text and "VseTV_4_ntv" in page.text and "i/ntv.png" in page.text
-    assert "НТВ" in client.get("/epgx/view/all/?q=центр").text and "Ничего" not in client.get("/epgx/view/all/?q=центр").text
-    one = client.get("/epgx/view/all/VseTV_4_ntv")
-    assert one.status_code == 200 and "Новости" in one.text and "Где есть программа" in one.text
-    assert client.get("/epgx/view/all/nope").status_code == 404
-    assert client.post("/api/admin/epgx/player/rebuild", headers=csrf).status_code == 200
-    # маршруты общих источников не сломаны
+    assert page.status_code == 200 and "НТВ HD" in page.text and "i/ntv.png" in page.text
+    assert "Один" in client.get("/epgx/view/all/?q=один").text
+    assert client.get("/epgx/view/all/ntv").status_code == 200 and client.get("/epgx/view/all/nope").status_code == 404
+    # правки: новый ID и название
+    assert client.post("/api/admin/epgx/player/edit", json={"key": "one", "new_id": "odin", "add": ["Первый"]}, headers=csrf).status_code == 200
+    for _ in range(100):
+        if not services.playerlist.running:
+            break
+        import time
+        time.sleep(0.1)
+    ids = {r["id"]: r for r in client.get("/epgx/all/channels.json").json()["channels"]}
+    assert "odin" in ids and "Первый" in ids["odin"]["names"]
+    found = client.get("/api/admin/epgx/player/channels?q=перв").json()
+    assert found["total"] == 1 and found["rows"][0]["key"] == "one"
+    assert client.get("/api/admin/epgx/player/doubts").json() == {"doubts": []}
+    # расписание нарезки
+    bad = client.put("/api/admin/epgx/schedule", json={"id": "iptvx", "mode": "times", "times": ["99:00"]}, headers=csrf)
+    assert bad.status_code == 422
+    good = client.put("/api/admin/epgx/schedule", json={"id": "iptvx", "mode": "times", "times": ["9:00", "18:30"]}, headers=csrf)
+    assert good.status_code == 200 and next(s for s in good.json()["sources"] if s["id"] == "iptvx")["sched"] == {"mode": "times", "times": ["09:00", "18:30"]}
     assert client.get("/epgx/view/").status_code == 200 and client.get("/epgx/index.json").status_code == 200
+
+
+def test_schedule_due_modes(services):
+    epgx = services.epgx
+    src = next(s for s in epgx.sources() if s["id"] == "iptvx")
+    epgx.set_schedule("iptvx", "manual", [])
+    assert epgx.due(src, 10**10) is False
+    epgx.set_schedule("iptvx", "auto", [])
+    assert epgx.schedule("iptvx") == {"mode": "auto", "times": []}
+    slot = epgx.last_slot(["00:00", "12:00"], 1790000000)
+    assert slot is not None and slot <= 1790000000 and 1790000000 - slot < 86400

@@ -46,6 +46,24 @@ class BulkInput(BaseModel):
     prefix: str | None = Field(default=None, max_length=32)
 
 
+class DecideInput(BaseModel):
+    stalker: str = Field(min_length=1, max_length=300)
+    target: str = Field("", max_length=300)
+
+
+class EditInput(BaseModel):
+    key: str = Field(min_length=1, max_length=300)
+    new_id: str | None = Field(None, max_length=200)
+    add: list[str] = Field(default_factory=list, max_length=20)
+    drop: list[str] = Field(default_factory=list, max_length=20)
+
+
+class ScheduleInput(BaseModel):
+    id: str = Field(max_length=64)
+    mode: str = Field(max_length=10)
+    times: list[str] = Field(default_factory=list, max_length=6)
+
+
 class RunInput(BaseModel):
     id: str | None = Field(default=None, max_length=64)
     prefix: str | None = Field(default=None, max_length=32)
@@ -127,6 +145,38 @@ def epgx_router(services, require):
         services.playerlist.build_async(force=True)
         return services.playerlist.status() | {"running": True}
 
+    @router.get("/player/channels")
+    def player_channels(q: str = "", only: str = "", p: int = 1):
+        return services.playerlist.find(q, only, p)
+
+    @router.get("/player/doubts")
+    def player_doubts():
+        data = services.playerlist.data() or {}
+        return {"doubts": data.get("doubts", [])}
+
+    @router.post("/player/decide")
+    def player_decide(body: DecideInput):
+        services.playerlist.decide(body.stalker, body.target)
+        return {"ok": True}
+
+    @router.post("/player/edit")
+    def player_edit(body: EditInput):
+        services.playerlist.edit(body.key, body.new_id, body.add, body.drop)
+        return {"ok": True}
+
+    @router.post("/player/reset")
+    def player_reset(body: EditInput):
+        services.playerlist.reset(body.key)
+        return {"ok": True}
+
+    @router.put("/schedule")
+    def schedule(body: ScheduleInput, request: Request):
+        try:
+            epgx.set_schedule(body.id, body.mode, body.times)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+        return epgx.summary(base_url(cfg, request))
+
     return router
 
 
@@ -151,7 +201,7 @@ def public_routes(services):
             return Response(status_code=404, headers=CORS)
         return send_packed(request, body, make_etag(info), info.st_mtime)
 
-    # ---------- единый список каналов для плеера: /epgx/all/channels.json и сайт /epgx/view/all/ (до общих маршрутов {source}) ----------
+    # ---------- EPG Player: единый список каналов (до общих маршрутов {source}) ----------
     plist = services.playerlist
     ALL_PER_PAGE = 60
 
@@ -162,14 +212,7 @@ def public_routes(services):
         info = plist.path.stat()
         return send_packed(request, plist.path.read_bytes(), make_etag(info), info.st_mtime)
 
-    def pick_programme(row):
-        for source in PRIORITY_SOURCES:
-            for item in row["src"]:
-                if item["s"] == source:
-                    path = epgx.channel_file(source, item["id"])
-                    if path is not None and path.is_file():
-                        return source, item["id"], path
-        return None, None, None
+    WHY = {"": "", "по ID": "по ID", "по названию": "по названию", "решение": "по вашему решению", "нет в IPTVX": "нет в IPTVX"}
 
     @router.get("/epgx/view/all")
     @router.get("/epgx/view/all/")
@@ -177,39 +220,46 @@ def public_routes(services):
         tz = zone(cfg.get("EPG_TIMEZONE", "Europe/Berlin"))
         data = plist.data()
         if not data:
-            return page("Полный список каналов для плеера", "<p>Список ещё не собран. Он появится после первой нарезки источников (панель → EPG для плеера → «Собрать список»).</p>")
-        needle = q.strip().casefold()
-        rows = [r for r in data["channels"]
-                if (not needle or needle in r["id"].casefold() or any(needle in n.casefold() for n in r["names"]))
-                and (only != "stalker" or r["stalker"]) and (only != "nostalker" or not r["stalker"]) and (only != "cinema" or r["panel"])]
-        pages = max(1, -(-len(rows) // ALL_PER_PAGE))
-        p = min(max(p, 1), pages)
+            return page("EPG Player — все каналы", "<p>Список ещё не собран. Он появится после нарезки IPTVX и «EPG сталкер портала отдельно» "
+                        "(панель → EPG Player → «Собрать список»).</p>")
+        found = plist.find(q, only, p, ALL_PER_PAGE)
         out = []
-        for r in rows[(p - 1) * ALL_PER_PAGE:p * ALL_PER_PAGE]:
+        for r in found["rows"]:
             icon = f"<img class=ico loading=lazy src='{html.escape(r['icon'], quote=True)}' alt=''>" if r["icon"].startswith(("http://", "https://")) else ""
             link = f"/epgx/view/all/{html.escape(quote(r['id'], safe=''))}"
-            main, rest = (r["names"] or [r["id"]])[0], r["names"][1:]
-            chips = " ".join(f"<span class='src s-{x['s']}'>{html.escape({'stalker-all': 'Stalker', 'mlist': 'mlist', 'iptvx': 'IPTVX'}[x['s']])}</span>" for x in r["src"])
+            main, rest = r["names"][0], r["names"][1:]
+            chips = []
+            if r["iptvx"]:
+                chips.append("<span class='src s-iptvx'>IPTVX</span>")
+            if r["stalker"]:
+                chips.append("<span class='src s-stalker-all'>Stalker</span>")
+            else:
+                chips.append("<span class='src s-none'>нет в Stalker</span>")
+            if not r["iptvx"]:
+                chips.append("<span class='src s-none'>нет в IPTVX</span>")
             if r["panel"]:
-                chips += " <span class='src s-panel'>кинозал</span>"
+                chips.append("<span class='src s-panel'>кинозал</span>")
             out.append(f"<tr><td>{icon}</td><td><a class=nm href='{link}'>{html.escape(main)}</a>"
                        + (f"<div class=alt>{' <i>·</i> '.join(html.escape(n) for n in rest)}</div>" if rest else "")
-                       + f"</td><td><code>{html.escape(r['id'])}</code><div>{chips}</div></td><td class=t>{stamp(r['last'], tz)}</td></tr>")
+                       + f"</td><td><code>{html.escape(r['id'])}</code><div>{''.join(chips)}</div></td><td class=t>{stamp(r['last'], tz)}</td></tr>")
         keep = f"q={html.escape(quote(q))}&only={html.escape(only)}"
         nav = []
-        if p > 1:
-            nav.append(f"<a href='?{keep}&p={p - 1}'>← назад</a>")
-        nav.append(f"страница {p} из {pages}")
-        if p < pages:
-            nav.append(f"<a href='?{keep}&p={p + 1}'>вперёд →</a>")
+        if found["page"] > 1:
+            nav.append(f"<a href='?{keep}&p={found['page'] - 1}'>← назад</a>")
+        nav.append(f"страница {found['page']} из {found['pages']}")
+        if found["page"] < found["pages"]:
+            nav.append(f"<a href='?{keep}&p={found['page'] + 1}'>вперёд →</a>")
         st = data["stats"]
-        filters = " · ".join(f"<a href='?only={k}'>{t}</a>" for k, t in (("", "все"), ("stalker", "есть в Stalker"), ("nostalker", "нет в Stalker"), ("cinema", "кинозалы ShowTime")))
-        head = (f"<p class=dim>Список собран {stamp(data['updated'], tz)} · каналов {st['total']} (в Stalker {st['in_stalker']}, "
-                f"есть в mlist {st['with_mlist']}, в IPTVX {st['with_iptvx']}, кинозалов {st['cinemas']}) · "
-                f"<a href='/epgx/all/channels.json'>channels.json для плеера</a></p><p class=dim>ID — как в Stalker портале; у каналов, которых там нет, — ID источника. "
-                f"В одной строке собраны все названия канала из разных источников. Показано {len(rows)}. Фильтр: {filters}</p>")
-        form = f"<form class=bar><input type=hidden name=only value='{html.escape(only)}'><input name=q value='{html.escape(q, quote=True)}' size=40 placeholder='Поиск по любому названию или ID'> <button>Найти</button></form>"
-        return page("Полный список каналов для плеера", head + form + "<table class=all><tr><th></th><th>Канал и все его названия</th><th>EPG ID</th><th>Программа до</th></tr>"
+        filters = " · ".join(f"<a href='?only={k}'>{t}</a>" for k, t in (("", "все"), ("iptvx", "есть в IPTVX"), ("both", "и в IPTVX, и в Stalker"),
+                                                                       ("stalker", "только Stalker"), ("cinema", "кинозалы ShowTime")))
+        head = (f"<p class=dim>Собран {stamp(data['updated'], tz)} · каналов {st['total']} (из IPTVX {st['iptvx']}, из них с программой Stalker {st['stalker_linked']}; "
+                f"только в Stalker {st['only_stalker']}; кинозалов {st['cinemas']}; сомнений {st['doubts']}) · "
+                f"<a href='/epgx/all/channels.json'>channels.json</a> · <a href='/epgx/file/player.xml.gz'>player.xml.gz</a> · <a href='/epgx/view/player/'>нарезка по каналам</a></p>"
+                f"<p class=dim>ID — как в IPTVX лайт; у каналов, которых там нет, — ID из Stalker. В строке — все названия канала. Программа берётся из Stalker портала. "
+                f"Показано {found['total']}. Фильтр: {filters}</p>")
+        form = (f"<form class=bar><input type=hidden name=only value='{html.escape(only)}'><input name=q value='{html.escape(q, quote=True)}' size=40 "
+                "placeholder='Поиск по любому названию или ID'> <button>Найти</button></form>")
+        return page("EPG Player — все каналы", head + form + "<table class=all><tr><th></th><th>Канал и все его названия</th><th>EPG ID</th><th>Программа до</th></tr>"
                     + "".join(out) + "</table><p class=bar>" + " · ".join(nav) + "</p>")
 
     @router.get("/epgx/view/all/{channel_id:path}")
@@ -219,10 +269,14 @@ def public_routes(services):
         if row is None:
             return HTMLResponse("Канал не найден", status_code=404)
         tz = zone(cfg.get("EPG_TIMEZONE", "Europe/Berlin"))
-        source, sid, path = pick_programme(row)
-        items = []
-        if path:
-            items = epgx.read_json(path)["epg_data"]
+        path, label_src = None, ""
+        for source, cid, label in (("player", row["id"], "EPG Player"), ("stalker-all", row["prog"], "Stalker портал"), ("iptvx", row["iptvx"], "IPTVX")):
+            if cid:
+                candidate = epgx.channel_file(source, cid)
+                if candidate is not None and candidate.is_file():
+                    path, label_src = candidate, label
+                    break
+        items = epgx.read_json(path)["epg_data"] if path else []
         days, rows = None, []
         for item in items:
             moment = datetime.fromtimestamp(item["time"], tz)
@@ -233,26 +287,27 @@ def public_routes(services):
             minutes = max(0, round((item["time_to"] - item["time"]) / 60))
             rows.append(f"<tr><td class=t>{stamp(item['time'], tz, '%H:%M')}</td><td class=t>{minutes} мин</td>"
                         f"<td>{html.escape(item['name'])}</td><td class=dim>{html.escape(item['descr'])}</td></tr>")
-        label = {"stalker-all": "EPG Stalker отдельно", "mlist": "mlist EPG", "iptvx": "IPTVX"}
         srcs = []
-        for item in row["src"]:
-            meta = epgx.meta(item["s"]) or {}
-            srcs.append(f"<tr><td>{label[item['s']]}</td><td><code>{html.escape(item['id'])}</code></td><td class=t>{stamp(item['last'], tz)}</td>"
-                        f"<td class=t>{stamp(meta.get('updated'), tz)}</td><td><a href='/epgx/view/{item['s']}/{html.escape(quote(item['id'], safe=''))}'>программа</a></td></tr>")
+        if row["iptvx"]:
+            meta = epgx.meta("iptvx") or {}
+            srcs.append(f"<tr><td>IPTVX лайт</td><td><code>{html.escape(row['iptvx'])}</code></td><td class=t>{stamp(meta.get('updated'), tz)}</td>"
+                        f"<td><a href='/epgx/view/iptvx/{html.escape(quote(row['iptvx'], safe=''))}'>программа</a></td></tr>")
+        for sid in row["stalker"]:
+            meta = epgx.meta("stalker-all") or {}
+            mark = " <b>(используется)</b>" if sid == row["prog"] else ""
+            srcs.append(f"<tr><td>Stalker портал{mark}</td><td><code>{html.escape(sid)}</code></td><td class=t>{stamp(meta.get('updated'), tz)}</td>"
+                        f"<td><a href='/epgx/view/stalker-all/{html.escape(quote(sid, safe=''))}'>программа</a></td></tr>")
         names = "".join(f"<li>{html.escape(n)}</li>" for n in row["names"])
-        icon = f"<img class=ico loading=lazy src='{html.escape(row['icon'], quote=True)}' alt=''> " if row["icon"].startswith(("http://", "https://")) else ""
-        body = (f"<p class=dim><a href='/epgx/view/all/'>← весь список</a> · EPG ID <code>{html.escape(row['id'])}</code>"
-                + (" · нет в Stalker" if not row["stalker"] else "")
+        icon = (f"<p><img class=ico loading=lazy src='{html.escape(row['icon'], quote=True)}' alt=''></p>"
+                if row["icon"].startswith(("http://", "https://")) else "")
+        body = (icon + f"<p class=dim><a href='/epgx/view/all/'>← весь список</a> · EPG ID <code>{html.escape(row['id'])}</code>"
+                + (" · нет в IPTVX" if not row["iptvx"] else "") + (" · нет в Stalker" if not row["stalker"] else "")
                 + f" · программа до <b>{stamp(row['last'], tz)}</b></p><h2>Все названия</h2><ul>{names}</ul>"
-                "<h2>Где есть программа</h2><table><tr><th>Источник</th><th>ID в источнике</th><th>Программа до</th><th>Источник обновлён</th><th></th></tr>"
-                + "".join(srcs) + "</table>"
-                + (f"<h2>Телепрограмма</h2><p class=dim>Показана из «{label[source]}» · передач {len(items)}</p>"
+                "<h2>Откуда канал</h2><table><tr><th>Источник</th><th>ID в источнике</th><th>Источник нарезан</th><th></th></tr>" + "".join(srcs) + "</table>"
+                + (f"<h2>Телепрограмма</h2><p class=dim>Из «{label_src}» · передач {len(items)}</p>"
                    "<table><tr><th>Время</th><th>Длит.</th><th>Название</th><th>Описание</th></tr>" + "".join(rows) + "</table>" if rows
                    else "<h2>Телепрограмма</h2><p class=dim>Программы нет: источники ещё не нарезаны или в них пусто.</p>"))
-        return page((row["names"] or [row["id"]])[0], icon_title(icon) + body)
-
-    def icon_title(icon):
-        return f"<p>{icon}</p>" if icon else ""
+        return page(row["names"][0], body)
 
     @router.api_route("/epgx/index.json", methods=["GET", "HEAD"])
     def index(request: Request):
@@ -267,7 +322,7 @@ def public_routes(services):
         """Целые xml.gz: общий EPG Stalker и mlist EPG (приставка может взять готовый файл целиком)."""
         ext = services.extepg
         files = {"stalker-all.xml.gz": services.stalker.epgall.path,
-                 "mlist.xml.gz": ext.mlist_path()}
+                 "mlist.xml.gz": ext.mlist_path(), "player.xml.gz": services.playerlist.xml_path}
         path = files.get(name)
         if path is None or not path.is_file():
             raise HTTPException(404, "Файла нет")

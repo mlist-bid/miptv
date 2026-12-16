@@ -307,8 +307,53 @@ class Epgx:
         threading.Thread(target=self.work, args=(only, force, scheduled), daemon=True, name="epgx").start()
         return True
 
+    def last_slot(self, times, now):
+        """Последнее по времени «окно» из расписания («09:00», «18:30»), которое уже наступило (unix-секунды), или None."""
+        from .extepg import zone
+        tz = zone(self.config.get("EPG_TIMEZONE", "Europe/Berlin"))
+        moment = datetime.fromtimestamp(now, tz)
+        best = None
+        for text in times:
+            try:
+                hour, minute = (int(x) for x in text.split(":"))
+            except (ValueError, AttributeError):
+                continue
+            for back in (0, 1):
+                slot = (moment - timedelta(days=back)).replace(hour=hour, minute=minute, second=0, microsecond=0)
+                if slot <= moment and (best is None or slot > best):
+                    best = slot
+        return best.timestamp() if best else None
+
+    def schedule(self, source_id):
+        sched = self.entry(source_id).get("sched") or {}
+        mode = sched.get("mode") if sched.get("mode") in ("auto", "times", "manual") else "auto"
+        return {"mode": mode, "times": [t for t in sched.get("times", []) if re.fullmatch(r"\d{1,2}:\d{2}", str(t))][:6]}
+
+    def set_schedule(self, source_id, mode, times):
+        if source_id not in {s["id"] for s in self.sources()}:
+            raise ValueError("Неизвестный источник")
+        if mode not in ("auto", "times", "manual"):
+            raise ValueError("Неизвестный режим")
+        clean_times = []
+        for text in times or []:
+            if not re.fullmatch(r"\d{1,2}:\d{2}", str(text)) or int(str(text).split(":")[0]) > 23 or int(str(text).split(":")[1]) > 59:
+                raise ValueError("Время указывайте как 09:00")
+            clean_times.append("%02d:%s" % (int(str(text).split(":")[0]), str(text).split(":")[1]))
+        if mode == "times" and not clean_times:
+            raise ValueError("Укажите хотя бы одно время")
+        with self.lock:
+            self.entry(source_id)["sched"] = {"mode": mode, "times": clean_times}
+        self.save_state()
+
     def due(self, source, now):
         entry, meta = self.entry(source["id"]), self.meta(source["id"])
+        sched = self.schedule(source["id"])
+        if sched["mode"] == "manual":
+            return False
+        if sched["mode"] == "times":
+            slot = self.last_slot(sched["times"], now)
+            if slot is None or (meta and meta.get("updated", 0) >= slot):
+                return False
         path = Path(source["path"])
         try:
             info = path.stat()
@@ -374,7 +419,7 @@ class Epgx:
             rows.append({"id": source["id"], "name": source["name"], "enabled": bool(entry.get("enabled")),
                          "source_exists": path.is_file(), "source_size": path.stat().st_size if path.is_file() else None,
                          "source_at": path.stat().st_mtime if path.is_file() else None, "meta": meta,
-                         "error": entry.get("error"), "error_at": entry.get("error_at"),
+                         "error": entry.get("error"), "error_at": entry.get("error_at"), "sched": self.schedule(source["id"]),
                          "abc": self.abc_summary(source, base, entry),
                          "urls": {"channels": f"{base}/epgx/{source['id']}/channels.json",
                                   "view": f"{base}/epgx/view/{source['id']}/"} if meta else None})

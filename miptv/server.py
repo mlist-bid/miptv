@@ -113,6 +113,8 @@ class Services:
             out.append({"id": key, "name": name, "path": self.extepg.path(group, file)})
         if self.stalker.epgall.path.is_file():
             out.append({"id": "stalker-all", "name": "EPG сталкер портала отдельно (все каналы, что уходят в Stalker)", "path": self.stalker.epgall.path})
+        if self.playerlist.xml_path.is_file():
+            out.append({"id": "player", "name": "EPG Player (единый список: IPTVX + Stalker + кинозалы)", "path": self.playerlist.xml_path})
         if self.extepg.mlist_path().is_file():
             out.append({"id": "mlist", "name": "mlist EPG (общий гид mlist.bid, guide-….xml.gz)", "path": self.extepg.mlist_path()})
         try:
@@ -230,6 +232,8 @@ def create_app(root="/opt/miptv", services=None):
                 try:
                     if s.extepg.mlist_path().is_file() and "mlist" not in s.epgx.state["sources"]:
                         s.epgx.set_enabled("mlist", True)      # первый раз включаем в EPG-центре сами
+                    if s.playerlist.xml_path.is_file() and "player" not in s.epgx.state["sources"]:
+                        s.epgx.set_enabled("player", True)     # EPG Player: первый раз включаем в EPG-центре сами
                     s.epgx.tick()
                     s.playerlist.tick()
                 except Exception as exc:
@@ -394,7 +398,7 @@ def create_app(root="/opt/miptv", services=None):
     @app.get("/admin/static/{asset}")
     def static(asset: str, request: Request):
         if asset not in {"logo.jpg", "app.js", "common.js", "login.js", "style.css", "hls.min.js", "hls.LICENSE", "player.js",
-                         "playlists.js", "countries.js", "channels.js", "viewers.js", "tvsettings.js", "series.js", "epgimport.js", "newfilms.js", "journal.js", "changelog.js", "stalker.js", "fleet.js", "pulse.js", "epgsettings.js", "actions.js", "epgsite.js", "stalkeredit.js", "epg.js", "calendar.js", "kit.js", "health.js", "shell.js", "icons.svg", "i18n.js", "uk.json"}:
+                         "playlists.js", "countries.js", "channels.js", "viewers.js", "tvsettings.js", "series.js", "epgimport.js", "newfilms.js", "journal.js", "changelog.js", "stalker.js", "fleet.js", "pulse.js", "epgsettings.js", "epgplayer.js", "actions.js", "epgsite.js", "stalkeredit.js", "epg.js", "calendar.js", "kit.js", "health.js", "shell.js", "icons.svg", "i18n.js", "uk.json"}:
             return Response(status_code=404)
         return serve(asset, request)
 
