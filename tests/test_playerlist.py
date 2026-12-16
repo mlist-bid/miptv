@@ -85,6 +85,16 @@ def test_http_list_xml_and_edit(authorized, services):
     assert "Новости Stalker" in xml and "Новости IPTVX" not in xml and "Фильм IPTVX" in xml and '<channel id="ntv">' in xml
     page = client.get("/epgx/view/all/")
     assert page.status_code == 200 and "НТВ HD" in page.text and "i/ntv.png" in page.text
+    # вошли в панель — на странице есть правка; без входа — только просмотр
+    assert "data-key='ntv'" in page.text and "/epgx/view/edit.js" in page.text and "Вы вошли в панель" in page.text
+    assert "csrf" in client.get("/epgx/view/edit.js").text and "data-key=" in client.get("/epgx/view/all/ntv").text.replace("class=editbox ", "")
+    saved_cookies = dict(client.cookies)
+    client.cookies.clear()
+    anon = client.get("/epgx/view/all/")
+    assert "data-key" not in anon.text and "edit.js" not in anon.text and "Вы вошли" not in anon.text
+    assert "editbox" not in client.get("/epgx/view/all/ntv").text
+    for name, value in saved_cookies.items():
+        client.cookies.set(name, value)
     assert "Один" in client.get("/epgx/view/all/?q=один").text
     assert client.get("/epgx/view/all/ntv").status_code == 200 and client.get("/epgx/view/all/nope").status_code == 404
     # правки: новый ID и название

@@ -22,6 +22,62 @@ PRIORITY_SOURCES = ("stalker-all", "mlist", "iptvx")
 PAGE = 200
 WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
 
+EDIT_JS = r"""(function () {
+  var csrf = null;
+  function api(path, body) {
+    var run = function () {
+      return fetch('/api/admin' + path, {method: 'POST', credentials: 'same-origin', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf}, body: JSON.stringify(body)})
+        .then(function (r) { if (!r.ok) return r.json().then(function (j) { throw new Error(j.detail || 'Ошибка'); }); return r.json(); });
+    };
+    if (csrf) return run();
+    return fetch('/api/admin/session', {credentials: 'same-origin'}).then(function (r) { if (!r.ok) throw new Error('Войдите в панель'); return r.json(); })
+      .then(function (j) { csrf = j.csrf; return run(); });
+  }
+  function note(box, text, bad) { var n = box.querySelector('.enote'); n.textContent = text; n.className = 'enote' + (bad ? ' bad' : ''); }
+  function build(host) {
+    var key = host.dataset.key, names = JSON.parse(host.dataset.names || '[]');
+    var box = document.createElement('div'); box.className = 'editor';
+    var idRow = document.createElement('div'); idRow.className = 'erow';
+    var idIn = document.createElement('input'); idIn.value = host.dataset.id; idIn.size = 26;
+    var idBtn = document.createElement('button'); idBtn.textContent = 'Сохранить ID';
+    idRow.append('EPG ID: ', idIn, idBtn);
+    var list = document.createElement('div'); list.className = 'enames';
+    var addRow = document.createElement('div'); addRow.className = 'erow';
+    var addIn = document.createElement('input'); addIn.placeholder = 'Добавить название'; addIn.size = 26;
+    var addBtn = document.createElement('button'); addBtn.textContent = '+ название';
+    var resetBtn = document.createElement('button'); resetBtn.textContent = 'Сбросить правки';
+    addRow.append(addIn, addBtn, resetBtn);
+    var n = document.createElement('div'); n.className = 'enote';
+    box.append(idRow, list, addRow, n);
+    var saved = 'Сохранено. Список пересобирается в фоне (1–3 минуты), обновите страницу позже.';
+    function paint() {
+      list.textContent = '';
+      names.forEach(function (name) {
+        var chip = document.createElement('span'); chip.className = 'ename'; chip.append(name);
+        var x = document.createElement('button'); x.textContent = '✕'; x.title = 'Убрать это название';
+        x.onclick = function () { api('/epgx/player/edit', {key: key, drop: [name]}).then(function () { names = names.filter(function (v) { return v !== name; }); paint(); note(box, saved); }).catch(function (e) { note(box, e.message, true); }); };
+        chip.append(x); list.append(chip);
+      });
+    }
+    idBtn.onclick = function () { api('/epgx/player/edit', {key: key, new_id: idIn.value.trim()}).then(function () { note(box, saved); }).catch(function (e) { note(box, e.message, true); }); };
+    addBtn.onclick = function () { var v = addIn.value.trim(); if (!v) return; api('/epgx/player/edit', {key: key, add: [v]}).then(function () { names.push(v); addIn.value = ''; paint(); note(box, saved); }).catch(function (e) { note(box, e.message, true); }); };
+    resetBtn.onclick = function () { api('/epgx/player/reset', {key: key}).then(function () { note(box, saved); }).catch(function (e) { note(box, e.message, true); }); };
+    paint();
+    return box;
+  }
+  document.querySelectorAll('.editbox').forEach(function (h) { h.append(build(h)); });
+  document.querySelectorAll('tr[data-key]').forEach(function (tr) {
+    var cell = tr.children[1], btn = document.createElement('button'); btn.className = 'editbtn'; btn.textContent = '✎'; btn.title = 'Править ID и названия';
+    var open = null;
+    btn.onclick = function () {
+      if (open) { open.remove(); open = null; return; }
+      open = document.createElement('tr'); var td = document.createElement('td'); td.colSpan = 4; td.append(build(tr)); open.append(td); tr.after(open);
+    };
+    cell.prepend(btn, ' ');
+  });
+})();
+"""
+
 STYLE = """body{font:15px/1.45 system-ui,Segoe UI,Arial,sans-serif;margin:0;background:#10151c;color:#e6ebf2}
 main{max-width:980px;margin:0 auto;padding:18px 14px 40px}a{color:#7cc4ff;text-decoration:none}a:hover{text-decoration:underline}
 h1{font-size:22px;margin:6px 0 14px}h2{font-size:17px;margin:22px 0 8px;color:#9fb0c4}
@@ -33,7 +89,8 @@ button{background:#2b7de9;border:0;color:#fff;border-radius:8px;padding:7px 14px
 .chip{background:#16202c;border:1px solid #243040;border-radius:12px;padding:8px 10px;display:grid;gap:2px;justify-items:start}
 .chip.on{border-color:#2b7de9;background:#1a2a40}.chip .big{font-size:22px;font-weight:700}.chip .files{font-size:12px}
 .nm{font-weight:600}.alt{color:#8fa0b5;font-size:13px;margin-top:2px}.alt i{color:#4b5a6c;font-style:normal}.src{display:inline-block;font-size:11px;padding:0 6px;border-radius:9px;margin:2px 3px 0 0;background:#1d2733;color:#9fb3c8}.s-stalker-all{background:#1c3a2c;color:#7fe0a8}.s-mlist{background:#2a2a4a;color:#a9a9ff}.s-panel{background:#4a3a1c;color:#ffcf7f}
-table.all td:first-child{width:44px}"""
+table.all td:first-child{width:44px}
+.admin{background:#1c2d1f;border:1px solid #2f5a38;color:#9fe3ae;padding:7px 10px;border-radius:9px;font-size:13px}.editbtn{padding:0 7px;font-size:13px;margin-right:4px}.editor{background:#16202c;border:1px solid #2c3a4d;border-radius:10px;padding:8px 10px;display:grid;gap:7px}.erow{display:flex;gap:6px;flex-wrap:wrap;align-items:center}.enames{display:flex;flex-wrap:wrap;gap:5px}.ename{background:#1d2733;border-radius:999px;padding:1px 3px 1px 9px;font-size:13px}.ename button{background:transparent;color:#f87171;padding:0 6px}.enote{font-size:12px;color:#9fb0c4}.enote.bad{color:#f87171}"""
 
 
 class SourceInput(BaseModel):
@@ -212,11 +269,23 @@ def public_routes(services):
         info = plist.path.stat()
         return send_packed(request, plist.path.read_bytes(), make_etag(info), info.st_mtime)
 
+    def is_admin(request):
+        try:
+            services.sessions.get("admin", request.cookies.get("miptv_admin"))
+            return True
+        except HTTPException:
+            return False
+
+    @router.get("/epgx/view/edit.js")
+    def edit_js():
+        return Response(EDIT_JS, media_type="application/javascript; charset=utf-8", headers={"Cache-Control": "no-cache"})
+
     WHY = {"": "", "по ID": "по ID", "по названию": "по названию", "решение": "по вашему решению", "нет в IPTVX": "нет в IPTVX"}
 
     @router.get("/epgx/view/all")
     @router.get("/epgx/view/all/")
-    def view_all(q: str = "", p: int = 1, only: str = ""):
+    def view_all(request: Request, q: str = "", p: int = 1, only: str = ""):
+        admin = is_admin(request)
         tz = zone(cfg.get("EPG_TIMEZONE", "Europe/Berlin"))
         data = plist.data()
         if not data:
@@ -239,7 +308,9 @@ def public_routes(services):
                 chips.append("<span class='src s-none'>нет в IPTVX</span>")
             if r["panel"]:
                 chips.append("<span class='src s-panel'>кинозал</span>")
-            out.append(f"<tr><td>{icon}</td><td><a class=nm href='{link}'>{html.escape(main)}</a>"
+            marks = (f" data-key='{html.escape(r['key'], quote=True)}' data-id='{html.escape(r['id'], quote=True)}' "
+                     f"data-names='{html.escape(json.dumps(r['names'], ensure_ascii=False), quote=True)}'") if admin else ""
+            out.append(f"<tr{marks}><td>{icon}</td><td><a class=nm href='{link}'>{html.escape(main)}</a>"
                        + (f"<div class=alt>{' <i>·</i> '.join(html.escape(n) for n in rest)}</div>" if rest else "")
                        + f"</td><td><code>{html.escape(r['id'])}</code><div>{''.join(chips)}</div></td><td class=t>{stamp(r['last'], tz)}</td></tr>")
         keep = f"q={html.escape(quote(q))}&only={html.escape(only)}"
@@ -259,11 +330,14 @@ def public_routes(services):
                 f"Показано {found['total']}. Фильтр: {filters}</p>")
         form = (f"<form class=bar><input type=hidden name=only value='{html.escape(only)}'><input name=q value='{html.escape(q, quote=True)}' size=40 "
                 "placeholder='Поиск по любому названию или ID'> <button>Найти</button></form>")
-        return page("EPG Player — все каналы", head + form + "<table class=all><tr><th></th><th>Канал и все его названия</th><th>EPG ID</th><th>Программа до</th></tr>"
-                    + "".join(out) + "</table><p class=bar>" + " · ".join(nav) + "</p>")
+        banner = (f"<p class=admin>✎ Вы вошли в панель: рядом с каналами доступно редактирование (ID и названия). "
+                  f"Сомнений: {st['doubts']} — <a href='/admin/#epg/playerlist'>проверить в панели</a></p>") if admin else ""
+        return page("EPG Player — все каналы", banner + head + form + "<table class=all><tr><th></th><th>Канал и все его названия</th><th>EPG ID</th><th>Программа до</th></tr>"
+                    + "".join(out) + "</table><p class=bar>" + " · ".join(nav) + "</p>", admin=admin)
 
     @router.get("/epgx/view/all/{channel_id:path}")
-    def view_all_channel(channel_id: str):
+    def view_all_channel(request: Request, channel_id: str):
+        admin = is_admin(request)
         data = plist.data() or {"channels": []}
         row = next((r for r in data["channels"] if r["id"] == channel_id), None)
         if row is None:
@@ -307,7 +381,10 @@ def public_routes(services):
                 + (f"<h2>Телепрограмма</h2><p class=dim>Из «{label_src}» · передач {len(items)}</p>"
                    "<table><tr><th>Время</th><th>Длит.</th><th>Название</th><th>Описание</th></tr>" + "".join(rows) + "</table>" if rows
                    else "<h2>Телепрограмма</h2><p class=dim>Программы нет: источники ещё не нарезаны или в них пусто.</p>"))
-        return page(row["names"][0], body)
+        if admin:
+            body = (f"<p class=admin>✎ Вы вошли в панель — канал можно править:</p><div class=editbox data-key='{html.escape(row['key'], quote=True)}' "
+                    f"data-id='{html.escape(row['id'], quote=True)}' data-names='{html.escape(json.dumps(row['names'], ensure_ascii=False), quote=True)}'></div>") + body
+        return page(row["names"][0], body, admin=admin)
 
     @router.api_route("/epgx/index.json", methods=["GET", "HEAD"])
     def index(request: Request):
@@ -387,9 +464,10 @@ def public_routes(services):
         return StreamingResponse(gunzip_stream(path), media_type="application/xml; charset=utf-8", headers=base_headers)
 
     # ---------- сайт просмотра ----------
-    def page(title, body):
+    def page(title, body, admin=False):
+        extra = "<script src='/epgx/view/edit.js' defer></script>" if admin else ""
         text = ("<!doctype html><html lang=ru><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-                f"<title>{html.escape(title)}</title><link rel=stylesheet href='/epgx/view/style.css'></head><body><main>"
+                f"<title>{html.escape(title)}</title><link rel=stylesheet href='/epgx/view/style.css'>{extra}</head><body><main>"
                 f"<div class=dim><a href='/epgx/view/'>EPG-центр</a></div><h1>{html.escape(title)}</h1>{body}</main></body></html>")
         return HTMLResponse(text, headers={"Cache-Control": "no-cache"})
 

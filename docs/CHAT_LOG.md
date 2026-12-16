@@ -480,3 +480,6 @@
 - Решение: основа списка — IPTVX лайт (ID/названия/значки), названия Stalker дописываются только при однозначном совпадении (по ID-хвосту или единственному кандидату по названию), иначе — «сомнения» с выбором человеком; каналы Stalker без пары — отдельные строки; программа из Stalker, иначе из IPTVX; mlist в списке не участвует (его нарезку можно выключить).
 - Выход: list.json.gz (/epgx/all/channels.json), epg-player.xml.gz (/epgx/file/player.xml.gz), нарезанный источник «player» в EPG-центре. Правки хранятся в data/epgx/_player/overrides.json (links/ids/add/drop).
 - Расписание нарезки по источнику: epgx entry["sched"] = {mode: auto|times|manual, times: [...]}, API PUT /api/admin/epgx/schedule.
+
+## 2026-12-16 — v1.174.16
+- Правка единого списка прямо на сайте EPG-центра: страницы /epgx/view/all/… проверяют вход в панель (cookie miptv_admin) и только тогда подключают /epgx/view/edit.js; запросы идут в /api/admin/epgx/player/edit|reset с CSRF.
