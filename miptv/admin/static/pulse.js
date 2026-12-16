@@ -136,7 +136,9 @@ export function startPulse() {
     } else if (open === 'busy') {
       pop.replaceChildren(el('strong', {}, 'Сейчас обновляется'), ...(jobs.length ? jobs.map(j => el('div', {className: 'pulse-row'},
         el('b', {}, j.title), j.detail ? el('small', {className: 'muted'}, j.detail) : null,
-        j.percent != null ? el('progress', {value: j.percent, max: 100}) : null)) : [el('p', {className: 'muted'}, 'Сейчас ничего не обновляется.')]),
+        j.percent != null ? el('progress', {value: j.percent, max: 100}) : null,
+        j.hint ? el('small', {className: 'muted'}, j.hint) : null,
+        j.page ? (() => { const a = el('a', {className: 'button', href: '/admin/' + j.page}, 'Открыть, где это идёт →'); a.addEventListener('click', () => { open = ''; draw(); }); return a; })() : null)) : [el('p', {className: 'muted'}, 'Сейчас ничего не обновляется.')]),
       el('small', {className: 'muted'}, 'Пока что-то обновляется, панель может отвечать медленнее.'));
     } else {
       pop.replaceChildren(el('strong', {}, 'Сейчас в панели: ' + people.length), ...people.map(p => el('div', {className: 'pulse-row'},

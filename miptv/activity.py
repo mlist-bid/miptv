@@ -101,8 +101,11 @@ def busy(services):
     """Список того, что прямо сейчас обновляется (каждый источник опрашивается отдельно, сбой одного не мешает остальным)."""
     out = []
 
-    def add(kind, title, detail="", percent=None):
-        out.append({"kind": kind, "title": title, "detail": detail, "percent": percent})
+    pages = {"catalog": "#catalog", "epgx": "#epg/epgx", "extepg": "#epg/iptvx", "epg": "#epg", "kit": "#epg/kit",
+             "epgimport": "#epg/settings", "auto": "#epg/settings", "speed": "#server"}
+
+    def add(kind, title, detail="", percent=None, hint=""):
+        out.append({"kind": kind, "title": title, "detail": detail, "percent": percent, "page": pages.get(kind, ""), "hint": hint})
 
     def attempt(fn):
         try:
@@ -127,8 +130,13 @@ def busy(services):
             add("extepg", "EPG: скачивание IPTVX / EPG.one", services.extepg.progress)
 
     def own():
-        if services.epg.running:
-            add("epg", "Общий EPG панели", "идёт пересборка")
+        e = services.epg
+        if e.running:
+            spent = int(time() - e.started) if e.started else 0
+            total = max(services.epg.total, 1)
+            add("epg", "Общий EPG панели", f"файлов {services.epg.done} из {services.epg.total} · идёт {spent} с" if services.epg.total else "идёт пересборка",
+                100 * services.epg.done / total if services.epg.total else None,
+                "Это EPG наших собственных каналов (расписание на 14 суток: общий файл и файл каждого канала). Пересобирается при смене каналов/расписания и после сбоев; работает в фоне с низким приоритетом. Открыть раздел «EPG».")
 
     def kit():
         k = services.kit
@@ -139,7 +147,14 @@ def busy(services):
             add("kit", "EPG KIT: проверка ID у всех", f"{scan.get('done', 0)} из {scan.get('total', 0)}", 100 * scan.get("done", 0) / max(scan.get("total", 1), 1))
         active = k.active_packs()
         if active and not batch.get("running"):
-            add("kit", "EPG KIT: идёт сборка набора", f"наборов: {len(active)}")
+            names = []
+            for pid in active[:4]:
+                try:
+                    names.append((k.store.get_pack(pid) or {}).get("title") or f"№{pid}")
+                except Exception:  # noqa: BLE001
+                    names.append(f"№{pid}")
+            add("kit", "EPG KIT: идёт сборка набора", ", ".join(names) + (f" и ещё {len(active) - 4}" if len(active) > 4 else ""),
+                hint="Набор EPG KIT собирается с сайтов-источников по каналам (с паузами между запросами). Открыть раздел «EPG KIT» — там у набора виден процент.")
 
     def epgimport():
         state = getattr(getattr(services, "epgimport", None), "state", None) or {}

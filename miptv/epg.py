@@ -65,6 +65,7 @@ class EpgSnapshot:
         self.pending, self.lock = None, Lock()
         self.last_done = 0.0
         self.running = False
+        self.started, self.done, self.total = 0.0, 0, 0   # для индикатора «Сейчас обновляется»
         self.on_built = None     # подменяется: EPG пересобран — сообщить Stalker
 
     def request(self, schedule=None, delay=3.0):
@@ -86,6 +87,7 @@ class EpgSnapshot:
             except (AttributeError, OSError):
                 pass
             self.running = True
+            self.started, self.done, self.total = time(), 0, 0
             self.rebuild(schedule)
         except Exception as exc:  # noqa: BLE001 — EPG не должен ломать каналы
             self.error = f"{type(exc).__name__}: {exc}"[:200]
@@ -102,7 +104,9 @@ class EpgSnapshot:
                 schedule.fill(row["id"])
         names = [(None, "all", True)] + [(row["id"], row["id"], False) for row in self.db.all("SELECT id FROM channels")]
         keep = set()
+        self.total, self.done = len(names), 0
         for channel_id, name, running in names:
+            self.done += 1
             for compressed in (False, True):
                 data = xmltv(self.db, now, compressed, channel_id, running)
                 target = self.path(name, compressed)

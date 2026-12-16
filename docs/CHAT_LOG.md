@@ -463,3 +463,7 @@
 ## 2026-12-16 — v1.174.11
 - mlist EPG → общий гид mlist.bid: ExtEpg.mlist_url() читает https://mlist.bid/epg-output/active.json (только https://mlist.bid/epg-output/guide-<24hex>.xml.gz), копия раз в час; старый файл miptv.in.ua/xmlt/mlist_epg.xml.gz больше не используется (оператор ушёл от него). mlist_merge.tick отключён (гид уже содержит всё), остались composition()/coverage().
 - stalker-all: окно −7 сут … +14 сут (v=3, пересборка при обновлении); в EPG-центре раньше было до +3 сут.
+
+## 2026-12-16 — v1.174.12
+- activity.busy: к каждой строке добавлены page (ссылка на раздел) и hint; epg.py хранит started/done/total для процента пересборки общего EPG; KIT показывает названия наборов; pulse.js рисует кнопку-ссылку.
+- 11 каналов «Оператора» (CARTOON, KINOMUSIC, STARS, WAR, CHRISTMAS, KINO UA, DOCU, FRIENDS, EROS, X-FILES, WALKING DEAD) по разрешению владельца перенесены на «Сталкер» через /channels/servers/move (assigned operator 11→0). «Оператор» был на 4 ядрах с нагрузкой ≈4.1 — из-за этого тормозила панель.
