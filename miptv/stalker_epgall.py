@@ -17,7 +17,7 @@ from xml.sax.saxutils import escape, quoteattr
 LOG = logging.getLogger(__name__)
 SOURCE_ID = "stalker-all"
 TITLE = "EPG сталкер портала отдельно"
-MIN_GAP = 3600
+MIN_GAP = 3 * 3600   # сборка тяжёлая (~1,3 млн передач): раз в 3 часа; кнопка «Собрать сейчас» — в любой момент
 WINDOW_BACK_H = 7 * 24   # архив: неделя назад
 WINDOW_DAYS = 14         # вперёд — всё, что есть в Stalker (до двух недель)
 STEP_H = 4  # окно читаем кусками, чтобы не грузить MySQL одним большим запросом
@@ -62,6 +62,8 @@ class StalkerEpgAll:
                 return self.status()
             self.running = True
             started = time()
+            from .kit import lowprio
+            lowprio.enter()   # самый низкий приоритет процессора и диска: эфир и панель важнее
             db = self.s.stalker.db
             offset = int(db.value("SELECT TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), NOW())") or 0)
             now = datetime.utcnow() + timedelta(seconds=offset)  # «сейчас» по часам Stalker
@@ -94,6 +96,7 @@ class StalkerEpgAll:
                         programmes += 1
                         with_programme.add(r["ch_id"])
                     cursor = nxt
+                    lowprio.pace()
                     sleep(0.2)  # не грузим базу портала
             with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=6) as out:
                 out.write('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="miptv stalker-all">\n')

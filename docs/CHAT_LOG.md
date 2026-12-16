@@ -467,3 +467,6 @@
 ## 2026-12-16 — v1.174.12
 - activity.busy: к каждой строке добавлены page (ссылка на раздел) и hint; epg.py хранит started/done/total для процента пересборки общего EPG; KIT показывает названия наборов; pulse.js рисует кнопку-ссылку.
 - 11 каналов «Оператора» (CARTOON, KINOMUSIC, STARS, WAR, CHRISTMAS, KINO UA, DOCU, FRIENDS, EROS, X-FILES, WALKING DEAD) по разрешению владельца перенесены на «Сталкер» через /channels/servers/move (assigned operator 11→0). «Оператор» был на 4 ядрах с нагрузкой ≈4.1 — из-за этого тормозила панель.
+
+## 2026-12-16 — v1.174.13
+- operator-load-read.log: панель (python, user nobody) ≈190% CPU, 1 ГБ RAM; ffmpeg 51 шт. по 0,7–2% каждый; ожидание диска ~1%. Тяжёлое — сам процесс панели. stalker-all: 213 с, 1 295 906 передач, 33 МБ (окно −7…+14 сут, 1.174.11) раз в час без lowprio → lowprio.enter()/pace(), интервал 3 ч.

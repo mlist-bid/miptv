@@ -102,7 +102,7 @@ def busy(services):
     out = []
 
     pages = {"catalog": "#catalog", "epgx": "#epg/epgx", "extepg": "#epg/iptvx", "epg": "#epg", "kit": "#epg/kit",
-             "epgimport": "#epg/settings", "auto": "#epg/settings", "speed": "#server"}
+             "stalker-all": "#epg/stalker", "epgimport": "#epg/settings", "auto": "#epg/settings", "speed": "#server"}
 
     def add(kind, title, detail="", percent=None, hint=""):
         out.append({"kind": kind, "title": title, "detail": detail, "percent": percent, "page": pages.get(kind, ""), "hint": hint})
@@ -156,6 +156,12 @@ def busy(services):
             add("kit", "EPG KIT: идёт сборка набора", ", ".join(names) + (f" и ещё {len(active) - 4}" if len(active) > 4 else ""),
                 hint="Набор EPG KIT собирается с сайтов-источников по каналам (с паузами между запросами). Открыть раздел «EPG KIT» — там у набора виден процент.")
 
+    def stalkerall():
+        a = getattr(getattr(services, "stalker", None), "epgall", None)
+        if a is not None and a.running:
+            add("stalker-all", "EPG сталкер портала отдельно", "сборка из базы Stalker (раз в 3 часа, в фоне)",
+                hint="Читает программу из базы портала за неделю назад и до 14 суток вперёд, собирает один xml.gz и нарезает в EPG-центре. Тяжёлая работа с низким приоритетом.")
+
     def epgimport():
         state = getattr(getattr(services, "epgimport", None), "state", None) or {}
         if state.get("status") == "running":
@@ -171,6 +177,6 @@ def busy(services):
             if box["running"]:
                 add("speed", "Замер скорости сервера", sid)
 
-    for fn in (catalog, epgx, extepg, own, kit, epgimport, autos, speed):
+    for fn in (catalog, epgx, extepg, own, kit, stalkerall, epgimport, autos, speed):
         attempt(fn)
     return out
