@@ -154,12 +154,56 @@ def culprits(before, after, limit=5):
     return ", ".join(f"{name} ×{n}: {100 * ticks / total:.0f}% процессора" + (f", ждут диск: {wait}" if wait else "") for name, (n, ticks, wait) in top)
 
 
+def own_threads(proc="/proc/self/task"):
+    """{tid: (имя потока, jiffies процессора)} потоков самой панели — чтобы понять, какая её задача грузит процессор."""
+    import threading
+    names = {t.native_id: t.name for t in threading.enumerate() if t.native_id}
+    table = {}
+    try:
+        tids = os.listdir(proc)
+    except OSError:
+        return table
+    for tid in tids:
+        try:
+            with open(f"{proc}/{tid}/stat") as handle:
+                tail = handle.read().rpartition(")")[2].split()
+            table[int(tid)] = (names.get(int(tid), "системный"), int(tail[11]) + int(tail[12]))
+        except (OSError, ValueError, IndexError):
+            continue
+    return table
+
+
+def thread_culprits(before, after, seconds, limit=3, frames=None):
+    """Потоки панели с наибольшим приростом процессора (в % одного ядра) и где они сейчас — файл:функция (без данных запросов)."""
+    import sys
+    import threading
+    import traceback
+    if not before or seconds <= 0:
+        return ""
+    idents = {t.native_id: t.ident for t in threading.enumerate() if t.native_id}
+    frames = sys._current_frames() if frames is None else frames
+    rows = sorted(((max(0, ticks - before[tid][1]) if tid in before else 0, tid, name) for tid, (name, ticks) in after.items()), reverse=True)
+    out = []
+    for ticks, tid, name in rows[:limit]:
+        pct = 100 * ticks / 100 / seconds
+        if pct < 5:
+            continue
+        frame = frames.get(idents.get(tid))
+        where = ""
+        if frame is not None:
+            stack = traceback.extract_stack(frame)[-3:]
+            where = " ← ".join(f"{os.path.basename(f.filename)}:{f.name}" for f in reversed(stack))
+        out.append(f"{name} {pct:.0f}% ядра" + (f" ({where})" if where else ""))
+    return "; ".join(out)
+
+
 class Health:
     def __init__(self, database, config, engine=None):
         self.db, self.config, self.engine = database, config, engine
         self.before = None
         self.net = None        # (время, rx, tx) прошлого замера
         self.procs, self.blamed = {}, 0.0   # прошлая таблица процессов и время последней записи «что грузило»
+        self.threads, self.threads_at = {}, 0.0   # потоки самой панели: прошлый замер и его монотонное время
         self.last = None       # монотонное время прошлого замера: если замер опоздал — сама панель/сервер замирали
 
     def channels(self):
@@ -180,12 +224,21 @@ class Health:
         """Сервер перегружен (диск или процессор) — записываем в журнал сбоев, какие процессы это делали (не чаще раза в 10 минут)."""
         table = process_table()
         before, self.procs = self.procs, table
+        threads, stamp = own_threads(), monotonic()
+        threads_before, seconds = self.threads, stamp - self.threads_at
+        self.threads, self.threads_at = threads, stamp
         cores = os.cpu_count() or 1
         busy = (wait is not None and wait > 25) or (idle is not None and idle < 8) or (load1 or 0) > 2.5 * cores
         if not busy or not before or monotonic() - self.blamed < 600:
             return
         self.blamed = monotonic()
         text = culprits(before, table)
+        try:
+            mine = thread_culprits(threads_before, threads, seconds)
+            if mine:
+                text += " · потоки панели: " + mine
+        except Exception:  # noqa: BLE001 — подробности не обязательны
+            pass
         try:
             from .broken import record
             record(self.db, "server", {}, "load", None, None,
