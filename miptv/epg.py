@@ -54,6 +54,14 @@ def xmltv(database, now=None, compressed=False, channel_id=None, only_running=Fa
     return gzip.compress(payload, mtime=0) if compressed else payload
 
 
+def same_file(target, data):
+    """Файл уже лежит на диске с тем же содержимым (сравниваем размер, потом байты)."""
+    try:
+        return target.stat().st_size == len(data) and target.read_bytes() == data
+    except OSError:
+        return False
+
+
 class EpgSnapshot:
     """Опубликованный EPG: готовые файлы (xml и xml.gz) для всех запущенных каналов и для каждого канала отдельно.
     Пересобирается по воскресеньям в 21:00, при изменении каналов и по кнопке — между этим файл не меняется."""
@@ -64,6 +72,7 @@ class EpgSnapshot:
         self.built_at, self.error = None, None
         self.pending, self.lock = None, Lock()
         self.last_done = 0.0
+        self.written, self.skipped = 0, 0   # сколько файлов записано / пропущено (не изменились) при последней пересборке
         self.running = False
         self.started, self.done, self.total = 0.0, 0, 0   # для индикатора «Сейчас обновляется»
         self.on_built = None     # подменяется: EPG пересобран — сообщить Stalker
@@ -105,15 +114,21 @@ class EpgSnapshot:
         names = [(None, "all", True)] + [(row["id"], row["id"], False) for row in self.db.all("SELECT id FROM channels")]
         keep = set()
         self.total, self.done = len(names), 0
+        self.written, self.skipped = 0, 0
         for channel_id, name, running in names:
             self.done += 1
+            plain = xmltv(self.db, now, False, channel_id, running)     # XML собираем один раз, gz — из него (раньше собирали дважды)
             for compressed in (False, True):
-                data = xmltv(self.db, now, compressed, channel_id, running)
+                data = gzip.compress(plain, mtime=0) if compressed else plain
                 target = self.path(name, compressed)
+                keep.add(target.name)
+                if same_file(target, data):
+                    self.skipped += 1       # файл не изменился — не пишем на диск (ночью пересборка давала ожидание диска 50%+)
+                    continue
                 temporary = target.with_suffix(target.suffix + ".tmp")
                 temporary.write_bytes(data)
                 temporary.replace(target)
-                keep.add(target.name)
+                self.written += 1
         for old in self.directory.glob("*.xml*"):
             if old.name not in keep:
                 old.unlink(missing_ok=True)

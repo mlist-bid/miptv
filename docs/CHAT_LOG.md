@@ -495,3 +495,8 @@
 - Добавлено нашим: /usr/local/sbin/miptv-rotate-nginx-log.sh + /etc/cron.d/miptv-nginx-log (04:15 ежедневно; если лог ≥1 ГБ — сжать в /var/log/nginx/miptv-panel-archive/, проверить, обнулить; хранить архивы). operator-nginxlog-keep — хранить 12 архивов вместо 4 (копия скрипта .bak-20261220).
 - Откат: лог — gunzip -c копия.gz > /var/log/nginx/miptv-panel.access.log; ротация — rm /etc/cron.d/miptv-nginx-log /usr/local/sbin/miptv-rotate-nginx-log.sh.
 - Не трогали: nginx-конфиг, системный logrotate, /opt/miptv/hls (живой эфир), резервную копию backup-before-update.tar.gz (1,4 ГБ), старые ядра и snap.
+
+## 2026-12-20 — v1.174.18
+- По журналу 1.174.17: перегрузки 20.12 в 01:00 (load 45, ожидание диска 53%, поток epg.py:rebuild → pathlib.replace) и в 15:00 (49 ssh = 70% процессора, поток epgplayer пишет gzip). Решено уменьшить дисковую нагрузку пересборки общего EPG.
+- Сделано: epg.py — rebuild сравнивает новое содержимое с файлом на диске (same_file) и не пишет неизменившееся; XML собирается один раз, gz из него; счётчики written/skipped. Тест test_rebuild_skips_unchanged_files.
+- Проверить утром: журнал сбоев «перегрузка сервера» около 01:00 — есть ли запись и какие потоки.

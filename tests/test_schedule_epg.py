@@ -117,3 +117,28 @@ def test_fill_never_repeats_until_every_film_was_shown(services, channel, films)
     total = len(services.db.all("SELECT id FROM films WHERE missing=0"))
     first_round = ids[:total]
     assert len(set(first_round)) == len(first_round)  # в первом круге повторов нет
+
+
+def test_rebuild_skips_unchanged_files(services, channel, films, tmp_path):
+    """Повторная пересборка EPG не пишет на диск файлы, содержимое которых не изменилось (нагрузка на диск ночью)."""
+    import os
+    from miptv.epg import EpgSnapshot
+    snap = EpgSnapshot(services.db, tmp_path / "epg")
+    now = 1_800_000_000.0
+    import miptv.epg as epg_module
+    real_time = epg_module.time
+    epg_module.time = lambda: now
+    try:
+        snap.rebuild()
+        first = {p.name: p.stat().st_mtime_ns for p in (tmp_path / "epg").glob("*.xml*")}
+        assert first and snap.written == len(first) and snap.skipped == 0
+        for p in (tmp_path / "epg").glob("*.xml*"):
+            os.utime(p, ns=(1, 1))                      # «давно записан»: если перезапишем — время изменится
+        snap.rebuild()
+        assert snap.written == 0 and snap.skipped == len(first)
+        assert all(p.stat().st_mtime_ns == 1 for p in (tmp_path / "epg").glob("*.xml*"))
+        (tmp_path / "epg" / "all.xml").write_bytes(b"<tv/>")   # файл испортили — должен быть пересобран
+        snap.rebuild()
+        assert snap.written == 1 and (tmp_path / "epg" / "all.xml").read_bytes() != b"<tv/>"
+    finally:
+        epg_module.time = real_time
