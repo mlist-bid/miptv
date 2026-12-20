@@ -488,3 +488,10 @@
 - Жалоба: ночью (около 01:00 Берлина, две ночи подряд — 17.12 и 18.12) «Оператор» перегружен: load 11–31 на 4 ядрах, ожидание диска до 65%, python панели ~70% ядер, «Общий EPG: database is locked», каналы (в т.ч. ВХС мультфильмы) зависали. Сталкер в это время не перегружался. К моменту разбора нагрузка спала.
 - Не совпали по времени: нарезка IPTVX (18:19–18:33), EPG KIT (4EVER в 23:02), действия админа (последнее 22:36). Общий EPG (own) пересобирался 00:59.
 - Сделано: health.blame() пишет в запись «перегрузка сервера» потоки панели и функцию (own_threads / thread_culprits). Первопричину увидим в журнале при следующем всплеске. Скрипт чтения: SSH\operator-load2-read.*
+
+## 2026-12-20 — диск «Оператора» (без версии панели)
+- Диск был занят на 78% (31 из 40 ГБ). Причина: /var/log/nginx/miptv-panel.access.log вырос до 6,5 ГБ (с 30.11, ~300 МБ/сут, 95% запросов — клиент 195.234.6.155 «Streamer 22.06» опрашивает /live/*/index.m3u8 ~25 раз/с). Ротация логов на сервере не работает (logrotate.timer выключен), панель этот лог не читает.
+- Сделано (скрипты в G:\evvant\Projects\SSH): operator-disk-read, operator-nginxlog-read (только чтение); operator-disk-clean — сжатая проверенная копия лога в /root/backup-nginx-logs-20261220-171423/ (320 МБ, весь лог 30.11–20.12), затем обнуление лога, apt-get clean, journalctl --vacuum-size=400M. Итог: занято 61%, свободно 16 ГБ.
+- Добавлено нашим: /usr/local/sbin/miptv-rotate-nginx-log.sh + /etc/cron.d/miptv-nginx-log (04:15 ежедневно; если лог ≥1 ГБ — сжать в /var/log/nginx/miptv-panel-archive/, проверить, обнулить; хранить архивы). operator-nginxlog-keep — хранить 12 архивов вместо 4 (копия скрипта .bak-20261220).
+- Откат: лог — gunzip -c копия.gz > /var/log/nginx/miptv-panel.access.log; ротация — rm /etc/cron.d/miptv-nginx-log /usr/local/sbin/miptv-rotate-nginx-log.sh.
+- Не трогали: nginx-конфиг, системный logrotate, /opt/miptv/hls (живой эфир), резервную копию backup-before-update.tar.gz (1,4 ГБ), старые ядра и snap.
