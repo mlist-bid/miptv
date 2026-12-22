@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import json
 import logging
 import re
+import sqlite3
 from subprocess import TimeoutExpired
 from threading import Event, RLock, Thread
 from time import monotonic, sleep, time
@@ -27,6 +28,9 @@ RETRY_DELAYS = (3, 10, 30)
 
 
 LINK_FAILS_LIMIT = 3
+BUSY_RETRY_SECONDS = 30  # база занята или сервер не успевает — это не вина канала, пробуем снова сколько нужно
+REVIVE_AFTER = 300  # канал исчерпал быстрые попытки — сторож поднимет его снова через 5 минут
+REVIVE_BATCH = 2   # и не больше двух каналов за проход, чтобы не запускать все ffmpeg разом
 
 
 class SourceUnavailable(RuntimeError):
@@ -76,6 +80,8 @@ class Channel:
         self.return_wait = 300.0       # через сколько секунд снова пробовать вернуться на сервер эфира (растёт при неудачах до 30 мин)
         self.return_at = 0.0
         self.hopping = False           # канал переносят на другой сервер: текущий фильм продолжится с того же места
+        self.failed = False            # об остановке уже сообщили (переносится в новый поток при подъёме сторожем)
+        self.ended_at = None           # когда поток канала закончился сам — для сторожа
         self.thread = Thread(target=self.run, daemon=True, name=f"channel-{channel}")
         self.lock = RLock()
         self.state, self.current, self.end, self.error = "starting", None, 0, None
@@ -219,47 +225,64 @@ class Channel:
         end_process(mux)
 
     def run(self):
-        failed = False
+        try:
+            self.broadcast()
+        finally:
+            self.ended_at = monotonic()
+
+    def note(self, state, error=None):
+        """Состояние и строка в журнале при сбое. Занятая база не должна убивать поток канала (22.12 в 01:08:
+        «database is locked» внутри обработчика ошибки — и канал молча стоял до ручного запуска)."""
+        try:
+            self.set_state(state, error=error)
+            if error:
+                self.log(error)
+        except Exception as exc:
+            LOG.warning("Канал %s: не удалось записать состояние (%s): %s", self.id, type(exc).__name__, error)
+
+    def broadcast(self):
         self.healthy = False
         attempt = 0
 
         def on_air():
-            nonlocal failed
-            if failed:
+            if self.failed:
                 self.notify(f"miptv: канал {self.id} вернулся в эфир")
-                failed = False
+                self.failed = False
 
         while not self.stop.is_set():
-            self.set_state("starting")
             self.healthy = False
             failure = None
             try:
+                self.set_state("starting")
                 self.play(on_air)
-            except (MediaError, PortalError) as exc:
-                message, failure = str(exc), exc
+            except (MediaError, PortalError, sqlite3.OperationalError, TimeoutExpired) as exc:
+                failure = exc
+                message = str(exc) if isinstance(exc, (MediaError, PortalError)) else f"Сервер перегружен ({type(exc).__name__}) — жду и повторяю"
             except Exception as exc:
                 message = f"Внутренний сбой ({type(exc).__name__})"
             else:
                 message = "Движок остановился"
             if self.stop.is_set():
                 break
-            self.set_state("error", error=message)
-            self.log(message)
-            if not failed:
+            self.note("error", message)
+            if not self.failed:
                 self.notify(f"miptv: канал {self.id} остановился")
-                failed = True
+                self.failed = True
             if isinstance(failure, PortalDown):
                 # портал недоступен: канал не сдаётся, а раз в минуту пробует снова; расписание и фильмы не трогаем
                 self.stop.wait(PORTAL_RETRY_SECONDS)
                 continue
+            if isinstance(failure, (sqlite3.OperationalError, TimeoutExpired)):
+                self.stop.wait(BUSY_RETRY_SECONDS)
+                continue
             if self.healthy:
                 attempt = 0
             if attempt >= len(self.retry_delays):
-                self.log("Достигнут лимит автоматических перезапусков")
+                self.note("error", "Достигнут лимит автоматических перезапусков — попробую снова через 5 минут")
                 return
             self.stop.wait(self.retry_delays[attempt])
             attempt += 1
-        self.set_state("stopped")
+        self.note("stopped")
 
     def play(self, on_air):
         output = self.config.root / "hls" / self.id
@@ -601,6 +624,9 @@ class Supervisor:
     def start(self, channel):
         runner = Channel(channel, self.db, self.config, self.schedule, self.pool, self.media, self.notify)
         runner.on_change = lambda: self.on_change()
+        previous = self.channels.get(channel)
+        if previous:
+            runner.failed = previous.failed
         self.channels[channel] = runner
         runner.thread.start()
 
@@ -609,6 +635,28 @@ class Supervisor:
         with self.lock:
             if self.channels.get(channel) is old and self.db.one("SELECT desired FROM channels WHERE id=?", (channel,))["desired"]:
                 self.start(channel)
+
+    def revive(self, after=REVIVE_AFTER, batch=REVIVE_BATCH):
+        """Сторож: канал должен быть в эфире, а его поток закончился — запускаем снова (не более batch за проход)."""
+        started = []
+        with self.lock:
+            if getattr(self, "closing", False):
+                return started
+            for channel, runner in list(self.channels.items()):
+                if len(started) >= batch:
+                    break
+                if runner.thread.is_alive() or runner.stop.is_set() or runner.ended_at is None:
+                    continue
+                if monotonic() - runner.ended_at < after:
+                    continue
+                row = self.db.one("SELECT desired FROM channels WHERE id=?", (channel,))
+                if not row or not row["desired"]:
+                    continue
+                self.start(channel)
+                started.append(channel)
+        for channel in started:
+            LOG.info("Сторож поднял канал %s", channel)
+        return started
 
     def forget(self, channel):
         with self.lock:

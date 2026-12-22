@@ -154,6 +154,10 @@ def create_app(root="/opt/miptv", services=None):
             if not finished.wait(60):
                 s.epg.request(s.schedule, delay=1)
             while not finished.wait(45):
+                try:   # сторож каналов — отдельно: сбой ниже не должен мешать поднимать эфир
+                    s.engine.revive()
+                except Exception as exc:
+                    LOG.error("Сбой сторожа каналов (%s)", type(exc).__name__)
                 try:
                     for row in s.db.all("SELECT id FROM channels WHERE desired=1"):
                         if finished.is_set():

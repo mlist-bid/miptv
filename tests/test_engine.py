@@ -410,3 +410,49 @@ def test_remote_film_sends_new_flags_only_when_worker_reports_flex(services, mon
     assert "-bsf:v" in got[0] and "-reconnect" in got[0]
     flags = {a for a in got[0] if a.startswith("-") and not a.lstrip("-").replace(".", "").isdigit() and not a.startswith("-metadata:s:a:")}
     assert flags <= WORKER_FLAGS | WORKER_FLEX
+
+
+def test_locked_database_does_not_kill_channel(services, channel, monkeypatch):
+    """22.12 01:08: «database is locked» внутри обработчика ошибки убивала поток канала — он стоял до ручного запуска."""
+    import sqlite3
+    monkeypatch.setattr("miptv.engine.BUSY_RETRY_SECONDS", 0.01)
+    attempts = []
+
+    def play(self, on_air):
+        attempts.append(1)
+        raise sqlite3.OperationalError("database is locked")
+
+    def log(self, message):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(Channel, "play", play)
+    monkeypatch.setattr(Channel, "log", log)
+    runner = Channel(channel, services.db, services.config, services.schedule, services.pool, SimpleNamespace(),
+                     lambda message: None, retry_delays=())
+    runner.thread.start()
+    try:
+        for _ in range(100):
+            if len(attempts) >= 4:
+                break
+            sleep(0.02)
+        assert len(attempts) >= 4 and runner.thread.is_alive()
+    finally:
+        runner.stop.set()
+        runner.thread.join(3)
+
+
+def test_watchdog_revives_dead_channel_but_not_stopped_one(services, channel, monkeypatch):
+    def play(self, on_air):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(Channel, "play", play)
+    services.engine.control(channel, "start")
+    first = services.engine.channels[channel]
+    first.retry_delays = ()
+    first.thread.join(5)
+    assert not first.thread.is_alive()
+    assert services.engine.revive(after=3600) == []        # пауза ещё не прошла
+    assert services.engine.revive(after=0) == [channel]
+    second = services.engine.channels[channel]
+    assert second is not first and second.failed            # повторного «остановился» не будет
+    services.engine.control(channel, "stop")
+    second.thread.join(5)
+    assert services.engine.revive(after=0) == []
