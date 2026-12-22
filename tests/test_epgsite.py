@@ -240,7 +240,7 @@ def test_kit_build_triggers_stalker_refresh_then_switches_source_off(tmp_path):
 
 
 def test_kit_build_uses_stalker_own_schedule_and_restores_it(tmp_path):
-    """Есть таблица admin_epg_schedule: ставим ближайшую минуту, статус источника не трогаем; после обновления расписание возвращаем."""
+    """Есть своё время в Stalker — панель не вмешивается. Нет — ставим ближайшую минуту и после обновления убираем."""
     import os
     svc = Service()
     state = {"updated": "2026-12-12 05:00:00", "sched": {"source_id": 7, "run_time": "06:00", "weekdays": 5, "last_run": "x"}}
@@ -259,6 +259,10 @@ def test_kit_build_uses_stalker_own_schedule_and_restores_it(tmp_path):
 
     def execute(sql, args=()):
         sqls.append((sql, args))
+        if sql.startswith("INSERT INTO admin_epg_schedule"):
+            state["sched"] = {"source_id": args[0], "run_time": args[1], "weekdays": args[2]}
+        if sql.startswith("DELETE FROM admin_epg_schedule"):
+            state["sched"] = None
         if sql.startswith("UPDATE admin_epg_schedule SET run_time=%s, weekdays=%s, last_run"):
             state["sched"].update(run_time=args[0], weekdays=args[1], last_run=None)
         elif sql.startswith("UPDATE admin_epg_schedule SET run_time"):
@@ -275,10 +279,14 @@ def test_kit_build_uses_stalker_own_schedule_and_restores_it(tmp_path):
     site.kit = Kit()
     site.kit_tick(1000.0)
     os.utime(xml, (xml.stat().st_atime, xml.stat().st_mtime + 100))
-    assert site.kit_tick(1100.0) == 1
-    assert state["sched"]["run_time"] != "06:00" and state["sched"]["last_run"] is None and state["sched"]["weekdays"] & 5 == 5
+    site.kit_tick(1100.0)                                           # время задано в Stalker — не трогаем
+    assert state["sched"] == {"source_id": 7, "run_time": "06:00", "weekdays": 5, "last_run": "x"} and site.pending() == {}
+    assert not any("admin_epg_schedule" in q for q, _ in sqls)
+    state["sched"] = None                                           # своего времени нет
+    os.utime(xml, (xml.stat().st_atime, xml.stat().st_mtime + 100))
+    assert site.kit_tick(1200.0) == 1
+    assert state["sched"] and site.pending()[7]["sched"] == {"had": False}
     assert not any("epg_setting SET" in q for q, _ in sqls)         # статус и etag источника не трогаем
-    assert site.pending()[7]["sched"] == {"had": True, "run_time": "06:00", "weekdays": 5}
     state["updated"] = "2026-12-12 06:30:00"                        # Stalker скачал файл
-    assert site.kit_tick(1220.0) == 1
-    assert state["sched"]["run_time"] == "06:00" and state["sched"]["weekdays"] == 5 and site.pending() == {}
+    assert site.kit_tick(1300.0) == 1
+    assert state["sched"] is None and site.pending() == {}

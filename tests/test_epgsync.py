@@ -42,6 +42,7 @@ def make(tmp_path, starts):
     s.stalker, s.config = Dummy(), Dummy()
     s.stalker.db, s.stalker.forget = FakeStalkerDB(starts), lambda: None
     s.config.root = tmp_path
+    s.config.get = lambda key, default="": "https://panel.mlist.bid" if key == "PUBLIC_URL" else default
     sync = EpgSync(s)
     sync.current = lambda now: {"kino": set(starts)}
     return sync
@@ -65,3 +66,13 @@ def test_no_cleaning_when_times_do_not_match(tmp_path):
     sync.current = lambda now: {"kino": {x + 777 for x in starts}}     # время не сходится — удалять нельзя
     result = sync.clean("тест")
     assert result["deleted"] == 0 and not result["ok"] and sync.s.stalker.db.deleted == []
+
+
+def test_foreign_epg_xml_is_not_taken_for_panel_file(tmp_path):
+    """22.12: Astra, Fresh, light, vantage (…/epg.xml) принимались за файл панели и перечитывались каждые 20 минут."""
+    sync = make(tmp_path, [1000, 2000])
+    sync.s.stalker.db.all = lambda sql, args=(): [
+        {"id": 1, "uri": "http://194.26.203.155:665/epg.xml", "id_prefix": "astra_"},
+        {"id": 2, "uri": "http://tv1.freshtv-live.ru/epg.xml", "id_prefix": "Fresh_"},
+        {"id": 3, "uri": "https://panel.mlist.bid/epg.xml", "id_prefix": "ShowTime_"}]
+    assert [p["id"] for p in sync.local_prefixes()] == [3]

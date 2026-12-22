@@ -269,9 +269,10 @@ class StalkerEpgSite:
                 prev = self.pending().get(int(source_id)) or {}
                 if not prev.get("sched"):
                     cur = self.service.db.one("SELECT id, uri, updated, status FROM epg_setting WHERE id=%s", (source_id,))
-                    saved = self.trigger_stalker(who or admin, {"id": source_id, "uri": source["uri"]})
-                    self._kv_put(f"STALKER_EPG_PEND_{int(source_id)}", {"since": time.time(), "updated": str((cur or {}).get("updated") or ""), "slug": "",
-                                                                       "was_on": True, "auto_off": False, "sched": saved})
+                    def remember(saved, sid=int(source_id), updated=str((cur or {}).get("updated") or "")):
+                        self._kv_put(f"STALKER_EPG_PEND_{sid}", {"since": time.time(), "updated": updated, "slug": "",
+                                                                 "was_on": True, "auto_off": False, "sched": saved})
+                    self.trigger_stalker(who or admin, {"id": source_id, "uri": source["uri"]}, remember)
                 return {"requested": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
             except Exception:  # noqa: BLE001 — не вышло: прежний способ
                 pass
@@ -305,6 +306,16 @@ class StalkerEpgSite:
             db.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                        (f"STALKER_EPG_SCHED_{int(source_id)}", json.dumps(value)))
 
+    def has_own_schedule(self, source_id):
+        """У источника есть своё расписание в Stalker: тогда панель сама его не трогает — обновляет только Stalker
+        по своему времени. Временная строка, которую поставила панель (до этого расписания не было), не в счёт."""
+        if not self._sched_table():
+            return False
+        saved = (self.pending().get(int(source_id)) or {}).get("sched")
+        if saved and not saved.get("had"):
+            return False
+        return bool(self.service.db.one("SELECT source_id FROM admin_epg_schedule WHERE source_id=%s", (int(source_id),)))
+
     def tick(self, now):
         """Раз в минуту: у источников с расписанием наступил слот — просим Stalker перечитать файл."""
         if not self.service.db.configured or not self.write_enabled():
@@ -312,7 +323,7 @@ class StalkerEpgSite:
         done = self.kit_tick(now)
         for s in self.service.epg()["sources"]:
             plan = self.schedule(s["id"])
-            if not plan["auto"] or s["disabled"]:
+            if not plan["auto"] or s["disabled"] or self.has_own_schedule(s["id"]):
                 continue
             slot = last_pack_slot(now, "Europe/Berlin", ",".join(map(str, plan["hours"])), ",".join(map(str, plan["days"])))
             if slot and slot > float(plan["last"] or 0):
@@ -406,7 +417,7 @@ class StalkerEpgSite:
     def _plain(self, row):
         return {k: (v if isinstance(v, (int, float, str, type(None))) else str(v)) for k, v in (row or {}).items()}
 
-    def trigger_stalker(self, who, row):
+    def trigger_stalker(self, who, row, remember=None):
         """Просим собственный планировщик Stalker (cron каждую минуту, run-epg-schedule.php) скачать источник через 2 минуты:
         ставим в admin_epg_schedule ближайшую минуту. Прежнее расписание запоминаем (возвращаем в finish_pending).
         Включать/выключать источник не нужно — планировщик Stalker сам включает его на время загрузки и возвращает статус."""
@@ -414,13 +425,15 @@ class StalkerEpgSite:
         at = datetime.now(ZoneInfo(self.SCHED_TZ)) + timedelta(minutes=2)
         minute, bit = at.strftime("%H:%M"), 1 << (at.isoweekday() - 1)
         before = self.service.db.one("SELECT * FROM admin_epg_schedule WHERE source_id=%s", (sid,))
+        saved = {"had": True, "run_time": before.get("run_time"), "weekdays": int(before.get("weekdays") or 0)} if before else {"had": False}
+        saved = json.loads(json.dumps(saved, default=str))
+        if remember:
+            remember(saved)
         if before:
             self.service.db.execute("UPDATE admin_epg_schedule SET run_time=%s, weekdays=%s, last_run=NULL WHERE source_id=%s",
-                                    (minute, int(before.get("weekdays") or 0) | bit, sid))
-            saved = {"had": True, "run_time": before.get("run_time"), "weekdays": int(before.get("weekdays") or 0)}
+                                    (minute, saved["weekdays"] | bit, sid))
         else:
             self.service.db.execute("INSERT INTO admin_epg_schedule (source_id, run_time, weekdays) VALUES (%s,%s,%s)", (sid, minute, bit))
-            saved = {"had": False}
         self.service.log(who, "update", "epgschedule", sid, f"Запуск обновления ЭПГ в Stalker в {minute}: {row['uri']}", None,
                          {"run_time": minute, "before": self._plain(before)})
         self.service.forget()
@@ -448,10 +461,15 @@ class StalkerEpgSite:
             prev = self.pending().get(int(src["id"]))
             if prev and (prev.get("sched") or now - float(prev.get("since") or 0) < self.SCHED_WAIT):
                 continue    # прошлую просьбу Stalker ещё не выполнил (старую просьбу без запуска планировщика повторяем)
+            if self.has_own_schedule(src["id"]):
+                continue    # время задано в самом Stalker — обновит он сам
             sched = None
             if self._sched_table():
                 try:
-                    sched = self.trigger_stalker("авто после сборки", src)
+                    def remember(saved, src=src, was_on=was_on, slug=slug):
+                        self._kv_put(f"STALKER_EPG_PEND_{int(src['id'])}", {"since": now, "updated": str(src["updated"] or ""), "slug": slug,
+                                                                          "was_on": was_on, "auto_off": False, "sched": saved})
+                    sched = self.trigger_stalker("авто после сборки", src, remember)
                 except Exception:  # noqa: BLE001 — таблицу не удалось изменить: идём старым путём
                     sched = None
             if sched is None:
@@ -508,7 +526,8 @@ class StalkerEpgSite:
                 self._kv_put(key, mtime)
                 continue
             if mtime > float(seen) + 1:
-                if self.sync_pack(pack["slug"], now) or not self.kit_sources(pack["slug"]):
+                sources = self.kit_sources(pack["slug"])
+                if self.sync_pack(pack["slug"], now) or all(self.has_own_schedule(x["id"]) for x in sources):
                     self._kv_put(key, mtime)
                     n += 1
         return n

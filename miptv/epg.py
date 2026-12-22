@@ -134,7 +134,7 @@ class EpgSnapshot:
                 old.unlink(missing_ok=True)
         self.built_at, self.error = now, None
         self.last_done = time()
-        if self.on_built:
+        if self.on_built and self.written:     # Stalker просим перечитать только когда файл действительно изменился
             try:
                 self.on_built()
             except Exception:  # noqa: BLE001 — Stalker не должен мешать сборке EPG

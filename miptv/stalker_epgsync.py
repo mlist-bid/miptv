@@ -36,11 +36,14 @@ class EpgSync:
 
     # ---------- какие каналы и передачи сравниваем ----------
     def local_prefixes(self):
-        """Префиксы источников Stalker, которые берут общий EPG самой панели (…/epg.xml)."""
+        """Префиксы источников Stalker, которые берут общий EPG самой панели. Проверяется и адрес сервера: чужие
+        …/epg.xml (Astra, Fresh, light, vantage) раньше принимались за свой файл и перечитывались каждые 20 минут."""
+        own = (urlsplit(self.s.config.get("PUBLIC_URL", "")).hostname or "").lower()
         out = []
         for row in self.s.stalker.db.all("SELECT id, uri, id_prefix FROM epg_setting"):
             uri = (row["uri"] or "").lstrip("-")
-            if (row["id_prefix"] or "") and urlsplit(uri).path.rstrip("/") == "/epg.xml":
+            parts = urlsplit(uri)
+            if (row["id_prefix"] or "") and own and (parts.hostname or "").lower() == own and parts.path in ("/epg.xml", "/epg.xml.gz"):
                 out.append({"id": row["id"], "prefix": row["id_prefix"]})
         return out
 
