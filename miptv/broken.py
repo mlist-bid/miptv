@@ -137,7 +137,7 @@ def verdict(events):
         return ("slow_start", None, "не стартует за минуту: файл слишком большой или хранилище отдаёт его медленно")
     reject = [e for e in events if e["kind"] == "mux_reject"]
     if reject:
-        return ("mux_reject", None, "мультиплексор не принимает фильм сразу после старта — несовместимые дорожки или битое начало файла")
+        return ("mux_reject", None, "мультиплексор не принимает фильм вскоре после старта — несовместимые дорожки или битое начало файла")
     skipped = [e for e in events if e["kind"] in ("stall_skip", "ffmpeg_skip")]
     if skipped:
         text = "пропущен после повторных попыток: " + ("поток зависал" if skipped[-1]["kind"] == "stall_skip" else "ffmpeg не мог дочитать файл")

@@ -28,6 +28,8 @@ RETRY_DELAYS = (3, 10, 30)
 
 
 LINK_FAILS_LIMIT = 3
+MUX_EARLY_SECONDS = 120  # падение мультиплексора раньше этого срока считается «фильм не принимается»
+MUX_EARLY_LIMIT = 3      # столько раз подряд на одном фильме — фильм пропускается и уходит в «Битые фильмы»
 BUSY_RETRY_SECONDS = 30  # база занята или сервер не успевает — это не вина канала, пробуем снова сколько нужно
 REVIVE_AFTER = 300  # канал исчерпал быстрые попытки — сторож поднимет его снова через 5 минут
 REVIVE_BATCH = 2   # и не больше двух каналов за проход, чтобы не запускать все ffmpeg разом
@@ -72,7 +74,7 @@ class Channel:
         self.pool, self.media, self.notify, self.retry_delays = pool, media, notify, retry_delays
         self.stop = Event()
         self.link_fails = 0
-        self.early_mux = {}            # фильм -> сколько раз подряд мультиплексор падал сразу после его старта
+        self.early_mux = {}            # фильм -> сколько раз подряд мультиплексор падал вскоре после его старта
         self.remote_down_until = 0.0   # сервер эфира не ответил — до этого момента фильмы идут здесь
         self.running_on = None
         self.remote_note = None        # почему канал, назначенный на сервер эфира, сейчас идёт здесь
@@ -371,16 +373,17 @@ class Channel:
                         if self.stop.wait(3):
                             break
                         mux_died = True
-                        if monotonic() - began < 30:
-                            # мультиплексор не принял поток сразу после старта; если так дважды подряд на одном фильме,
-                            # виноват фильм (29.11 COMICS: «Черепашки-ниндзя» с 100-й минуты ровно перед концом файла),
+                        if monotonic() - began < MUX_EARLY_SECONDS:
+                            # мультиплексор не принял поток вскоре после старта; если так трижды подряд на одном фильме,
+                            # виноват фильм (22.12 APOCALYPSE «Ледяной шторм»: падал через ~54 с, порог 30 с не срабатывал)
+                            # (29.11 COMICS: «Черепашки-ниндзя» с 100-й минуты ровно перед концом файла),
                             # а не обновление панели: фильм пропускаем, а не пробуем с того же места до лимита перезапусков
                             fails = self.early_mux.get(film["film_id"], 0) + 1
                             self.early_mux = {film["film_id"]: fails}
-                            if fails >= 4:
+                            if fails >= MUX_EARLY_LIMIT:
                                 self.early_mux = {}
                                 mux_died = False
-                                self.log(f"«{film['title']}» не принимается в эфир (мультиплексор падает сразу после старта) — пропускаю" + self.errors_text())
+                                self.log(f"«{film['title']}» не принимается в эфир (мультиплексор падает вскоре после старта) — пропускаю" + self.errors_text())
                                 self.incident(film, "mux_reject", detail=self.errors_text())
                         # с причиной (хвост ffmpeg): 30.11 ночью причина обрывов осталась неизвестной, журнал ffmpeg перезаписывается
                         self.incident(film, "mux", None, detail=self.errors_text())
