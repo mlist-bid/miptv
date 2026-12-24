@@ -1,3 +1,4 @@
+import {syncView} from './sync.js';
 import {action, api, bar, card, check, copy, displayTime, el, field, form, grid, select, setCsrf, states, submit, table, tell} from './common.js';
 import {playoutPlayer} from './player.js';
 
@@ -937,6 +938,7 @@ async function render() {
     else if (page === 'epg' || page.startsWith('epg/')) view = await epgView(page);
     else if (['playlists/users', 'playlists/channels', 'playlists/portals', 'playlists/session'].includes(page))
       view = await playlistView(page.split('/')[1]);
+    else if (page === 'playlists/sync') view = await syncView();
     else if (page === 'catalog') view = await catalogView();
     else if (page === 'series') view = await seriesView();
     else if (page === 'franchises') view = await franchisesView();

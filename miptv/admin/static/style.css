@@ -768,3 +768,67 @@ td.bad { color: #f87171; font-weight: 700; }
 .pchip.none { background: #3a2a1c; color: #ffcf7f; }
 .pt { white-space: nowrap; color: var(--muted); }
 .psearch { padding: .35rem .6rem; border-radius: 9px; }
+
+/* 1.175: M-лист → синхронизация со Сталкером (компактно) */
+.sy { font-size: .8rem; gap: .6rem; grid-template-columns: minmax(0, 1fr); }
+.sy h1 { font-size: 1.35rem; margin: 0; }
+.sy .sy-small { font-size: .75rem; margin: 0; }
+.sy .icon { width: 1rem; height: 1rem; flex: none; }
+.sy-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(122px, 1fr)); gap: .4rem; }
+.sy-card { display: flex; align-items: center; gap: .45rem; text-align: left; padding: .4rem .5rem; min-height: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; color: inherit; font: inherit; }
+.sy-card > div { display: grid; min-width: 0; }
+.sy-card > .icon { width: 1.25rem; height: 1.25rem; color: var(--accent); }
+.sy-card small { font-size: .7rem; color: var(--muted); }
+.sy-card strong { font-size: 1.12rem; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.sy-card span { font-size: .68rem; }
+.sy-state > i { width: 1.45rem; height: 1.45rem; border-radius: 7px; display: grid; place-items: center; font-style: normal; font-size: .82rem; font-weight: 700; flex: none; color: var(--sy, var(--muted)); background: color-mix(in srgb, var(--sy, var(--muted)) 16%, transparent); }
+.sy-state { cursor: pointer; }
+.sy-state:hover { border-color: var(--sy, var(--muted)); }
+.sy-state.on { border-color: var(--sy, var(--muted)); background: color-mix(in srgb, var(--sy, var(--muted)) 12%, var(--panel)); }
+.sy .ok { --sy: var(--positive); } .sy .bad { --sy: var(--negative); } .sy .warn { --sy: #d99a00; color: inherit; }
+.sy .info { --sy: var(--accent); } .sy .dim { --sy: var(--muted); }
+.sy .flus { --sy: #38bdf8; } .sy .astra { --sy: #a78bfa; } .sy .kino { --sy: #f472b6; } .sy .ext { --sy: #fb923c; } .sy .none { --sy: var(--negative); }
+.sy-tabs { display: inline-flex; gap: .25rem; justify-self: start; padding: .2rem; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
+.sy-tabs button { display: inline-flex; align-items: center; gap: .35rem; min-height: 0; padding: .28rem .75rem; font-size: .8rem; border: 0; border-radius: 7px; background: transparent; }
+.sy-tabs button.on { background: var(--active); color: var(--accent); font-weight: 600; }
+.sy-panel { display: grid; gap: .4rem; padding: .55rem .7rem; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.sy-panel[hidden] { display: none; }
+.sy-top, .sy-selects, .sy-frow, .sy-bulk, .sy-pager { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; }
+.sy-top input[type=search] { flex: 1 1 200px; max-width: 300px; }
+.sy-top input[type=search], .sy-selects select { font-size: .78rem; padding: .25rem .5rem; min-height: 0; height: 1.9rem; width: auto; max-width: 260px; }
+.sy-filters { display: flex; flex-wrap: wrap; gap: .35rem 1.6rem; }
+.sy-flabel { font-size: .72rem; color: var(--muted); }
+.sy-chip { display: inline-flex; gap: .35rem; align-items: center; min-height: 0; padding: .14rem .55rem; font-size: .74rem; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); font-weight: 400; }
+.sy-chip b { font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 600; }
+.sy-chip.on { border-color: var(--accent); background: var(--active); color: var(--accent); }
+.sy-bulk { margin-bottom: .4rem; font-size: .76rem; }
+.sy-btn { display: inline-flex; align-items: center; min-height: 0; padding: .22rem .6rem; font-size: .75rem; line-height: 1.35; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: inherit; text-decoration: none; }
+.sy-btn.ok, .sy-btn.bad, .sy-btn.warn { border-color: color-mix(in srgb, var(--sy) 55%, var(--line)); color: var(--sy); }
+.sy-scroll { max-height: none; max-width: 100%; overflow-x: auto; }
+.sy-table { font-size: .75rem; }
+.sy-table th, .sy-table td { padding: .26rem .45rem; font-size: .75rem; vertical-align: middle; line-height: 1.3; }
+.sy-table th { white-space: nowrap; font-size: .7rem; }
+.sy-table tbody tr:hover { background: var(--active); }
+.sy-table input[type=checkbox] { width: .9rem; height: .9rem; min-height: 0; margin: 0; }
+.sy-table code { display: inline-block; max-width: 11rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; font-size: .7rem; padding: 0; background: none; }
+.sy-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sy-name { min-width: 9.5rem; font-weight: 600; }
+.sy-name a { color: inherit; text-decoration: none; } .sy-name a:hover { color: var(--accent); }
+.sy-name .muted { font-weight: 400; }
+.sy-like { display: block; font-weight: 400; color: var(--muted); font-size: .68rem; }
+.sy-target { color: var(--muted); }
+.sy-tag { display: inline-block; padding: 0 .38rem; border-radius: 5px; font-size: .68rem; line-height: 1.5; font-weight: 600; white-space: nowrap; color: var(--sy); background: color-mix(in srgb, var(--sy) 15%, transparent); }
+.sy-name .sy-tag, td > .sy-tag + .sy-tag { margin-left: .3rem; }
+.sy-dot { display: inline-block; width: .5rem; height: .5rem; border-radius: 50%; margin-left: .35rem; background: var(--sy); }
+.sy-host, .sy-link, .sy-sort { min-height: 0; padding: 0; border: 0; background: none; font: inherit; color: inherit; cursor: pointer; }
+.sy-host { display: block; color: var(--muted); font-size: .68rem; white-space: nowrap; }
+.sy-host:hover, .sy-link:hover, .sy-sort:hover { color: var(--accent); }
+.sy-link { font-weight: 600; text-align: left; } .sy-link.ok, .sy-link.bad, .sy-link.warn { color: var(--sy); }
+.sy-marks { display: flex; gap: .2rem; }
+.sy-mark { min-height: 0; width: 1.5rem; height: 1.5rem; padding: 0; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); font-size: .72rem; color: var(--muted); }
+.sy-mark:hover { border-color: var(--sy); color: var(--sy); }
+.sy-mark.on { background: var(--sy); border-color: var(--sy); color: #0b0f19; font-weight: 700; }
+.sy-bar { display: inline-block; width: 70px; height: .45rem; border-radius: 9px; background: var(--input); overflow: hidden; vertical-align: middle; }
+.sy-bar i { display: block; height: 100%; background: var(--positive); }
+.sy-pager { justify-content: flex-end; margin-top: .45rem; }
+.sy [aria-busy=true] { opacity: .55; }

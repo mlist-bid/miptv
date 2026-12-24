@@ -241,6 +241,8 @@ MIGRATIONS = (
     );
     CREATE INDEX IF NOT EXISTS admin_log_at ON admin_log(at);
     """,
+    # 1.175: пометки «переносить / не нужно» для сравнения Сталкера и плейлиста
+    "CREATE TABLE IF NOT EXISTS sync_marks(stalker_id INTEGER PRIMARY KEY, mark TEXT NOT NULL, at INTEGER NOT NULL)",
 )
 
 
