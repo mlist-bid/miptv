@@ -25,6 +25,20 @@ RETRY_PAUSE = 15
 END_ZONE = 150  # секунд до конца фильма: обрыв/зависание здесь — фильм досмотрен, а не «битый» (110 фильмов попало в список зря)
 STALL_SECONDS = 60  # поток не двигается (плейлист HLS не обновляется) — фильм считается зависшим
 RETRY_DELAYS = (3, 10, 30)
+IO_STALL_PCT = 40            # доля времени (за 10 с), когда все процессы сервера стоят в ожидании диска
+FROZEN_STALL_SECONDS = 300   # при «замёрзшем» диске ждём дольше: ffmpeg жив и сам продолжит, перезапуск только добавит нагрузку
+
+
+def disk_frozen(path="/proc/pressure/io"):
+    """Диск сервера не отвечает (PSI io, строка full avg10). Нет PSI — считаем, что всё в порядке."""
+    try:
+        with open(path, encoding="ascii") as handle:
+            for line in handle:
+                if line.startswith("full"):
+                    return float(re.search(r"avg10=([\d.]+)", line)[1]) >= IO_STALL_PCT
+    except (OSError, TypeError, ValueError):
+        pass
+    return False
 
 
 LINK_FAILS_LIMIT = 3
@@ -151,6 +165,14 @@ class Channel:
             self.on_change()
 
     def log(self, message):
+        """Строка журнала канала. Занятая база не должна обрывать идущий фильм — тогда строка остаётся в журнале службы."""
+        try:
+            self.save_log(message)
+        except sqlite3.OperationalError as exc:
+            LOG.warning("Канал %s: строка журнала не записана (%s)", self.id, exc)
+        LOG.info("Канал %s: %s", self.id, message.replace("\r", " ").replace("\n", " "))
+
+    def save_log(self, message):
         with self.db.write() as db:
             db.execute("INSERT INTO channel_log(channel,at,message) VALUES(?,?,?)", (self.id, time(), message))
             # журнал хранится сутки (и не больше 3000 записей на канал): к вечеру видно всё, что было днём; вчерашнее удаляется
@@ -160,12 +182,14 @@ class Channel:
                    (SELECT id FROM channel_log WHERE channel=? ORDER BY id DESC LIMIT 1 OFFSET 2999)""",
                 (self.id, self.id),
             )
-        LOG.info("Канал %s: %s", self.id, message.replace("\r", " ").replace("\n", " "))
 
     def incident(self, film, kind, minute=None, code=None, detail=""):
         """Сбой фильма — в вечный журнал (incidents); повторно падающий фильм попадает в «Битые фильмы»."""
         if not self.stop.is_set():
-            broken.record(self.db, self.id, film, kind, minute, code, detail)
+            try:
+                broken.record(self.db, self.id, film, kind, minute, code, detail)
+            except sqlite3.OperationalError as exc:
+                LOG.warning("Канал %s: сбой не записан (%s)", self.id, exc)
 
     def prepare(self, film, timeout=60):
         if film["missing"] or film["suitable"] == 0:
@@ -406,7 +430,7 @@ class Channel:
                         moved = max(began_wall, (output / "index.m3u8").stat().st_mtime)
                     except OSError:
                         moved = began_wall
-                    if time() - moved > STALL_SECONDS:
+                    if time() - moved > STALL_SECONDS and (time() - moved > FROZEN_STALL_SECONDS or not disk_frozen()):
                         stalled = True
                         end_process(process)
                         break

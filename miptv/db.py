@@ -275,6 +275,10 @@ class Database:
         db = sqlite3.connect(self.path, timeout=timeout)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
+        # WAL + NORMAL: запись не ждёт физического сброса на диск при каждой мелочи (только при переносе журнала в базу).
+        # База при отключении питания не портится, могут пропасть лишь последние секунды. С FULL при «замерзании» диска
+        # (22–24.12 около 01:00) каждая запись висела минутами, база была «locked», и каналы падали один за другим
+        db.execute("PRAGMA synchronous=NORMAL")
         try:
             yield db
         finally:

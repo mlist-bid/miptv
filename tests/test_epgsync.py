@@ -76,3 +76,18 @@ def test_foreign_epg_xml_is_not_taken_for_panel_file(tmp_path):
         {"id": 2, "uri": "http://tv1.freshtv-live.ru/epg.xml", "id_prefix": "Fresh_"},
         {"id": 3, "uri": "https://panel.mlist.bid/epg.xml", "id_prefix": "ShowTime_"}]
     assert [p["id"] for p in sync.local_prefixes()] == [3]
+
+
+def test_stalker_is_asked_only_when_programme_changed(tmp_path):
+    """24.12: файл EPG меняется при каждой сборке, а программа — нет; Stalker перечитывал ShowTime каждые 20 минут."""
+    sync = make(tmp_path, [1000, 2000])
+    now = 1_000_000
+    base = {"kino": [(now + 600, "А"), (now + 8000, "Б")]}
+    assert sync.changed(base, now)                      # ещё ни разу не просили
+    sync.sent, sync.sent_at = base, now
+    assert not sync.changed({"kino": [(now + 660, "А"), (now + 8100, "Б"), (now + 90000, "В")]}, now)   # сдвиг и новый хвост
+    assert not sync.changed({"kino": [(now + 8000, "Б")]}, now + 1200)                                  # прошедшее ушло
+    assert sync.changed({"kino": [(now + 600, "А"), (now + 8000, "Другой")]}, now)
+    assert sync.changed({"kino": [(now + 600, "А"), (now + 9000, "Б")]}, now)
+    assert sync.changed({"kino": base["kino"], "new": []}, now)
+    assert sync.changed(base, now + 13 * 3600)

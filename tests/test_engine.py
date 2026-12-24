@@ -456,3 +456,29 @@ def test_watchdog_revives_dead_channel_but_not_stopped_one(services, channel, mo
     services.engine.control(channel, "stop")
     second.thread.join(5)
     assert services.engine.revive(after=0) == []
+
+
+def test_disk_frozen_reads_io_pressure(tmp_path):
+    from miptv.engine import disk_frozen
+    path = tmp_path / "io"
+    path.write_text("some avg10=90.00 avg60=1.00 avg300=1.00 total=1\nfull avg10=71.50 avg60=1.00 avg300=1.00 total=1\n")
+    assert disk_frozen(path)
+    path.write_text("some avg10=90.00 avg60=1.00 avg300=1.00 total=1\nfull avg10=3.10 avg60=1.00 avg300=1.00 total=1\n")
+    assert not disk_frozen(path)
+    assert not disk_frozen(tmp_path / "none")
+
+
+def test_busy_database_does_not_break_channel_log(services, channel, monkeypatch):
+    import sqlite3
+    item = services.engine.channels.get(channel) or __import__("miptv.engine", fromlist=["Channel"]).Channel(
+        channel, services.db, services.config, services.schedule, None, None, lambda text: None)
+
+    def locked(message):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(item, "save_log", locked)
+    item.log("строка")
+
+
+def test_database_does_not_wait_for_disk_on_every_write(services):
+    with services.db.read() as db:
+        assert db.execute("PRAGMA synchronous").fetchone()[0] == 1

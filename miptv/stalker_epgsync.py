@@ -24,6 +24,9 @@ LOG = logging.getLogger(__name__)
 REFRESH_EVERY = 20 * 60     # не просим Stalker перечитать файл чаще
 REFRESH_DELAY = 180         # после пересборки EPG ждём (события сливаются), потом просим
 CLEAN_DELAY = 300           # после просьбы ждём, пока Stalker скачает файл, потом чистим
+HORIZON = 24 * 3600         # за программой на сутки вперёд следим: изменилась — просим Stalker перечитать файл
+DRIFT = 180                 # сдвиг начала фильма до 3 минут изменением не считаем
+MAX_AGE = 12 * 3600         # даже без изменений просим раз в 12 часов: программа должна продлеваться вперёд
 MIN_MATCH = 0.7             # доля текущих передач, найденных в Stalker: ниже — не чистим (время/каналы не сходятся)
 
 
@@ -32,6 +35,7 @@ class EpgSync:
         self.s = services
         self.lock, self.timers = Lock(), {}
         self.last_refresh = 0.0
+        self.sent, self.sent_at = None, 0.0     # программа, которую Stalker прочитал в прошлый раз
         self.last = {}      # итог последней проверки/чистки для панели
 
     # ---------- какие каналы и передачи сравниваем ----------
@@ -138,6 +142,26 @@ class EpgSync:
         return out
 
     # ---------- по событию ----------
+    def programmes(self, now):
+        """{канал: [(начало, название), ...]} — для сравнения с тем, что Stalker уже прочитал."""
+        wanted = {row["id"] for row in self.s.db.all("SELECT id FROM channels WHERE desired=1")}
+        out = {channel: [] for channel in wanted}
+        for row in programme(self.s.db, now, None):
+            if row["channel"] in wanted and int(row["starts"]) != int(row["ends"]):
+                out[row["channel"]].append((int(row["starts"]), row["title"]))
+        return out
+
+    def changed(self, fresh, now):
+        """Изменилась ли программа на ближайшие сутки. Файл EPG меняется при каждой сборке (прошедшие передачи уходят, хвост
+        дополняется), поэтому раньше Stalker перечитывал ShowTime каждые 20 минут, хотя программа была та же."""
+        if self.sent is None or now - self.sent_at > MAX_AGE or set(fresh) != set(self.sent):
+            return True
+        def near(items):
+            return [i for i in items if now < i[0] < now + HORIZON]
+        def missing(items, among):
+            return any(not any(title == t and abs(start - s) <= DRIFT for s, t in among) for start, title in items)
+        return any(missing(near(items), self.sent[ch]) or missing(near(self.sent[ch]), items) for ch, items in fresh.items())
+
     def request(self):
         """EPG панели пересобран: просим Stalker перечитать файл (не чаще REFRESH_EVERY), затем чистим дубли."""
         with self.lock:
@@ -154,9 +178,14 @@ class EpgSync:
         try:
             if not self.s.stalker.db.configured or not self.s.stalker.epgsite.write_enabled():
                 return
-            self.last_refresh = time()
+            now = time()
+            fresh = self.programmes(now)
+            if not self.changed(fresh, now):
+                return
+            self.last_refresh = now
             for src in self.local_prefixes():
                 self.s.stalker.epgsite.refresh_now("авто: EPG пересобран", src["id"])
+            self.sent, self.sent_at = fresh, now
         except Exception as exc:  # noqa: BLE001 — Stalker недоступен: эфир не страдает
             LOG.warning("EPG→Stalker: не удалось попросить обновление (%s)", type(exc).__name__)
         timer = Timer(CLEAN_DELAY, self._clean)

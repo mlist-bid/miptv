@@ -413,6 +413,7 @@ class KitStore:
     def read(self, timeout=30):
         db = sqlite3.connect(self.path, timeout=timeout)
         db.row_factory = sqlite3.Row
+        db.execute("PRAGMA synchronous=NORMAL")   # как в основной базе: не ждать диск при каждой записи
         db.execute("PRAGMA foreign_keys=ON")
         try:
             yield db
